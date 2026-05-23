@@ -1,0 +1,13 @@
+extern cuda_init
+extern cuda_device_get
+extern cuda_ctx_create
+extern cuda_module_load_data
+extern cuda_module_get_function
+extern cuda_mem_alloc
+extern cuda_memcpy_htod
+extern cuda_memcpy_dtoh
+extern cuda_launch_kernel
+extern cuda_ctx_synchronize
+extern cuda_mem_free
+extern cuda_module_unload
+extern cuda_ctx_destroy

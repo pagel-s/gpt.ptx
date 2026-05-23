@@ -1,0 +1,181 @@
+%include "sys.inc"
+
+extern cuInit
+extern cuDeviceGet
+extern cuCtxCreate_v2
+extern cuModuleLoadData
+extern cuModuleGetFunction
+extern cuMemAlloc_v2
+extern cuMemcpyHtoD_v2
+extern cuMemcpyDtoH_v2
+extern cuLaunchKernel
+extern cuCtxSynchronize
+extern cuMemFree_v2
+extern cuModuleUnload
+extern cuCtxDestroy_v2
+
+extern sys_print
+extern print_uint
+
+global cuda_init
+global cuda_device_get
+global cuda_ctx_create
+global cuda_module_load_data
+global cuda_module_get_function
+global cuda_mem_alloc
+global cuda_memcpy_htod
+global cuda_memcpy_dtoh
+global cuda_launch_kernel
+global cuda_ctx_synchronize
+global cuda_mem_free
+global cuda_module_unload
+global cuda_ctx_destroy
+
+section .data
+    err_cuInit db "cuInit failed: ", 0
+    len_cuInit equ $ - err_cuInit
+    err_cuDeviceGet db "cuDeviceGet failed: ", 0
+    len_cuDeviceGet equ $ - err_cuDeviceGet
+    err_cuCtxCreate db "cuCtxCreate failed: ", 0
+    len_cuCtxCreate equ $ - err_cuCtxCreate
+    err_cuModuleLoadData db "cuModuleLoadData failed: ", 0
+    len_cuModuleLoadData equ $ - err_cuModuleLoadData
+    err_cuModuleGetFunction db "cuModuleGetFunction failed: ", 0
+    len_cuModuleGetFunction equ $ - err_cuModuleGetFunction
+    err_cuMemAlloc db "cuMemAlloc failed: ", 0
+    len_cuMemAlloc equ $ - err_cuMemAlloc
+    err_cuMemcpyHtoD db "cuMemcpyHtoD failed: ", 0
+    len_cuMemcpyHtoD equ $ - err_cuMemcpyHtoD
+    err_cuMemcpyDtoH db "cuMemcpyDtoH failed: ", 0
+    len_cuMemcpyDtoH equ $ - err_cuMemcpyDtoH
+    err_cuLaunchKernel db "cuLaunchKernel failed: ", 0
+    len_cuLaunchKernel equ $ - err_cuLaunchKernel
+    err_cuCtxSynchronize db "cuCtxSynchronize failed: ", 0
+    len_cuCtxSynchronize equ $ - err_cuCtxSynchronize
+    err_cuMemFree db "cuMemFree failed: ", 0
+    len_cuMemFree equ $ - err_cuMemFree
+    err_cuModuleUnload db "cuModuleUnload failed: ", 0
+    len_cuModuleUnload equ $ - err_cuModuleUnload
+    err_cuCtxDestroy db "cuCtxDestroy failed: ", 0
+    len_cuCtxDestroy equ $ - err_cuCtxDestroy
+
+section .text
+
+%macro CUDA_CALL 3
+    ; We are already 16-byte aligned assuming standard SysV ABI entry (with push rbp)
+    ; But just to be absolutely safe across all calls, we'll enforce 16-byte alignment
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    call %1
+    mov rsp, rbp
+    pop rbp
+    cmp eax, 0
+    jne %%fail
+    ret
+%%fail:
+    push rax
+    mov rdi, %2
+    mov rsi, %3
+    call sys_print
+    pop rdi
+    call print_uint
+    mov rdi, 1
+    mov rax, SYS_EXIT
+    syscall
+%endmacro
+
+cuda_init:
+    CUDA_CALL cuInit, err_cuInit, len_cuInit
+
+cuda_device_get:
+    CUDA_CALL cuDeviceGet, err_cuDeviceGet, len_cuDeviceGet
+
+cuda_ctx_create:
+    CUDA_CALL cuCtxCreate_v2, err_cuCtxCreate, len_cuCtxCreate
+
+cuda_module_load_data:
+    CUDA_CALL cuModuleLoadData, err_cuModuleLoadData, len_cuModuleLoadData
+
+cuda_module_get_function:
+    CUDA_CALL cuModuleGetFunction, err_cuModuleGetFunction, len_cuModuleGetFunction
+
+cuda_mem_alloc:
+    CUDA_CALL cuMemAlloc_v2, err_cuMemAlloc, len_cuMemAlloc
+
+cuda_memcpy_htod:
+    CUDA_CALL cuMemcpyHtoD_v2, err_cuMemcpyHtoD, len_cuMemcpyHtoD
+
+cuda_memcpy_dtoh:
+    CUDA_CALL cuMemcpyDtoH_v2, err_cuMemcpyDtoH, len_cuMemcpyDtoH
+
+cuda_launch_kernel:
+    ; cuLaunchKernel takes 11 arguments!
+    ; SysV ABI passes first 6 in RDI, RSI, RDX, RCX, R8, R9
+    ; Remaining 5 are passed on the stack.
+    ; This wrapper function receives them identically, but we need to ensure stack alignment
+    ; before the call. The arguments on the stack must remain accessible at the correct offsets!
+    ; Since we need to call cuLaunchKernel with the same stack arguments, we shouldn't touch them.
+    ; So we'll just jump to cuLaunchKernel if we don't do stack alignment.
+    ; Wait, we MUST do stack alignment, AND we want to check error codes!
+    ; Let's re-push the stack arguments (5 arguments = 40 bytes).
+    push rbp
+    mov rbp, rsp
+    
+    ; Stack layout at entry:
+    ; [rbp+8]  return address
+    ; [rbp+16] arg 7 (sharedMemBytes)
+    ; [rbp+24] arg 8 (hStream)
+    ; [rbp+32] arg 9 (kernelParams)
+    ; [rbp+40] arg 10 (extra)
+    ; [rbp+48] arg 11 ? No, cuLaunchKernel has 11 arguments:
+    ; 1. f, 2. gridDimX, 3. gridDimY, 4. gridDimZ, 5. blockDimX, 6. blockDimY
+    ; 7. blockDimZ, 8. sharedMemBytes, 9. hStream, 10. kernelParams, 11. extra
+    
+    ; We need to allocate 5*8 = 40 bytes on the new stack, plus align it to 16 bytes.
+    ; 40 bytes is not 16-byte aligned. We need 48 bytes.
+    sub rsp, 48
+    and rsp, -16
+    
+    ; Copy args from old stack to new stack
+    mov rax, [rbp+16]
+    mov [rsp], rax
+    mov rax, [rbp+24]
+    mov [rsp+8], rax
+    mov rax, [rbp+32]
+    mov [rsp+16], rax
+    mov rax, [rbp+40]
+    mov [rsp+24], rax
+    mov rax, [rbp+48]
+    mov [rsp+32], rax
+    
+    call cuLaunchKernel
+    
+    mov rsp, rbp
+    pop rbp
+    
+    cmp eax, 0
+    jne .fail
+    ret
+.fail:
+    push rax
+    mov rdi, err_cuLaunchKernel
+    mov rsi, len_cuLaunchKernel
+    call sys_print
+    pop rdi
+    call print_uint
+    mov rdi, 1
+    mov rax, SYS_EXIT
+    syscall
+
+cuda_ctx_synchronize:
+    CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
+
+cuda_mem_free:
+    CUDA_CALL cuMemFree_v2, err_cuMemFree, len_cuMemFree
+
+cuda_module_unload:
+    CUDA_CALL cuModuleUnload, err_cuModuleUnload, len_cuModuleUnload
+
+cuda_ctx_destroy:
+    CUDA_CALL cuCtxDestroy_v2, err_cuCtxDestroy, len_cuCtxDestroy
