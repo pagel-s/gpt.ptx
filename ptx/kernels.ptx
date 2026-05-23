@@ -1091,7 +1091,147 @@ $L_mtb_ret:
     ret;
 }
 
-// 17. softmax cross entropy gradient
+// 17. matmul_transb backward dA
+// Forward: C = A[M, K] @ B[N, K]^T
+// Inputs: dC[M, N], B[N, K]
+// Output: dA[M, K] = dC @ B
+// Grid: K x M, Block: 1
+.visible .entry matmul_transb_backward_a(
+    .param .u64 dC,
+    .param .u64 B,
+    .param .u64 dA,
+    .param .u32 M,
+    .param .u32 K,
+    .param .u32 N_mat
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [dC];
+    ld.param.u64 %rd2, [B];
+    ld.param.u64 %rd3, [dA];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [K];
+    ld.param.u32 %r3, [N_mat];
+
+    mov.u32 %r4, %ctaid.x; // k
+    mov.u32 %r5, %ctaid.y; // m
+
+    setp.ge.u32 %p1, %r4, %r2;
+    @%p1 bra $L_mtba_ret;
+    setp.ge.u32 %p2, %r5, %r1;
+    @%p2 bra $L_mtba_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r6, 0; // n
+$L_mtba_loop:
+    setp.ge.u32 %p3, %r6, %r3;
+    @%p3 bra $L_mtba_end;
+
+    // dC[m, n]
+    mul.lo.u32 %r7, %r5, %r3;
+    add.u32 %r7, %r7, %r6;
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    // B[n, k]
+    mul.lo.u32 %r8, %r6, %r2;
+    add.u32 %r8, %r8, %r4;
+    mul.wide.u32 %rd6, %r8, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r6, %r6, 1;
+    bra $L_mtba_loop;
+
+$L_mtba_end:
+    // dA[m, k]
+    mul.lo.u32 %r9, %r5, %r2;
+    add.u32 %r9, %r9, %r4;
+    mul.wide.u32 %rd8, %r9, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_mtba_ret:
+    ret;
+}
+
+// 18. matmul_transb backward dB
+// Forward: C = A[M, K] @ B[N, K]^T
+// Inputs: A[M, K], dC[M, N]
+// Output: dB[N, K] = dC^T @ A
+// Grid: K x N, Block: 1
+.visible .entry matmul_transb_backward_b(
+    .param .u64 A,
+    .param .u64 dC,
+    .param .u64 dB,
+    .param .u32 M,
+    .param .u32 K,
+    .param .u32 N_mat
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [dC];
+    ld.param.u64 %rd3, [dB];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [K];
+    ld.param.u32 %r3, [N_mat];
+
+    mov.u32 %r4, %ctaid.x; // k
+    mov.u32 %r5, %ctaid.y; // n
+
+    setp.ge.u32 %p1, %r4, %r2;
+    @%p1 bra $L_mtbb_ret;
+    setp.ge.u32 %p2, %r5, %r3;
+    @%p2 bra $L_mtbb_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r6, 0; // m
+$L_mtbb_loop:
+    setp.ge.u32 %p3, %r6, %r1;
+    @%p3 bra $L_mtbb_end;
+
+    // A[m, k]
+    mul.lo.u32 %r7, %r6, %r2;
+    add.u32 %r7, %r7, %r4;
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    // dC[m, n]
+    mul.lo.u32 %r8, %r6, %r3;
+    add.u32 %r8, %r8, %r5;
+    mul.wide.u32 %rd6, %r8, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r6, %r6, 1;
+    bra $L_mtbb_loop;
+
+$L_mtbb_end:
+    // dB[n, k]
+    mul.lo.u32 %r9, %r5, %r2;
+    add.u32 %r9, %r9, %r4;
+    mul.wide.u32 %rd8, %r9, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_mtbb_ret:
+    ret;
+}
+
+// 19. softmax cross entropy gradient
 // Logits: [rows, vocab]
 // Targets: [rows] int32 class ids
 // Grad: [rows, vocab]

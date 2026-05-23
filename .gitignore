@@ -20,6 +20,7 @@ tests/attention_backward/*.bin
 tests/attention_training/*.bin
 tests/mlp_training/*.bin
 tests/transformer_block_training/*.bin
+tests/tiny_transformer_training/*.bin
 
 # Local traces/debug output
 strace.out

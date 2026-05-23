@@ -20,6 +20,8 @@ section .data
     emb_bwd_name db "embedding_backward", 0
     mba_name db "matmul_backward_a", 0
     mbb_name db "matmul_backward_b", 0
+    mtba_name db "matmul_transb_backward_a", 0
+    mtbb_name db "matmul_transb_backward_b", 0
     rbg_name db "rowwise_bias_grad", 0
     gelu_bwd_name db "gelu_backward", 0
     lnbx_name db "layernorm_backward_x", 0
@@ -51,8 +53,11 @@ section .data
     matmul_A incbin "tests/training/matmul_A.bin"
     matmul_B incbin "tests/training/matmul_B.bin"
     matmul_dC incbin "tests/training/matmul_dC.bin"
+    matmul_transb_B incbin "tests/training/matmul_transb_B.bin"
     matmul_dA_out_file db "tests/training/matmul_dA_gpu.bin", 0
     matmul_dB_out_file db "tests/training/matmul_dB_gpu.bin", 0
+    matmul_transb_dA_out_file db "tests/training/matmul_transb_dA_gpu.bin", 0
+    matmul_transb_dB_out_file db "tests/training/matmul_transb_dB_gpu.bin", 0
     rowwise_bias_grad_out_file db "tests/training/rowwise_bias_grad_gpu.bin", 0
 
     gelu_x incbin "tests/training/gelu_x.bin"
@@ -590,6 +595,150 @@ _start:
     mov rdx, 80
     call cuda_memcpy_dtoh
     WRITE_OUTPUT matmul_dB_out_file, h_out, 80
+
+    mov rdi, [d_ptrs + 0]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 8]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 16]
+    call cuda_mem_free
+
+    ; matmul_transb_backward_a
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [mtba_name]
+    call cuda_module_get_function
+
+    lea rdi, [d_ptrs + 0]
+    mov rsi, 60
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [matmul_dC]
+    mov rdx, 60
+    call cuda_memcpy_htod
+
+    lea rdi, [d_ptrs + 8]
+    mov rsi, 80
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 8]
+    lea rsi, [matmul_transb_B]
+    mov rdx, 80
+    call cuda_memcpy_htod
+
+    lea rdi, [d_ptrs + 16]
+    mov rsi, 48
+    call cuda_mem_alloc
+
+    lea rax, [d_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 8]
+    mov [kernel_args + 8], rax
+    lea rax, [d_ptrs + 16]
+    mov [kernel_args + 16], rax
+    push 5
+    mov rax, rsp
+    mov [kernel_args + 40], rax
+    push 4
+    mov rax, rsp
+    mov [kernel_args + 32], rax
+    push 3
+    mov rax, rsp
+    mov [kernel_args + 24], rax
+
+    mov rdi, [cu_func]
+    mov rsi, 4
+    mov rdx, 3
+    mov rcx, 1
+    mov r8, 1
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 24
+    call cuda_ctx_synchronize
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 16]
+    mov rdx, 48
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT matmul_transb_dA_out_file, h_out, 48
+
+    mov rdi, [d_ptrs + 0]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 8]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 16]
+    call cuda_mem_free
+
+    ; matmul_transb_backward_b
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [mtbb_name]
+    call cuda_module_get_function
+
+    lea rdi, [d_ptrs + 0]
+    mov rsi, 48
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [matmul_A]
+    mov rdx, 48
+    call cuda_memcpy_htod
+
+    lea rdi, [d_ptrs + 8]
+    mov rsi, 60
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 8]
+    lea rsi, [matmul_dC]
+    mov rdx, 60
+    call cuda_memcpy_htod
+
+    lea rdi, [d_ptrs + 16]
+    mov rsi, 80
+    call cuda_mem_alloc
+
+    lea rax, [d_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 8]
+    mov [kernel_args + 8], rax
+    lea rax, [d_ptrs + 16]
+    mov [kernel_args + 16], rax
+    push 5
+    mov rax, rsp
+    mov [kernel_args + 40], rax
+    push 4
+    mov rax, rsp
+    mov [kernel_args + 32], rax
+    push 3
+    mov rax, rsp
+    mov [kernel_args + 24], rax
+
+    mov rdi, [cu_func]
+    mov rsi, 4
+    mov rdx, 5
+    mov rcx, 1
+    mov r8, 1
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 24
+    call cuda_ctx_synchronize
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 16]
+    mov rdx, 80
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT matmul_transb_dB_out_file, h_out, 80
 
     mov rdi, [d_ptrs + 0]
     call cuda_mem_free

@@ -73,6 +73,9 @@ def main():
     matmul_da = matmul_dc @ matmul_b.T
     matmul_db = matmul_a.T @ matmul_dc
     bias_grad = matmul_dc.sum(axis=0)
+    transb_b = rng.normal(0.0, 1.0, size=(n_dim, k_dim)).astype(np.float32)
+    transb_da = matmul_dc @ transb_b
+    transb_db = matmul_dc.T @ matmul_a
 
     gelu_x = rng.normal(0.0, 1.0, size=(n_params,)).astype(np.float32)
     gelu_dy = rng.normal(0.0, 1.0, size=(n_params,)).astype(np.float32)
@@ -130,6 +133,9 @@ def main():
     save(f"{out_dir}/matmul_dC.bin", matmul_dc)
     save(f"{out_dir}/matmul_dA_ref.bin", matmul_da.astype(np.float32))
     save(f"{out_dir}/matmul_dB_ref.bin", matmul_db.astype(np.float32))
+    save(f"{out_dir}/matmul_transb_B.bin", transb_b)
+    save(f"{out_dir}/matmul_transb_dA_ref.bin", transb_da.astype(np.float32))
+    save(f"{out_dir}/matmul_transb_dB_ref.bin", transb_db.astype(np.float32))
     save(f"{out_dir}/rowwise_bias_grad_ref.bin", bias_grad.astype(np.float32))
     save(f"{out_dir}/gelu_x.bin", gelu_x)
     save(f"{out_dir}/gelu_dy.bin", gelu_dy)

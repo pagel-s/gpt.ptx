@@ -48,6 +48,8 @@ Training will be built in small verified slices:
    - integrated attention subpath with AdamW
    - integrated transformer block with layernorm, residuals, attention, MLP,
      classifier head, and AdamW
+   - token/position embeddings plus tied output embeddings around the verified
+     transformer block
 4. Dataset and benchmark compatibility.
    - flat token shard reader
    - train/val split handling
@@ -70,6 +72,9 @@ The first training slice is intentionally small and verifiable:
   positional embedding gradients from upstream embedding output gradients.
 - `matmul_backward_a`: computes `dA = dC @ B^T`.
 - `matmul_backward_b`: computes `dB = A^T @ dC`.
+- `matmul_transb_backward_a`: computes `dA = dC @ B` for tied output heads
+  stored as `[vocab, hidden]`.
+- `matmul_transb_backward_b`: computes tied-head weight gradients.
 - `rowwise_bias_grad`: computes a bias gradient by summing rows.
 - `gelu_backward`: computes the tanh-approx GELU input gradient.
 - `layernorm_backward_x`: computes layernorm input gradients.
@@ -133,9 +138,24 @@ transformer block training path in the assembly/PTX runtime:
 parameters to the Python reference and verifies that the fixed-batch loss
 decreases.
 
+## Verified Tiny Transformer Training Step
+
+`tests/test_tiny_transformer_training_step.asm` now verifies a one-block tiny
+transformer training path with embeddings and tied output weights:
+
+1. token and positional embedding lookup
+2. layernorm, causal self-attention, residual routing, second layernorm, and MLP
+3. tied output projection using `Wte`
+4. softmax cross-entropy gradient
+5. tied `Wte` gradients from both the output head and input token embedding path
+6. `Wpe` gradients from the input embedding path
+7. AdamW updates to embeddings, layernorms, attention, and MLP parameters
+
+`tools/check_tiny_transformer_training_step.py` compares all updated
+parameters to the Python reference and verifies that the fixed-batch loss
+decreases.
+
 Next training milestones:
-- Add token/position embeddings and tied output embedding updates around the
-  verified transformer block.
 - Build a tiny multi-step training loop over flat token batches that updates
   all exported weights with AdamW and logs loss.
 - Add flat token-shard loading compatible with the benchmark data path.
