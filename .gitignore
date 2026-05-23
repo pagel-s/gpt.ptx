@@ -1,1 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Local virtualenvs
 .venv/
+
+# Generated binaries and object files
+build/*.o
+build/infer
+build/test_*
+build/bisect
+build/bisect.asm
+
+# Generated tensor/model artifacts
+tests/golden/*.bin
+tests/model/*.bin
+tests/training/*.bin
+tests/attention_backward/*.bin
+tests/attention_training/*.bin
+tests/mlp_training/*.bin
+tests/transformer_block_training/*.bin
+
+# Local traces/debug output
+strace.out

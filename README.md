@@ -37,6 +37,6 @@ Python/PyTorch are allowed ONLY in the `/tools` directory for offline weight exp
 - Tiny FP32 inference is implemented and checked against exported reference tensors.
 - Training work now has verified loss-gradient, SGD, AdamW, embedding backward,
   matmul backward, layernorm backward, GELU backward, attention backward, and
-  tiny MLP plus causal-attention training-step slices.
+  tiny MLP, causal-attention, and transformer-block training-step slices.
 - The external training target is the `nanochat` Time-to-GPT-2 leaderboard; see `docs/training_roadmap.md`.
 # baremetalchat

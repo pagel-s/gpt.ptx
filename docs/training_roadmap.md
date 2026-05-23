@@ -46,6 +46,8 @@ Training will be built in small verified slices:
    - optimizer step
    - deterministic loss decrease test
    - integrated attention subpath with AdamW
+   - integrated transformer block with layernorm, residuals, attention, MLP,
+     classifier head, and AdamW
 4. Dataset and benchmark compatibility.
    - flat token shard reader
    - train/val split handling
@@ -113,11 +115,29 @@ attention training path in the assembly/PTX runtime:
 `tools/check_attention_training_step.py` compares updated parameters to the
 Python reference and verifies that the loss decreases on the fixed batch.
 
+## Verified Transformer Block Training Step
+
+`tests/test_transformer_block_training_step.asm` now verifies a full tiny
+transformer block training path in the assembly/PTX runtime:
+
+1. layernorm before attention
+2. causal self-attention with Q/K/V and output projections
+3. residual gradient routing around attention
+4. layernorm before the MLP
+5. MLP `fc -> GELU -> projection`
+6. residual gradient routing around the MLP
+7. classifier head and softmax cross-entropy gradient
+8. AdamW updates to layernorm, attention, MLP, and head parameters
+
+`tools/check_transformer_block_training_step.py` compares all updated
+parameters to the Python reference and verifies that the fixed-batch loss
+decreases.
+
 Next training milestones:
-- Extend the integrated training step with layernorm, MLP, residual gradient
-  routing, embedding gradients, and tied output embeddings.
-- Build a tiny transformer training loop that updates all exported weights with
-  AdamW and shows deterministic loss decrease.
+- Add token/position embeddings and tied output embedding updates around the
+  verified transformer block.
+- Build a tiny multi-step training loop over flat token batches that updates
+  all exported weights with AdamW and logs loss.
 - Add flat token-shard loading compatible with the benchmark data path.
 
 ## Verified Attention Backward Primitives
