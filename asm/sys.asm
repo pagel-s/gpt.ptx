@@ -8,6 +8,7 @@ global sys_write
 global sys_close
 global sys_mmap
 global sys_munmap
+global sys_clock_gettime
 global print_uint
 global assert
 
@@ -69,6 +70,13 @@ sys_mmap:
 ; rdi = addr, rsi = length
 sys_munmap:
     mov rax, 11     ; SYS_MUNMAP
+    syscall
+    ret
+
+; int sys_clock_gettime(clockid_t clk_id, struct timespec* tp)
+; rdi = clock id, rsi = timespec pointer
+sys_clock_gettime:
+    mov rax, 228    ; SYS_CLOCK_GETTIME
     syscall
     ret
 

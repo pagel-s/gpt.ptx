@@ -1,0 +1,10 @@
+wandb: Run summary:
+wandb: step 3
+wandb: total_training_time 0.013527548
+minimalgpt: train_loss_first 1.750758
+minimalgpt: train_loss_last 1.908435
+minimalgpt: train_loss_min 1.750758
+minimalgpt: val_batches 1
+minimalgpt: val_loss 1.801913
+minimalgpt: val_bpb 2.599612
+minimalgpt: core_metric N/A

@@ -260,10 +260,10 @@ _start:
     mov rax, rsp
     mov [kernel_args + 24], rax
     mov rdi, [cu_func]
-    mov rsi, 1
+    mov rsi, 32
     mov rdx, 1
     mov rcx, 1
-    mov r8, 32
+    mov r8, 64
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -422,10 +422,10 @@ _start:
     mov rax, rsp
     mov [kernel_args + 48], rax
     mov rdi, [cu_func]
-    mov rsi, 1
+    mov rsi, 32
     mov rdx, 1
     mov rcx, 1
-    mov r8, 32
+    mov r8, 64
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -489,10 +489,10 @@ _start:
     mov rax, rsp
     mov [kernel_args + 24], rax
     mov rdi, [cu_func]
-    mov rsi, 1
+    mov rsi, 32
     mov rdx, 1
     mov rcx, 1
-    mov r8, 32
+    mov r8, 64
     mov r9, 1
     push 0
     lea rax, [kernel_args]

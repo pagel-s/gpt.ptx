@@ -1,0 +1,60 @@
+# meta
+depth=4
+model_dim=256
+n_head=2
+n_kv_head=2
+head_dim=128
+seq_len=512
+vocab_size=32768
+padded_vocab_size=32768
+value_embed_layers=2
+tensor_count=35
+checkpoint_state_count=3
+checkpoint_index_rows=105
+param_values=36700242
+checkpoint_values=110100726
+optimizer_group_count=10
+wte_params=8388608
+value_embed_params=16777216
+lm_head_params=8388608
+transformer_matrix_params=3145776
+scalar_params=34
+total_params=36700242
+scaling_params=11534384
+
+# rows: tensor_id,kind_id,layer_idx,optimizer_group_id,offset,count,dim0,dim1
+0: transformer.wte.weight 0,0,-1,1,0,8388608,32768,256
+1: transformer.h.0.attn.c_q.weight 1,2,0,7,8388608,65536,256,256
+2: transformer.h.0.attn.c_k.weight 2,3,0,7,8454144,65536,256,256
+3: transformer.h.0.attn.c_v.weight 3,4,0,7,8519680,65536,256,256
+4: transformer.h.0.attn.c_proj.weight 4,5,0,7,8585216,65536,256,256
+5: transformer.h.0.mlp.c_fc.weight 5,6,0,9,8650752,262144,1024,256
+6: transformer.h.0.mlp.c_proj.weight 6,7,0,8,8912896,262144,256,1024
+7: transformer.h.1.attn.c_q.weight 7,2,1,7,9175040,65536,256,256
+8: transformer.h.1.attn.c_k.weight 8,3,1,7,9240576,65536,256,256
+9: transformer.h.1.attn.c_v.weight 9,4,1,7,9306112,65536,256,256
+10: transformer.h.1.attn.c_proj.weight 10,5,1,7,9371648,65536,256,256
+11: transformer.h.1.attn.ve_gate.weight 11,8,1,6,9437184,24,2,12
+12: transformer.h.1.mlp.c_fc.weight 12,6,1,9,9437208,262144,1024,256
+13: transformer.h.1.mlp.c_proj.weight 13,7,1,8,9699352,262144,256,1024
+14: transformer.h.2.attn.c_q.weight 14,2,2,7,9961496,65536,256,256
+15: transformer.h.2.attn.c_k.weight 15,3,2,7,10027032,65536,256,256
+16: transformer.h.2.attn.c_v.weight 16,4,2,7,10092568,65536,256,256
+17: transformer.h.2.attn.c_proj.weight 17,5,2,7,10158104,65536,256,256
+18: transformer.h.2.mlp.c_fc.weight 18,6,2,9,10223640,262144,1024,256
+19: transformer.h.2.mlp.c_proj.weight 19,7,2,8,10485784,262144,256,1024
+20: transformer.h.3.attn.c_q.weight 20,2,3,7,10747928,65536,256,256
+21: transformer.h.3.attn.c_k.weight 21,3,3,7,10813464,65536,256,256
+22: transformer.h.3.attn.c_v.weight 22,4,3,7,10879000,65536,256,256
+23: transformer.h.3.attn.c_proj.weight 23,5,3,7,10944536,65536,256,256
+24: transformer.h.3.attn.ve_gate.weight 24,8,3,6,11010072,24,2,12
+25: transformer.h.3.mlp.c_fc.weight 25,6,3,9,11010096,262144,1024,256
+26: transformer.h.3.mlp.c_proj.weight 26,7,3,8,11272240,262144,256,1024
+27: lm_head.weight 27,1,-1,0,11534384,8388608,32768,256
+28: resid_lambdas 28,10,-1,3,19922992,4,4,1
+29: x0_lambdas 29,11,-1,4,19922996,4,4,1
+30: smear_gate.weight 30,12,-1,5,19923000,24,1,24
+31: smear_lambda 31,13,-1,5,19923024,1,1,1
+32: backout_lambda 32,14,-1,5,19923025,1,1,1
+33: value_embeds.1.weight 33,9,1,2,19923026,8388608,32768,256
+34: value_embeds.3.weight 34,9,3,2,28311634,8388608,32768,256

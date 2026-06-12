@@ -1,0 +1,13 @@
+# config
+warmup_steps=1
+warmdown_iters=3
+lr=0.004999999888241291
+lr_batch_scale=1.0
+lr_warmdown_floor=0.800000011920929
+weight_decay_scaled=0.009999999776482582
+weight_decay_warmdown_floor=0.5
+
+# f32 rows: one row per optimizer step
+step_1: lr=0.00499999989, beta1=0.899999976, beta2=0.999000013, eps=9.99999994e-09, weight_decay=0.00999999978, bias_correction1=0.100000024, bias_correction2=0.000999987125
+step_2: lr=0.00449999981, beta1=0.899999976, beta2=0.999000013, eps=9.99999994e-09, weight_decay=0.00749999983, bias_correction1=0.190000057, bias_correction2=0.00199896097
+step_3: lr=0.00400000019, beta1=0.899999976, beta2=0.999000013, eps=9.99999994e-09, weight_decay=0.00499999989, bias_correction1=0.271000087, bias_correction2=0.00299698114

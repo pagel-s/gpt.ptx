@@ -19,6 +19,12 @@ echo "Checking outputs..."
 ./.venv/bin/python tools/diff_tensors.py tests/training/adamw_params_ref.bin tests/training/adamw_params_gpu.bin
 ./.venv/bin/python tools/diff_tensors.py tests/training/adamw_m_ref.bin tests/training/adamw_m_gpu.bin
 ./.venv/bin/python tools/diff_tensors.py tests/training/adamw_v_ref.bin tests/training/adamw_v_gpu.bin
+./.venv/bin/python tools/diff_tensors.py tests/training/adamw_params_step2_ref.bin tests/training/adamw_params_step2_gpu.bin
+./.venv/bin/python tools/diff_tensors.py tests/training/adamw_m_step2_ref.bin tests/training/adamw_m_step2_gpu.bin
+./.venv/bin/python tools/diff_tensors.py tests/training/adamw_v_step2_ref.bin tests/training/adamw_v_step2_gpu.bin
+./.venv/bin/python tools/diff_tensors.py tests/training/adamw_params_step3_ref.bin tests/training/adamw_params_step3_gpu.bin
+./.venv/bin/python tools/diff_tensors.py tests/training/adamw_m_step3_ref.bin tests/training/adamw_m_step3_gpu.bin
+./.venv/bin/python tools/diff_tensors.py tests/training/adamw_v_step3_ref.bin tests/training/adamw_v_step3_gpu.bin
 ./.venv/bin/python tools/diff_tensors.py tests/training/emb_dw_tok_ref.bin tests/training/emb_dw_tok_gpu.bin
 ./.venv/bin/python tools/diff_tensors.py tests/training/emb_dw_pos_ref.bin tests/training/emb_dw_pos_gpu.bin
 ./.venv/bin/python tools/diff_tensors.py tests/training/matmul_dA_ref.bin tests/training/matmul_dA_gpu.bin

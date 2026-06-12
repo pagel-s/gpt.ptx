@@ -37,11 +37,19 @@ section .data
 
     adamw_params incbin "tests/training/adamw_params.bin"
     adamw_grads incbin "tests/training/adamw_grads.bin"
+    adamw_grads_step2 incbin "tests/training/adamw_grads_step2.bin"
+    adamw_grads_step3 incbin "tests/training/adamw_grads_step3.bin"
     adamw_m incbin "tests/training/adamw_m.bin"
     adamw_v incbin "tests/training/adamw_v.bin"
     adamw_params_out_file db "tests/training/adamw_params_gpu.bin", 0
     adamw_m_out_file db "tests/training/adamw_m_gpu.bin", 0
     adamw_v_out_file db "tests/training/adamw_v_gpu.bin", 0
+    adamw_params_step2_out_file db "tests/training/adamw_params_step2_gpu.bin", 0
+    adamw_m_step2_out_file db "tests/training/adamw_m_step2_gpu.bin", 0
+    adamw_v_step2_out_file db "tests/training/adamw_v_step2_gpu.bin", 0
+    adamw_params_step3_out_file db "tests/training/adamw_params_step3_gpu.bin", 0
+    adamw_m_step3_out_file db "tests/training/adamw_m_step3_gpu.bin", 0
+    adamw_v_step3_out_file db "tests/training/adamw_v_step3_gpu.bin", 0
 
     emb_tokens incbin "tests/training/emb_tokens.bin"
     emb_dout incbin "tests/training/emb_dout.bin"
@@ -359,6 +367,172 @@ _start:
     call cuda_memcpy_dtoh
     WRITE_OUTPUT adamw_v_out_file, h_out, 64
 
+    lea rdi, [d_ptrs + 32]
+    mov rsi, 64
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 32]
+    lea rsi, [adamw_grads_step2]
+    mov rdx, 64
+    call cuda_memcpy_htod
+
+    lea rax, [d_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 32]
+    mov [kernel_args + 8], rax
+    lea rax, [d_ptrs + 16]
+    mov [kernel_args + 16], rax
+    lea rax, [d_ptrs + 24]
+    mov [kernel_args + 24], rax
+    mov eax, 0x3b0301a8
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 88], rax
+    mov eax, 0x3e428f5c
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 80], rax
+    mov eax, 0x3c23d70a
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 72], rax
+    mov eax, 0x322bcc77
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 64], rax
+    mov eax, 0x3f7fbe77
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 56], rax
+    mov eax, 0x3f666666
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 48], rax
+    mov eax, 0x3a83126f
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 40], rax
+    push 16
+    mov rax, rsp
+    mov [kernel_args + 32], rax
+
+    mov rdi, [cu_func]
+    mov rsi, 1
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 16
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 64
+    call cuda_ctx_synchronize
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 0]
+    mov rdx, 64
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT adamw_params_step2_out_file, h_out, 64
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 16]
+    mov rdx, 64
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT adamw_m_step2_out_file, h_out, 64
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 24]
+    mov rdx, 64
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT adamw_v_step2_out_file, h_out, 64
+
+    lea rdi, [d_ptrs + 40]
+    mov rsi, 64
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 40]
+    lea rsi, [adamw_grads_step3]
+    mov rdx, 64
+    call cuda_memcpy_htod
+
+    lea rax, [d_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 40]
+    mov [kernel_args + 8], rax
+    lea rax, [d_ptrs + 16]
+    mov [kernel_args + 16], rax
+    lea rax, [d_ptrs + 24]
+    mov [kernel_args + 24], rax
+    mov eax, 0x3b446955
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 88], rax
+    mov eax, 0x3e8ac083
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 80], rax
+    mov eax, 0x3c23d70a
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 72], rax
+    mov eax, 0x322bcc77
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 64], rax
+    mov eax, 0x3f7fbe77
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 56], rax
+    mov eax, 0x3f666666
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 48], rax
+    mov eax, 0x3a83126f
+    push rax
+    mov rax, rsp
+    mov [kernel_args + 40], rax
+    push 16
+    mov rax, rsp
+    mov [kernel_args + 32], rax
+
+    mov rdi, [cu_func]
+    mov rsi, 1
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 16
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 64
+    call cuda_ctx_synchronize
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 0]
+    mov rdx, 64
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT adamw_params_step3_out_file, h_out, 64
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 16]
+    mov rdx, 64
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT adamw_m_step3_out_file, h_out, 64
+
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 24]
+    mov rdx, 64
+    call cuda_memcpy_dtoh
+    WRITE_OUTPUT adamw_v_step3_out_file, h_out, 64
+
     mov rdi, [d_ptrs + 0]
     call cuda_mem_free
     mov rdi, [d_ptrs + 8]
@@ -366,6 +540,10 @@ _start:
     mov rdi, [d_ptrs + 16]
     call cuda_mem_free
     mov rdi, [d_ptrs + 24]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 32]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 40]
     call cuda_mem_free
 
     ; embedding_backward

@@ -146,13 +146,13 @@ $L_row_add_ret:
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_reduce_ret;
 
-    mov.f32 %f1, 0f00000000; 
+    mov.f32 %f1, 0f00000000;
 
     mul.lo.u32 %r4, %r3, %r2; 
     mul.wide.u32 %rd3, %r4, 4;
     add.s64 %rd4, %rd1, %rd3; 
 
-    mov.u32 %r5, 0; 
+    mov.u32 %r5, 0;
 $L_reduce_loop:
     setp.ge.u32 %p2, %r5, %r2;
     @%p2 bra $L_reduce_end;
@@ -210,8 +210,8 @@ $L_reduce_ret:
     setp.ge.u32 %p2, %r7, %r1;
     @%p2 bra $L_matmul_ret;
 
-    mov.f32 %f1, 0f00000000; 
-    mov.u32 %r10, 0; 
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r10, 0;
 
 $L_matmul_loop:
     setp.ge.u32 %p3, %r10, %r2;
@@ -248,7 +248,8 @@ $L_matmul_ret:
     ret;
 }
 
-// 6. layernorm forward (simplified naive row-wise pass)
+// 6. layernorm forward
+// Grid: R, Block: power-of-two x dimension up to 256
 .visible .entry layernorm(
     .param .u64 A,
     .param .u64 W,
@@ -259,11 +260,11 @@ $L_matmul_ret:
     .param .f32 eps
 )
 {
-    // A single thread per row.
     .reg .pred %p<16>;
-    .reg .b32 %r<32>;
+    .reg .b32 %r<40>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
+    .shared .align 4 .b8 ln_smem[1024];
 
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [W];
@@ -273,60 +274,114 @@ $L_matmul_ret:
     ld.param.u32 %r2, [C];
     ld.param.f32 %f7, [eps];
 
-    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r3, %ctaid.x; // row
     mov.u32 %r4, %ntid.x;
     mov.u32 %r5, %tid.x;
-    mad.lo.s32 %r3, %r3, %r4, %r5; 
 
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_ln_ret;
 
-    mul.lo.u32 %r4, %r3, %r2; 
-    mul.wide.u32 %rd5, %r4, 4;
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd5, %r6, 4;
     add.s64 %rd1, %rd1, %rd5; // row start A
     add.s64 %rd4, %rd4, %rd5; // row start C_out
 
     // compute mean
     mov.f32 %f1, 0f00000000;
-    mov.u32 %r5, 0; 
+    mov.u32 %r7, %r5;
 $L_ln_mean_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_ln_mean_end;
-    mul.wide.u32 %rd6, %r5, 4;
+    mul.wide.u32 %rd6, %r7, 4;
     add.s64 %rd7, %rd1, %rd6;
     ld.global.f32 %f2, [%rd7];
     add.f32 %f1, %f1, %f2;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_ln_mean_loop;
 $L_ln_mean_end:
+
+    mov.u32 %r8, ln_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_ln_mean_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_ln_mean_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_ln_mean_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f1, [%r10];
+    ld.shared.f32 %f8, [%r14];
+    add.f32 %f1, %f1, %f8;
+    st.shared.f32 [%r10], %f1;
+
+$L_ln_mean_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_ln_mean_reduce;
+
+$L_ln_mean_ready:
+    ld.shared.f32 %f1, [ln_smem];
     cvt.rn.f32.u32 %f2, %r2; // C as float
     div.full.f32 %f1, %f1, %f2; // mean
 
     // compute variance
     mov.f32 %f3, 0f00000000;
-    mov.u32 %r5, 0; 
+    mov.u32 %r7, %r5;
 $L_ln_var_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_ln_var_end;
-    mul.wide.u32 %rd6, %r5, 4;
+    mul.wide.u32 %rd6, %r7, 4;
     add.s64 %rd7, %rd1, %rd6;
     ld.global.f32 %f4, [%rd7];
     sub.f32 %f4, %f4, %f1; // x - mean
     fma.rn.f32 %f3, %f4, %f4, %f3; // += (x-mean)^2
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_ln_var_loop;
 $L_ln_var_end:
+
+    st.shared.f32 [%r10], %f3;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_ln_var_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_ln_var_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_ln_var_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f3, [%r10];
+    ld.shared.f32 %f8, [%r14];
+    add.f32 %f3, %f3, %f8;
+    st.shared.f32 [%r10], %f3;
+
+$L_ln_var_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_ln_var_reduce;
+
+$L_ln_var_ready:
+    ld.shared.f32 %f3, [ln_smem];
     div.full.f32 %f3, %f3, %f2; // variance
     add.f32 %f3, %f3, %f7; // var + eps
     sqrt.rn.f32 %f3, %f3; // stddev
     rcp.rn.f32 %f3, %f3; // 1 / stddev
 
     // apply normalization
-    mov.u32 %r5, 0; 
+    mov.u32 %r7, %r5;
 $L_ln_norm_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_ln_ret;
-    mul.wide.u32 %rd6, %r5, 4;
+    mul.wide.u32 %rd6, %r7, 4;
     add.s64 %rd7, %rd1, %rd6; // A ptr
     ld.global.f32 %f4, [%rd7];
 
@@ -343,7 +398,7 @@ $L_ln_norm_loop:
     add.s64 %rd7, %rd4, %rd6; // C_out ptr
     st.global.f32 [%rd7], %f4;
 
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_ln_norm_loop;
 
 $L_ln_ret:
@@ -351,6 +406,7 @@ $L_ln_ret:
 }
 
 // 7. softmax forward
+// Grid: R, Block: power-of-two x dimension up to 256
 .visible .entry softmax(
     .param .u64 A,
     .param .u64 C_out,
@@ -358,51 +414,80 @@ $L_ln_ret:
     .param .u32 C
 )
 {
-    // Thread per row
     .reg .pred %p<16>;
-    .reg .b32 %r<32>;
+    .reg .b32 %r<40>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
+    .shared .align 4 .b8 sm_smem[1024];
 
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [C_out];
     ld.param.u32 %r1, [R];
     ld.param.u32 %r2, [C];
 
-    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r3, %ctaid.x; // row
     mov.u32 %r4, %ntid.x;
     mov.u32 %r5, %tid.x;
-    mad.lo.s32 %r3, %r3, %r4, %r5; 
 
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_sm_ret;
 
-    mul.lo.u32 %r4, %r3, %r2; 
-    mul.wide.u32 %rd3, %r4, 4;
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd3, %r6, 4;
     add.s64 %rd1, %rd1, %rd3; 
     add.s64 %rd2, %rd2, %rd3; 
 
-    // find max
+    // find row max
     mov.f32 %f1, 0fff800000; // -inf
-    mov.u32 %r5, 0; 
+    mov.u32 %r7, %r5;
 $L_sm_max_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_sm_max_end;
-    mul.wide.u32 %rd4, %r5, 4;
+    mul.wide.u32 %rd4, %r7, 4;
     add.s64 %rd5, %rd1, %rd4;
     ld.global.f32 %f2, [%rd5];
     max.f32 %f1, %f1, %f2;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_sm_max_loop;
 $L_sm_max_end:
 
-    // compute exp and sum
+    mov.u32 %r8, sm_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_sm_max_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_sm_max_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_sm_max_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f3, [%r10];
+    ld.shared.f32 %f4, [%r14];
+    max.f32 %f3, %f3, %f4;
+    st.shared.f32 [%r10], %f3;
+
+$L_sm_max_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_sm_max_reduce;
+
+$L_sm_max_ready:
+    ld.shared.f32 %f1, [sm_smem];
+    bar.sync 0;
+
+    // compute exp and row sum
     mov.f32 %f3, 0f00000000; // sum
-    mov.u32 %r5, 0; 
+    mov.u32 %r7, %r5;
 $L_sm_exp_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_sm_exp_end;
-    mul.wide.u32 %rd4, %r5, 4;
+    mul.wide.u32 %rd4, %r7, 4;
     add.s64 %rd5, %rd1, %rd4;
     ld.global.f32 %f2, [%rd5];
     sub.f32 %f2, %f2, %f1; // x - max
@@ -412,23 +497,48 @@ $L_sm_exp_loop:
     add.s64 %rd6, %rd2, %rd4;
     st.global.f32 [%rd6], %f2; // store exp temporarily in output
     add.f32 %f3, %f3, %f2; // add to sum
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_sm_exp_loop;
 $L_sm_exp_end:
 
+    st.shared.f32 [%r10], %f3;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_sm_sum_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_sm_sum_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_sm_sum_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f3, [%r10];
+    ld.shared.f32 %f4, [%r14];
+    add.f32 %f3, %f3, %f4;
+    st.shared.f32 [%r10], %f3;
+
+$L_sm_sum_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_sm_sum_reduce;
+
+$L_sm_sum_ready:
+    ld.shared.f32 %f3, [sm_smem];
     rcp.rn.f32 %f3, %f3; // 1/sum
 
     // normalize
-    mov.u32 %r5, 0; 
+    mov.u32 %r7, %r5;
 $L_sm_norm_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_sm_ret;
-    mul.wide.u32 %rd4, %r5, 4;
+    mul.wide.u32 %rd4, %r7, 4;
     add.s64 %rd5, %rd2, %rd4;
     ld.global.f32 %f2, [%rd5];
     mul.f32 %f2, %f2, %f3; // exp / sum
     st.global.f32 [%rd5], %f2;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_sm_norm_loop;
 
 $L_sm_ret:
@@ -556,13 +666,15 @@ $L_res_add_ret:
     ld.param.u32 %r1, [seq_len];
     ld.param.u32 %r2, [hidden_dim];
 
-    // blockIdx.x = token index in sequence (0 to seq_len-1)
+    // blockIdx.x = token index, blockIdx.y = hidden-dimension tile.
     mov.u32 %r3, %ctaid.x;
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_emb_ret;
 
-    // threadIdx.x = dimension index (0 to hidden_dim-1)
-    mov.u32 %r4, %tid.x;
+    mov.u32 %r4, %ctaid.y;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.s32 %r4, %r4, %r5, %r6; // dimension index
     setp.ge.u32 %p2, %r4, %r2;
     @%p2 bra $L_emb_ret;
 
@@ -601,7 +713,7 @@ $L_emb_ret:
 // Forward: out[pos, dim] = w_tok[tokens[pos], dim] + w_pos[pos, dim]
 // Inputs: d_out[seq_len, hidden_dim], tokens[seq_len]
 // Outputs are accumulated into d_w_tok[vocab, hidden_dim] and d_w_pos[seq_len, hidden_dim].
-// Grid: seq_len, Block: hidden_dim
+// Grid: seq_len x ceil(hidden_dim / blockDim.x), Block: hidden tile
 .visible .entry embedding_backward(
     .param .u64 d_out,
     .param .u64 tokens,
@@ -624,7 +736,10 @@ $L_emb_ret:
     ld.param.u32 %r2, [hidden_dim];
 
     mov.u32 %r3, %ctaid.x; // pos
-    mov.u32 %r4, %tid.x;   // dim
+    mov.u32 %r4, %ctaid.y;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.s32 %r4, %r4, %r5, %r6; // dim
 
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_emb_bwd_ret;
@@ -654,11 +769,142 @@ $L_emb_bwd_ret:
     ret;
 }
 
+// Batched token + positional embeddings
+// tokens/out rows are [batch * seq_len], positional embeddings wrap by seq slot.
+.visible .entry embedding_batch(
+    .param .u64 w_tok,
+    .param .u64 w_pos,
+    .param .u64 tokens,
+    .param .u64 out,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 hidden_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [w_tok];
+    ld.param.u64 %rd2, [w_pos];
+    ld.param.u64 %rd3, [tokens];
+    ld.param.u64 %rd4, [out];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [hidden_dim];
+
+    mov.u32 %r4, %ctaid.x; // packed batch/seq row
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r5, %r5, %r6, %r7; // dim
+
+    mul.lo.u32 %r8, %r1, %r2;
+    setp.ge.u32 %p1, %r4, %r8;
+    @%p1 bra $L_emb_batch_ret;
+    setp.ge.u32 %p2, %r5, %r3;
+    @%p2 bra $L_emb_batch_ret;
+
+    rem.u32 %r9, %r4, %r2; // seq slot
+
+    mul.wide.u32 %rd5, %r4, 4;
+    add.s64 %rd6, %rd3, %rd5;
+    ld.global.u32 %r10, [%rd6];
+
+    mul.lo.u32 %r11, %r10, %r3;
+    add.u32 %r11, %r11, %r5;
+    mul.wide.u32 %rd7, %r11, 4;
+    add.s64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f1, [%rd8];
+
+    mul.lo.u32 %r12, %r9, %r3;
+    add.u32 %r12, %r12, %r5;
+    mul.wide.u32 %rd9, %r12, 4;
+    add.s64 %rd10, %rd2, %rd9;
+    ld.global.f32 %f2, [%rd10];
+
+    add.f32 %f3, %f1, %f2;
+    mul.lo.u32 %r13, %r4, %r3;
+    add.u32 %r13, %r13, %r5;
+    mul.wide.u32 %rd11, %r13, 4;
+    add.s64 %rd12, %rd4, %rd11;
+    st.global.f32 [%rd12], %f3;
+
+$L_emb_batch_ret:
+    ret;
+}
+
+// Batched embedding backward
+// d_out/tokens rows are [batch * seq_len]; positional gradients accumulate by seq slot.
+.visible .entry embedding_backward_batch(
+    .param .u64 d_out,
+    .param .u64 tokens,
+    .param .u64 d_w_tok,
+    .param .u64 d_w_pos,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 hidden_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_out];
+    ld.param.u64 %rd2, [tokens];
+    ld.param.u64 %rd3, [d_w_tok];
+    ld.param.u64 %rd4, [d_w_pos];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [hidden_dim];
+
+    mov.u32 %r4, %ctaid.x; // packed batch/seq row
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r5, %r5, %r6, %r7; // dim
+
+    mul.lo.u32 %r8, %r1, %r2;
+    setp.ge.u32 %p1, %r4, %r8;
+    @%p1 bra $L_emb_bwd_batch_ret;
+    setp.ge.u32 %p2, %r5, %r3;
+    @%p2 bra $L_emb_bwd_batch_ret;
+
+    rem.u32 %r9, %r4, %r2; // seq slot
+
+    mul.lo.u32 %r10, %r4, %r3;
+    add.u32 %r10, %r10, %r5;
+    mul.wide.u32 %rd5, %r10, 4;
+    add.s64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f1, [%rd6];
+
+    mul.wide.u32 %rd7, %r4, 4;
+    add.s64 %rd8, %rd2, %rd7;
+    ld.global.u32 %r11, [%rd8];
+
+    mul.lo.u32 %r12, %r11, %r3;
+    add.u32 %r12, %r12, %r5;
+    mul.wide.u32 %rd9, %r12, 4;
+    add.s64 %rd10, %rd3, %rd9;
+    atom.global.add.f32 %f2, [%rd10], %f1;
+
+    mul.lo.u32 %r13, %r9, %r3;
+    add.u32 %r13, %r13, %r5;
+    mul.wide.u32 %rd11, %r13, 4;
+    add.s64 %rd12, %rd4, %rd11;
+    atom.global.add.f32 %f3, [%rd12], %f1;
+
+$L_emb_bwd_batch_ret:
+    ret;
+}
+
 
 // 12. qkv_split
 // Input QKV: [seq_len, 3, num_heads, head_dim]
 // Output Q, K, V: [num_heads, seq_len, head_dim]
-// Grid: num_heads x seq_len, Block: head_dim
+// Grid: num_heads x seq_len x ceil(head_dim / blockDim.x)
 .visible .entry qkv_split(
     .param .u64 qkv,
     .param .u64 q,
@@ -684,7 +930,10 @@ $L_emb_bwd_ret:
 
     mov.u32 %r4, %ctaid.x; // num_heads
     mov.u32 %r5, %ctaid.y; // seq_len
-    mov.u32 %r6, %tid.x;   // head_dim
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // head_dim
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_qkv_ret;
@@ -741,7 +990,7 @@ $L_qkv_ret:
 // Q: [num_heads, seq_len, head_dim]
 // K: [num_heads, seq_len, head_dim]
 // Scores: [num_heads, seq_len, seq_len]
-// Grid: num_heads x seq_len, Block: seq_len
+// Grid: num_heads x seq_len x ceil(seq_len / blockDim.x)
 .visible .entry bmm_qk_trans(
     .param .u64 q,
     .param .u64 k,
@@ -765,7 +1014,10 @@ $L_qkv_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // seq_row
-    mov.u32 %r6, %tid.x;   // seq_col
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // seq_col
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_bmm_qk_ret;
@@ -820,7 +1072,7 @@ $L_bmm_qk_ret:
 }
 
 // 13. causal_mask_scale
-// Grid: num_heads x seq_len, Block: seq_len
+// Grid: num_heads x seq_len x ceil(seq_len / blockDim.x)
 .visible .entry causal_mask_scale(
     .param .u64 in_scores,
     .param .u64 out_scores,
@@ -842,7 +1094,10 @@ $L_bmm_qk_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // seq_row
-    mov.u32 %r6, %tid.x;   // seq_col
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // seq_col
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_cms_ret;
@@ -880,7 +1135,7 @@ $L_cms_ret:
 // Scores: [num_heads, seq_len, seq_len]
 // V: [num_heads, seq_len, head_dim]
 // Out: [num_heads, seq_len, head_dim]
-// Grid: num_heads x seq_len, Block: head_dim
+// Grid: num_heads x seq_len x ceil(head_dim / blockDim.x)
 .visible .entry bmm_sv(
     .param .u64 scores,
     .param .u64 v,
@@ -904,7 +1159,10 @@ $L_cms_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // seq_row
-    mov.u32 %r6, %tid.x;   // d
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // d
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_bmm_sv_ret;
@@ -963,7 +1221,7 @@ $L_bmm_sv_ret:
 // 15. transpose_out
 // In: [num_heads, seq_len, head_dim]
 // Out: [seq_len, hidden_dim]
-// Grid: seq_len x num_heads, Block: head_dim
+// Grid: seq_len x num_heads x ceil(head_dim / blockDim.x)
 .visible .entry transpose_out(
     .param .u64 in,
     .param .u64 out,
@@ -985,7 +1243,10 @@ $L_bmm_sv_ret:
 
     mov.u32 %r5, %ctaid.x; // s
     mov.u32 %r4, %ctaid.y; // h
-    mov.u32 %r6, %tid.x;   // d
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // d
 
     setp.ge.u32 %p1, %r5, %r1;
     @%p1 bra $L_trans_ret;
@@ -1018,12 +1279,403 @@ $L_trans_ret:
     ret;
 }
 
+// Batched qkv_split
+// Input QKV: [batch, seq_len, 3, num_heads, head_dim]
+// Output Q, K, V: [batch, num_heads, seq_len, head_dim]
+// Grid: (batch * num_heads) x seq_len x ceil(head_dim / blockDim.x)
+.visible .entry qkv_split_batch(
+    .param .u64 qkv,
+    .param .u64 q,
+    .param .u64 k,
+    .param .u64 v,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [qkv];
+    ld.param.u64 %rd2, [q];
+    ld.param.u64 %rd3, [k];
+    ld.param.u64 %rd4, [v];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x; // packed batch/head
+    mov.u32 %r6, %ctaid.y; // s
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_qkv_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_qkv_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_qkv_batch_ret;
+
+    // out_idx = (((b * num_heads + h) * seq_len + s) * head_dim + d)
+    mul.lo.u32 %r12, %r10, %r3;
+    add.u32 %r12, %r12, %r11;
+    mul.lo.u32 %r12, %r12, %r2;
+    add.u32 %r12, %r12, %r6;
+    mul.lo.u32 %r12, %r12, %r4;
+    add.u32 %r12, %r12, %r7;
+    mul.wide.u32 %rd5, %r12, 4;
+
+    // qkv_base = ((b * seq_len + s) * (3 * num_heads * head_dim)) + h * head_dim + d
+    mul.lo.u32 %r13, %r3, %r4; // num_heads * head_dim
+    mul.lo.u32 %r14, %r13, 3;
+    mul.lo.u32 %r15, %r10, %r2;
+    add.u32 %r15, %r15, %r6;
+    mul.lo.u32 %r15, %r15, %r14;
+    mul.lo.u32 %r16, %r11, %r4;
+    add.u32 %r17, %r15, %r16;
+    add.u32 %r17, %r17, %r7;
+
+    mul.wide.u32 %rd6, %r17, 4;
+    add.s64 %rd7, %rd1, %rd6;
+    ld.global.f32 %f1, [%rd7];
+    add.u32 %r18, %r17, %r13;
+    mul.wide.u32 %rd8, %r18, 4;
+    add.s64 %rd9, %rd1, %rd8;
+    ld.global.f32 %f2, [%rd9];
+    add.u32 %r19, %r18, %r13;
+    mul.wide.u32 %rd10, %r19, 4;
+    add.s64 %rd11, %rd1, %rd10;
+    ld.global.f32 %f3, [%rd11];
+
+    add.s64 %rd12, %rd2, %rd5;
+    st.global.f32 [%rd12], %f1;
+    add.s64 %rd13, %rd3, %rd5;
+    st.global.f32 [%rd13], %f2;
+    add.s64 %rd14, %rd4, %rd5;
+    st.global.f32 [%rd14], %f3;
+
+$L_qkv_batch_ret:
+    ret;
+}
+
+// Batched Q @ K^T
+// Q/K: [batch, num_heads, seq_len, head_dim]
+// Scores: [batch, num_heads, seq_len, seq_len]
+// Grid: (batch * num_heads) x seq_len x ceil(seq_len / blockDim.x)
+.visible .entry bmm_qk_trans_batch(
+    .param .u64 q,
+    .param .u64 k,
+    .param .u64 scores,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [q];
+    ld.param.u64 %rd2, [k];
+    ld.param.u64 %rd3, [scores];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x; // packed batch/head
+    mov.u32 %r6, %ctaid.y; // row
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // col
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_bqk_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_bqk_batch_ret;
+    setp.ge.u32 %p3, %r7, %r2;
+    @%p3 bra $L_bqk_batch_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+$L_bqk_batch_loop:
+    setp.ge.u32 %p4, %r12, %r4;
+    @%p4 bra $L_bqk_batch_end;
+
+    mul.lo.u32 %r13, %r10, %r3;
+    add.u32 %r13, %r13, %r11;
+    mul.lo.u32 %r13, %r13, %r2;
+
+    add.u32 %r14, %r13, %r6;
+    mul.lo.u32 %r14, %r14, %r4;
+    add.u32 %r14, %r14, %r12;
+    mul.wide.u32 %rd4, %r14, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    add.u32 %r15, %r13, %r7;
+    mul.lo.u32 %r15, %r15, %r4;
+    add.u32 %r15, %r15, %r12;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_bqk_batch_loop;
+
+$L_bqk_batch_end:
+    mul.lo.u32 %r16, %r10, %r3;
+    add.u32 %r16, %r16, %r11;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r6;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r7;
+    mul.wide.u32 %rd8, %r16, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_bqk_batch_ret:
+    ret;
+}
+
+// Batched causal mask + scale
+// Scores: [batch, num_heads, seq_len, seq_len]
+// Grid: (batch * num_heads) x seq_len x ceil(seq_len / blockDim.x)
+.visible .entry causal_mask_scale_batch(
+    .param .u64 in_scores,
+    .param .u64 out_scores,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .f32 scale
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [in_scores];
+    ld.param.u64 %rd2, [out_scores];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.f32 %f1, [scale];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ctaid.y; // row
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r6, %r6, %r7, %r8; // col
+
+    div.u32 %r9, %r4, %r3; // b
+    rem.u32 %r10, %r4, %r3; // h
+    setp.ge.u32 %p1, %r9, %r1;
+    @%p1 bra $L_cms_batch_ret;
+    setp.ge.u32 %p2, %r5, %r2;
+    @%p2 bra $L_cms_batch_ret;
+    setp.ge.u32 %p3, %r6, %r2;
+    @%p3 bra $L_cms_batch_ret;
+
+    mul.lo.u32 %r11, %r9, %r3;
+    add.u32 %r11, %r11, %r10;
+    mul.lo.u32 %r11, %r11, %r2;
+    add.u32 %r11, %r11, %r5;
+    mul.lo.u32 %r11, %r11, %r2;
+    add.u32 %r11, %r11, %r6;
+    mul.wide.u32 %rd3, %r11, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+
+    ld.global.f32 %f2, [%rd4];
+    mul.f32 %f2, %f2, %f1;
+    setp.gt.u32 %p4, %r6, %r5;
+    @!%p4 bra $L_cms_batch_store;
+    mov.f32 %f2, 0fff800000;
+$L_cms_batch_store:
+    st.global.f32 [%rd5], %f2;
+
+$L_cms_batch_ret:
+    ret;
+}
+
+// Batched Scores @ V
+// Scores: [batch, num_heads, seq_len, seq_len]
+// V/Out: [batch, num_heads, seq_len, head_dim]
+// Grid: (batch * num_heads) x seq_len x ceil(head_dim / blockDim.x)
+.visible .entry bmm_sv_batch(
+    .param .u64 scores,
+    .param .u64 v,
+    .param .u64 out,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [scores];
+    ld.param.u64 %rd2, [v];
+    ld.param.u64 %rd3, [out];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ctaid.y; // row
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_bsv_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_bsv_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_bsv_batch_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+$L_bsv_batch_loop:
+    setp.ge.u32 %p4, %r12, %r2;
+    @%p4 bra $L_bsv_batch_end;
+
+    mul.lo.u32 %r13, %r10, %r3;
+    add.u32 %r13, %r13, %r11;
+
+    mul.lo.u32 %r14, %r13, %r2;
+    add.u32 %r14, %r14, %r6;
+    mul.lo.u32 %r14, %r14, %r2;
+    add.u32 %r14, %r14, %r12;
+    mul.wide.u32 %rd4, %r14, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    mul.lo.u32 %r15, %r13, %r2;
+    add.u32 %r15, %r15, %r12;
+    mul.lo.u32 %r15, %r15, %r4;
+    add.u32 %r15, %r15, %r7;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_bsv_batch_loop;
+
+$L_bsv_batch_end:
+    mul.lo.u32 %r16, %r10, %r3;
+    add.u32 %r16, %r16, %r11;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r6;
+    mul.lo.u32 %r16, %r16, %r4;
+    add.u32 %r16, %r16, %r7;
+    mul.wide.u32 %rd8, %r16, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_bsv_batch_ret:
+    ret;
+}
+
+// Batched transpose_out
+// In: [batch, num_heads, seq_len, head_dim]
+// Out: [batch, seq_len, num_heads * head_dim]
+// Grid: (batch * seq_len) x num_heads x ceil(head_dim / blockDim.x)
+.visible .entry transpose_out_batch(
+    .param .u64 in,
+    .param .u64 out,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [in];
+    ld.param.u64 %rd2, [out];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x; // packed batch/seq
+    mov.u32 %r6, %ctaid.y; // h
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r2; // b
+    rem.u32 %r11, %r5, %r2; // s
+
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_trans_batch_ret;
+    setp.ge.u32 %p2, %r6, %r3;
+    @%p2 bra $L_trans_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_trans_batch_ret;
+
+    mul.lo.u32 %r12, %r10, %r3;
+    add.u32 %r12, %r12, %r6;
+    mul.lo.u32 %r12, %r12, %r2;
+    add.u32 %r12, %r12, %r11;
+    mul.lo.u32 %r12, %r12, %r4;
+    add.u32 %r12, %r12, %r7;
+    mul.wide.u32 %rd3, %r12, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+
+    mul.lo.u32 %r13, %r3, %r4;
+    mul.lo.u32 %r14, %r10, %r2;
+    add.u32 %r14, %r14, %r11;
+    mul.lo.u32 %r14, %r14, %r13;
+    mul.lo.u32 %r15, %r6, %r4;
+    add.u32 %r14, %r14, %r15;
+    add.u32 %r14, %r14, %r7;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+
+$L_trans_batch_ret:
+    ret;
+}
+
 
 // 16. matmul_transb
 // A: [M, K]
 // B: [N_mat, K] (which is transposed compared to [K, N_mat])
 // C_out: [M, N_mat]
-// Grid: N_mat x M, Block: <some size>
+// Grid: ceil(N_mat / blockDim.x) x ceil(M / blockDim.y)
 .visible .entry matmul_transb(
     .param .u64 A,
     .param .u64 B,
@@ -1045,16 +1697,23 @@ $L_trans_ret:
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
 
-    mov.u32 %r4, %ctaid.x; // col index (x) in C (0 to N_mat - 1)
-    mov.u32 %r7, %ctaid.y; // row index (y) in C (0 to M - 1)
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.s32 %r4, %r4, %r5, %r6; // col index (x) in C
+
+    mov.u32 %r7, %ctaid.y;
+    mov.u32 %r8, %ntid.y;
+    mov.u32 %r9, %tid.y;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // row index (y) in C
 
     setp.ge.u32 %p1, %r4, %r3;
     @%p1 bra $L_mtb_ret;
     setp.ge.u32 %p2, %r7, %r1;
     @%p2 bra $L_mtb_ret;
 
-    mov.f32 %f1, 0f00000000; 
-    mov.u32 %r10, 0; 
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r10, 0;
 
 $L_mtb_loop:
     setp.ge.u32 %p3, %r10, %r2;
@@ -1095,7 +1754,7 @@ $L_mtb_ret:
 // Forward: C = A[M, K] @ B[N, K]^T
 // Inputs: dC[M, N], B[N, K]
 // Output: dA[M, K] = dC @ B
-// Grid: K x M, Block: 1
+// Grid: ceil(K / blockDim.x) x ceil(M / blockDim.y)
 .visible .entry matmul_transb_backward_a(
     .param .u64 dC,
     .param .u64 B,
@@ -1117,8 +1776,15 @@ $L_mtb_ret:
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
 
-    mov.u32 %r4, %ctaid.x; // k
-    mov.u32 %r5, %ctaid.y; // m
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r4, %r4, %r6, %r7; // k
+
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %ntid.y;
+    mov.u32 %r7, %tid.y;
+    mad.lo.s32 %r5, %r5, %r6, %r7; // m
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_mtba_ret;
@@ -1165,7 +1831,7 @@ $L_mtba_ret:
 // Forward: C = A[M, K] @ B[N, K]^T
 // Inputs: A[M, K], dC[M, N]
 // Output: dB[N, K] = dC^T @ A
-// Grid: K x N, Block: 1
+// Grid: ceil(K / blockDim.x) x ceil(N / blockDim.y)
 .visible .entry matmul_transb_backward_b(
     .param .u64 A,
     .param .u64 dC,
@@ -1187,8 +1853,15 @@ $L_mtba_ret:
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
 
-    mov.u32 %r4, %ctaid.x; // k
-    mov.u32 %r5, %ctaid.y; // n
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r4, %r4, %r6, %r7; // k
+
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %ntid.y;
+    mov.u32 %r7, %tid.y;
+    mad.lo.s32 %r5, %r5, %r6, %r7; // n
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_mtbb_ret;
@@ -1235,7 +1908,7 @@ $L_mtbb_ret:
 // Logits: [rows, vocab]
 // Targets: [rows] int32 class ids
 // Grad: [rows, vocab]
-// Grid: rows, Block: 1
+// Grid: rows, Block: power-of-two x dimension up to 256
 .visible .entry softmax_cross_entropy_grad(
     .param .u64 logits,
     .param .u64 targets,
@@ -1245,9 +1918,10 @@ $L_mtbb_ret:
 )
 {
     .reg .pred %p<16>;
-    .reg .b32 %r<32>;
+    .reg .b32 %r<40>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
+    .shared .align 4 .b8 ce_smem[1024];
 
     ld.param.u64 %rd1, [logits];
     ld.param.u64 %rd2, [targets];
@@ -1255,12 +1929,14 @@ $L_mtbb_ret:
     ld.param.u32 %r1, [rows];
     ld.param.u32 %r2, [vocab];
 
-    mov.u32 %r3, %ctaid.x; // row
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r6, %tid.x;
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_ce_ret;
 
-    mul.lo.u32 %r4, %r3, %r2; // row * vocab
-    mul.wide.u32 %rd4, %r4, 4;
+    mul.lo.u32 %r7, %r3, %r2; // row * vocab
+    mul.wide.u32 %rd4, %r7, 4;
     add.s64 %rd5, %rd1, %rd4; // logits row
     add.s64 %rd6, %rd3, %rd4; // grad row
 
@@ -1270,45 +1946,100 @@ $L_mtbb_ret:
 
     // max(logits[row])
     mov.f32 %f1, 0fff800000; // -inf
-    mov.u32 %r6, 0;
+    mov.u32 %r7, %r6;
 $L_ce_max_loop:
-    setp.ge.u32 %p2, %r6, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_ce_max_end;
-    mul.wide.u32 %rd9, %r6, 4;
+    mul.wide.u32 %rd9, %r7, 4;
     add.s64 %rd10, %rd5, %rd9;
     ld.global.f32 %f2, [%rd10];
     max.f32 %f1, %f1, %f2;
-    add.u32 %r6, %r6, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_ce_max_loop;
 $L_ce_max_end:
 
+    mov.u32 %r8, ce_smem;
+    mul.lo.u32 %r9, %r6, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_ce_max_reduce:
+    setp.eq.u32 %p4, %r11, 0;
+    @%p4 bra $L_ce_max_ready;
+    setp.ge.u32 %p5, %r6, %r11;
+    @%p5 bra $L_ce_max_reduce_sync;
+
+    add.u32 %r12, %r6, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f1, [%r10];
+    ld.shared.f32 %f6, [%r14];
+    max.f32 %f1, %f1, %f6;
+    st.shared.f32 [%r10], %f1;
+
+$L_ce_max_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_ce_max_reduce;
+
+$L_ce_max_ready:
+    ld.shared.f32 %f1, [ce_smem];
+    bar.sync 0;
+
     // sum(exp(logits - max))
     mov.f32 %f3, 0f00000000;
-    mov.u32 %r6, 0;
+    mov.u32 %r7, %r6;
 $L_ce_sum_loop:
-    setp.ge.u32 %p2, %r6, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_ce_sum_end;
-    mul.wide.u32 %rd9, %r6, 4;
+    mul.wide.u32 %rd9, %r7, 4;
     add.s64 %rd10, %rd5, %rd9;
     ld.global.f32 %f2, [%rd10];
     sub.f32 %f2, %f2, %f1;
     mul.f32 %f2, %f2, 0f3fb8aa3b; // log2(e)
     ex2.approx.f32 %f2, %f2;
     add.f32 %f3, %f3, %f2;
-    add.u32 %r6, %r6, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_ce_sum_loop;
 $L_ce_sum_end:
 
+    st.shared.f32 [%r10], %f3;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_ce_sum_reduce:
+    setp.eq.u32 %p4, %r11, 0;
+    @%p4 bra $L_ce_sum_ready;
+    setp.ge.u32 %p5, %r6, %r11;
+    @%p5 bra $L_ce_sum_reduce_sync;
+
+    add.u32 %r12, %r6, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f3, [%r10];
+    ld.shared.f32 %f6, [%r14];
+    add.f32 %f3, %f3, %f6;
+    st.shared.f32 [%r10], %f3;
+
+$L_ce_sum_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_ce_sum_reduce;
+
+$L_ce_sum_ready:
+    ld.shared.f32 %f3, [ce_smem];
     rcp.rn.f32 %f4, %f3; // 1 / sum
     cvt.rn.f32.u32 %f5, %r1;
     rcp.rn.f32 %f5, %f5; // 1 / rows
 
     // grad = (softmax - one_hot(target)) / rows
-    mov.u32 %r6, 0;
+    mov.u32 %r7, %r6;
 $L_ce_grad_loop:
-    setp.ge.u32 %p2, %r6, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_ce_ret;
-    mul.wide.u32 %rd9, %r6, 4;
+    mul.wide.u32 %rd9, %r7, 4;
     add.s64 %rd10, %rd5, %rd9;
     ld.global.f32 %f2, [%rd10];
     sub.f32 %f2, %f2, %f1;
@@ -1316,7 +2047,7 @@ $L_ce_grad_loop:
     ex2.approx.f32 %f2, %f2;
     mul.f32 %f2, %f2, %f4; // softmax probability
 
-    setp.eq.u32 %p3, %r6, %r5;
+    setp.eq.u32 %p3, %r7, %r5;
     @!%p3 bra $L_ce_not_target;
     sub.f32 %f2, %f2, 0f3f800000;
 $L_ce_not_target:
@@ -1325,7 +2056,7 @@ $L_ce_not_target:
     add.s64 %rd11, %rd6, %rd9;
     st.global.f32 [%rd11], %f2;
 
-    add.u32 %r6, %r6, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_ce_grad_loop;
 
 $L_ce_ret:
@@ -1461,7 +2192,7 @@ $L_adamw_ret:
 // Forward: C = A[M, K] @ B[K, N]
 // Inputs: dC[M, N], B[K, N]
 // Output: dA[M, K] = dC @ B^T
-// Grid: K x M, Block: 1
+// Grid: ceil(K / blockDim.x) x ceil(M / blockDim.y)
 .visible .entry matmul_backward_a(
     .param .u64 dC,
     .param .u64 B,
@@ -1483,8 +2214,15 @@ $L_adamw_ret:
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
 
-    mov.u32 %r4, %ctaid.x; // k
-    mov.u32 %r5, %ctaid.y; // m
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r4, %r4, %r6, %r7; // k
+
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %ntid.y;
+    mov.u32 %r7, %tid.y;
+    mad.lo.s32 %r5, %r5, %r6, %r7; // m
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_mba_ret;
@@ -1531,7 +2269,7 @@ $L_mba_ret:
 // Forward: C = A[M, K] @ B[K, N]
 // Inputs: A[M, K], dC[M, N]
 // Output: dB[K, N] = A^T @ dC
-// Grid: N x K, Block: 1
+// Grid: ceil(N / blockDim.x) x ceil(K / blockDim.y)
 .visible .entry matmul_backward_b(
     .param .u64 A,
     .param .u64 dC,
@@ -1553,8 +2291,15 @@ $L_mba_ret:
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
 
-    mov.u32 %r4, %ctaid.x; // n
-    mov.u32 %r5, %ctaid.y; // k
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r4, %r4, %r6, %r7; // n
+
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %ntid.y;
+    mov.u32 %r7, %tid.y;
+    mad.lo.s32 %r5, %r5, %r6, %r7; // k
 
     setp.ge.u32 %p1, %r4, %r3;
     @%p1 bra $L_mbb_ret;
@@ -1600,7 +2345,7 @@ $L_mbb_ret:
 // 21. rowwise bias gradient
 // dY: [R, C]
 // dB: [C] where dB[c] = sum_r dY[r, c]
-// Grid: C, Block: 1
+// Grid: C, Block: power-of-two x dimension up to 256
 .visible .entry rowwise_bias_grad(
     .param .u64 dY,
     .param .u64 dB,
@@ -1608,10 +2353,11 @@ $L_mbb_ret:
     .param .u32 C
 )
 {
-    .reg .pred %p<8>;
-    .reg .b32 %r<24>;
+    .reg .pred %p<12>;
+    .reg .b32 %r<32>;
     .reg .b64 %rd<24>;
     .reg .f32 %f<8>;
+    .shared .align 4 .b8 rbg_smem[1024];
 
     ld.param.u64 %rd1, [dY];
     ld.param.u64 %rd2, [dB];
@@ -1619,29 +2365,61 @@ $L_mbb_ret:
     ld.param.u32 %r2, [C];
 
     mov.u32 %r3, %ctaid.x; // c
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
     setp.ge.u32 %p1, %r3, %r2;
     @%p1 bra $L_rbg_ret;
 
     mov.f32 %f1, 0f00000000;
-    mov.u32 %r4, 0; // r
+    mov.u32 %r4, %r6; // r
 $L_rbg_loop:
     setp.ge.u32 %p2, %r4, %r1;
     @%p2 bra $L_rbg_end;
 
-    mul.lo.u32 %r5, %r4, %r2;
-    add.u32 %r5, %r5, %r3;
-    mul.wide.u32 %rd3, %r5, 4;
+    mul.lo.u32 %r7, %r4, %r2;
+    add.u32 %r7, %r7, %r3;
+    mul.wide.u32 %rd3, %r7, 4;
     add.s64 %rd4, %rd1, %rd3;
     ld.global.f32 %f2, [%rd4];
     add.f32 %f1, %f1, %f2;
 
-    add.u32 %r4, %r4, 1;
+    add.u32 %r4, %r4, %r5;
     bra $L_rbg_loop;
 
 $L_rbg_end:
+    mov.u32 %r8, rbg_smem;
+    mul.lo.u32 %r9, %r6, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r5, 1; // reduction stride
+$L_rbg_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_rbg_store;
+    setp.ge.u32 %p4, %r6, %r11;
+    @%p4 bra $L_rbg_reduce_sync;
+
+    add.u32 %r12, %r6, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f3, [%r10];
+    ld.shared.f32 %f4, [%r14];
+    add.f32 %f3, %f3, %f4;
+    st.shared.f32 [%r10], %f3;
+
+$L_rbg_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_rbg_reduce;
+
+$L_rbg_store:
+    setp.ne.u32 %p5, %r6, 0;
+    @%p5 bra $L_rbg_ret;
+    ld.shared.f32 %f5, [rbg_smem];
     mul.wide.u32 %rd5, %r3, 4;
     add.s64 %rd6, %rd2, %rd5;
-    st.global.f32 [%rd6], %f1;
+    st.global.f32 [%rd6], %f5;
 
 $L_rbg_ret:
     ret;
@@ -1725,7 +2503,7 @@ $L_gelu_bwd_ret:
 
 // 23. layernorm backward input gradient
 // X, W, dY, dX are [R, C] except W [C].
-// Grid: R, Block: 1. One thread computes one row naively.
+// Grid: R, Block: power-of-two x dimension up to 256.
 .visible .entry layernorm_backward_x(
     .param .u64 X,
     .param .u64 W,
@@ -1736,10 +2514,11 @@ $L_gelu_bwd_ret:
     .param .f32 eps
 )
 {
-    .reg .pred %p<8>;
-    .reg .b32 %r<32>;
+    .reg .pred %p<16>;
+    .reg .b32 %r<48>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
+    .shared .align 4 .b8 lnbx_smem[1024];
 
     ld.param.u64 %rd1, [X];
     ld.param.u64 %rd2, [W];
@@ -1749,46 +2528,103 @@ $L_gelu_bwd_ret:
     ld.param.u32 %r2, [C];
     ld.param.f32 %f20, [eps];
 
-    mov.u32 %r3, %ctaid.x; // row
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_lnbx_ret;
 
-    mul.lo.u32 %r4, %r3, %r2;
-    mul.wide.u32 %rd5, %r4, 4;
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd5, %r6, 4;
     add.s64 %rd6, %rd1, %rd5; // X row
     add.s64 %rd7, %rd3, %rd5; // dY row
     add.s64 %rd8, %rd4, %rd5; // dX row
 
     // mean
     mov.f32 %f1, 0f00000000;
-    mov.u32 %r5, 0;
+    mov.u32 %r7, %r5;
 $L_lnbx_mean_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_lnbx_mean_end;
-    mul.wide.u32 %rd9, %r5, 4;
+    mul.wide.u32 %rd9, %r7, 4;
     add.s64 %rd10, %rd6, %rd9;
     ld.global.f32 %f2, [%rd10];
     add.f32 %f1, %f1, %f2;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_lnbx_mean_loop;
 $L_lnbx_mean_end:
+
+    mov.u32 %r8, lnbx_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_lnbx_mean_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_lnbx_mean_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_lnbx_mean_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f1, [%r10];
+    ld.shared.f32 %f21, [%r14];
+    add.f32 %f1, %f1, %f21;
+    st.shared.f32 [%r10], %f1;
+
+$L_lnbx_mean_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_lnbx_mean_reduce;
+
+$L_lnbx_mean_ready:
+    ld.shared.f32 %f1, [lnbx_smem];
     cvt.rn.f32.u32 %f3, %r2;
     div.full.f32 %f1, %f1, %f3; // mean
 
     // variance
     mov.f32 %f4, 0f00000000;
-    mov.u32 %r5, 0;
+    mov.u32 %r7, %r5;
 $L_lnbx_var_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_lnbx_var_end;
-    mul.wide.u32 %rd9, %r5, 4;
+    mul.wide.u32 %rd9, %r7, 4;
     add.s64 %rd10, %rd6, %rd9;
     ld.global.f32 %f2, [%rd10];
     sub.f32 %f2, %f2, %f1;
     fma.rn.f32 %f4, %f2, %f2, %f4;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_lnbx_var_loop;
 $L_lnbx_var_end:
+
+    st.shared.f32 [%r10], %f4;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_lnbx_var_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_lnbx_var_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_lnbx_var_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f4, [%r10];
+    ld.shared.f32 %f21, [%r14];
+    add.f32 %f4, %f4, %f21;
+    st.shared.f32 [%r10], %f4;
+
+$L_lnbx_var_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_lnbx_var_reduce;
+
+$L_lnbx_var_ready:
+    ld.shared.f32 %f4, [lnbx_smem];
     div.full.f32 %f4, %f4, %f3;
     add.f32 %f4, %f4, %f20;
     sqrt.rn.f32 %f5, %f4;
@@ -1797,11 +2633,11 @@ $L_lnbx_var_end:
     // sum1 = sum(dY * W), sum2 = sum(dY * W * centered)
     mov.f32 %f6, 0f00000000;
     mov.f32 %f7, 0f00000000;
-    mov.u32 %r5, 0;
+    mov.u32 %r7, %r5;
 $L_lnbx_sum_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_lnbx_sum_end;
-    mul.wide.u32 %rd9, %r5, 4;
+    mul.wide.u32 %rd9, %r7, 4;
     add.s64 %rd10, %rd6, %rd9;
     ld.global.f32 %f8, [%rd10];
     sub.f32 %f8, %f8, %f1; // centered
@@ -1812,19 +2648,71 @@ $L_lnbx_sum_loop:
     mul.f32 %f11, %f9, %f10; // dy_w
     add.f32 %f6, %f6, %f11;
     fma.rn.f32 %f7, %f11, %f8, %f7;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_lnbx_sum_loop;
 $L_lnbx_sum_end:
+
+    st.shared.f32 [%r10], %f6;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_lnbx_sum1_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_lnbx_sum1_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_lnbx_sum1_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f6, [%r10];
+    ld.shared.f32 %f21, [%r14];
+    add.f32 %f6, %f6, %f21;
+    st.shared.f32 [%r10], %f6;
+
+$L_lnbx_sum1_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_lnbx_sum1_reduce;
+
+$L_lnbx_sum1_ready:
+    ld.shared.f32 %f6, [lnbx_smem];
+
+    st.shared.f32 [%r10], %f7;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_lnbx_sum2_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_lnbx_sum2_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_lnbx_sum2_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f7, [%r10];
+    ld.shared.f32 %f21, [%r14];
+    add.f32 %f7, %f7, %f21;
+    st.shared.f32 [%r10], %f7;
+
+$L_lnbx_sum2_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_lnbx_sum2_reduce;
+
+$L_lnbx_sum2_ready:
+    ld.shared.f32 %f7, [lnbx_smem];
 
     rcp.rn.f32 %f12, %f3; // 1/C
     mul.f32 %f13, %f5, %f5; // inv_std^2
 
     // dX = inv_std * (dy_w - sum1/C - centered*inv_std^2*sum2/C)
-    mov.u32 %r5, 0;
+    mov.u32 %r7, %r5;
 $L_lnbx_dx_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_lnbx_ret;
-    mul.wide.u32 %rd9, %r5, 4;
+    mul.wide.u32 %rd9, %r7, 4;
     add.s64 %rd10, %rd6, %rd9;
     ld.global.f32 %f8, [%rd10];
     sub.f32 %f8, %f8, %f1; // centered
@@ -1842,7 +2730,7 @@ $L_lnbx_dx_loop:
     mul.f32 %f11, %f11, %f5;
     add.s64 %rd10, %rd8, %rd9;
     st.global.f32 [%rd10], %f11;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_lnbx_dx_loop;
 
 $L_lnbx_ret:
@@ -1851,7 +2739,7 @@ $L_lnbx_ret:
 
 // 24. layernorm weight gradient
 // X and dY are [R, C], dW is [C].
-// Grid: C, Block: 1. One thread computes one column naively.
+// Grid: C, Block: power-of-two x dimension up to 256.
 .visible .entry layernorm_weight_grad(
     .param .u64 X,
     .param .u64 dY,
@@ -1861,10 +2749,11 @@ $L_lnbx_ret:
     .param .f32 eps
 )
 {
-    .reg .pred %p<8>;
-    .reg .b32 %r<32>;
+    .reg .pred %p<12>;
+    .reg .b32 %r<40>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
+    .shared .align 4 .b8 lnwg_smem[1024];
 
     ld.param.u64 %rd1, [X];
     ld.param.u64 %rd2, [dY];
@@ -1874,11 +2763,15 @@ $L_lnbx_ret:
     ld.param.f32 %f20, [eps];
 
     mov.u32 %r3, %ctaid.x; // col
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mov.u32 %r15, %r5; // block threads
+    mov.u32 %r16, %r6; // thread id
     setp.ge.u32 %p1, %r3, %r2;
     @%p1 bra $L_lnwg_ret;
 
     mov.f32 %f1, 0f00000000; // dW accumulator
-    mov.u32 %r4, 0; // row
+    mov.u32 %r4, %r16; // row
 $L_lnwg_row_loop:
     setp.ge.u32 %p2, %r4, %r1;
     @%p2 bra $L_lnwg_end;
@@ -1935,10 +2828,40 @@ $L_lnwg_var_end:
     ld.global.f32 %f8, [%rd8];
     fma.rn.f32 %f1, %f8, %f7, %f1;
 
-    add.u32 %r4, %r4, 1;
+    add.u32 %r4, %r4, %r15;
     bra $L_lnwg_row_loop;
 
 $L_lnwg_end:
+    mov.u32 %r8, lnwg_smem;
+    mul.lo.u32 %r9, %r16, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r15, 1;
+$L_lnwg_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_lnwg_store;
+    setp.ge.u32 %p4, %r16, %r11;
+    @%p4 bra $L_lnwg_reduce_sync;
+
+    add.u32 %r12, %r16, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f9, [%r10];
+    ld.shared.f32 %f10, [%r14];
+    add.f32 %f9, %f9, %f10;
+    st.shared.f32 [%r10], %f9;
+
+$L_lnwg_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_lnwg_reduce;
+
+$L_lnwg_store:
+    setp.ne.u32 %p5, %r16, 0;
+    @%p5 bra $L_lnwg_ret;
+    ld.shared.f32 %f1, [lnwg_smem];
     mul.wide.u32 %rd9, %r3, 4;
     add.s64 %rd10, %rd3, %rd9;
     st.global.f32 [%rd10], %f1;
@@ -1950,7 +2873,7 @@ $L_lnwg_ret:
 // 25. softmax backward
 // probs and d_probs are [R, C]; d_scores is [R, C].
 // d_scores[row, col] = probs[row, col] * (d_probs[row, col] - sum_j(d_probs*probs))
-// Grid: R, Block: 1. One thread computes one row.
+// Grid: R, Block: power-of-two x dimension up to 256.
 .visible .entry softmax_backward(
     .param .u64 probs,
     .param .u64 d_probs,
@@ -1959,10 +2882,11 @@ $L_lnwg_ret:
     .param .u32 C
 )
 {
-    .reg .pred %p<8>;
-    .reg .b32 %r<24>;
+    .reg .pred %p<12>;
+    .reg .b32 %r<32>;
     .reg .b64 %rd<24>;
     .reg .f32 %f<16>;
+    .shared .align 4 .b8 smb_smem[1024];
 
     ld.param.u64 %rd1, [probs];
     ld.param.u64 %rd2, [d_probs];
@@ -1970,36 +2894,67 @@ $L_lnwg_ret:
     ld.param.u32 %r1, [R];
     ld.param.u32 %r2, [C];
 
-    mov.u32 %r3, %ctaid.x; // row
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
     setp.ge.u32 %p1, %r3, %r1;
     @%p1 bra $L_smb_ret;
 
-    mul.lo.u32 %r4, %r3, %r2;
-    mul.wide.u32 %rd4, %r4, 4;
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd4, %r6, 4;
     add.s64 %rd5, %rd1, %rd4; // probs row
     add.s64 %rd6, %rd2, %rd4; // d_probs row
     add.s64 %rd7, %rd3, %rd4; // d_scores row
 
     mov.f32 %f1, 0f00000000; // dot
-    mov.u32 %r5, 0;
+    mov.u32 %r7, %r5;
 $L_smb_dot_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_smb_dot_end;
-    mul.wide.u32 %rd8, %r5, 4;
+    mul.wide.u32 %rd8, %r7, 4;
     add.s64 %rd9, %rd5, %rd8;
     add.s64 %rd10, %rd6, %rd8;
     ld.global.f32 %f2, [%rd9];
     ld.global.f32 %f3, [%rd10];
     fma.rn.f32 %f1, %f2, %f3, %f1;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_smb_dot_loop;
 $L_smb_dot_end:
 
-    mov.u32 %r5, 0;
+    mov.u32 %r8, smb_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_smb_dot_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_smb_dot_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_smb_dot_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f1, [%r10];
+    ld.shared.f32 %f4, [%r14];
+    add.f32 %f1, %f1, %f4;
+    st.shared.f32 [%r10], %f1;
+
+$L_smb_dot_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_smb_dot_reduce;
+
+$L_smb_dot_ready:
+    ld.shared.f32 %f1, [smb_smem];
+
+    mov.u32 %r7, %r5;
 $L_smb_out_loop:
-    setp.ge.u32 %p2, %r5, %r2;
+    setp.ge.u32 %p2, %r7, %r2;
     @%p2 bra $L_smb_ret;
-    mul.wide.u32 %rd8, %r5, 4;
+    mul.wide.u32 %rd8, %r7, 4;
     add.s64 %rd9, %rd5, %rd8;
     add.s64 %rd10, %rd6, %rd8;
     add.s64 %rd11, %rd7, %rd8;
@@ -2008,7 +2963,7 @@ $L_smb_out_loop:
     sub.f32 %f3, %f3, %f1;
     mul.f32 %f3, %f3, %f2;
     st.global.f32 [%rd11], %f3;
-    add.u32 %r5, %r5, 1;
+    add.u32 %r7, %r7, %r4;
     bra $L_smb_out_loop;
 
 $L_smb_ret:
@@ -2039,7 +2994,10 @@ $L_smb_ret:
 
     mov.u32 %r3, %ctaid.x; // h
     mov.u32 %r4, %ctaid.y; // row
-    mov.u32 %r5, %tid.x;   // col
+    mov.u32 %r5, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r5, %r5, %r18, %r19; // col
 
     setp.ge.u32 %p1, %r3, %r2;
     @%p1 bra $L_cmsb_ret;
@@ -2074,7 +3032,7 @@ $L_cmsb_ret:
 // 27. bmm_sv backward scores
 // Forward: out[h,row,d] = sum_col scores[h,row,col] * V[h,col,d]
 // d_scores[h,row,col] = sum_d d_out[h,row,d] * V[h,col,d]
-// Grid: num_heads x seq_len, Block: seq_len
+// Grid: num_heads x seq_len x ceil(seq_len / blockDim.x)
 .visible .entry bmm_sv_backward_scores(
     .param .u64 d_out,
     .param .u64 v,
@@ -2098,7 +3056,10 @@ $L_cmsb_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // row
-    mov.u32 %r6, %tid.x;   // col
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // col
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_bsvbs_ret;
@@ -2149,7 +3110,7 @@ $L_bsvbs_ret:
 
 // 28. bmm_sv backward V
 // dV[h,col,d] = sum_row scores[h,row,col] * d_out[h,row,d]
-// Grid: num_heads x seq_len, Block: head_dim
+// Grid: num_heads x seq_len x ceil(head_dim / blockDim.x)
 .visible .entry bmm_sv_backward_v(
     .param .u64 scores,
     .param .u64 d_out,
@@ -2173,7 +3134,10 @@ $L_bsvbs_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // col
-    mov.u32 %r6, %tid.x;   // d
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // d
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_bsvbv_ret;
@@ -2226,7 +3190,7 @@ $L_bsvbv_ret:
 
 // 29. bmm_qk_trans backward Q
 // dQ[h,row,d] = sum_col d_scores[h,row,col] * K[h,col,d]
-// Grid: num_heads x seq_len, Block: head_dim
+// Grid: num_heads x seq_len x ceil(head_dim / blockDim.x)
 .visible .entry bmm_qk_trans_backward_q(
     .param .u64 d_scores,
     .param .u64 k,
@@ -2250,7 +3214,10 @@ $L_bsvbv_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // row
-    mov.u32 %r6, %tid.x;   // d
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // d
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_bqkbq_ret;
     setp.ge.u32 %p2, %r5, %r1;
@@ -2298,7 +3265,7 @@ $L_bqkbq_ret:
 
 // 30. bmm_qk_trans backward K
 // dK[h,col,d] = sum_row d_scores[h,row,col] * Q[h,row,d]
-// Grid: num_heads x seq_len, Block: head_dim
+// Grid: num_heads x seq_len x ceil(head_dim / blockDim.x)
 .visible .entry bmm_qk_trans_backward_k(
     .param .u64 d_scores,
     .param .u64 q,
@@ -2322,7 +3289,10 @@ $L_bqkbq_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // col
-    mov.u32 %r6, %tid.x;   // d
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // d
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_bqkbk_ret;
     setp.ge.u32 %p2, %r5, %r1;
@@ -2371,7 +3341,7 @@ $L_bqkbk_ret:
 // 31. transpose_out backward
 // Forward transpose_out maps in[h, s, d] to out[s, h, d].
 // Backward maps d_out[s, h, d] back to d_in[h, s, d].
-// Grid: seq_len x num_heads, Block: head_dim
+// Grid: seq_len x num_heads x ceil(head_dim / blockDim.x)
 .visible .entry transpose_out_backward(
     .param .u64 d_out,
     .param .u64 d_in,
@@ -2393,7 +3363,10 @@ $L_bqkbk_ret:
 
     mov.u32 %r4, %ctaid.x; // s
     mov.u32 %r5, %ctaid.y; // h
-    mov.u32 %r6, %tid.x;   // d
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // d
 
     setp.ge.u32 %p1, %r4, %r1;
     @%p1 bra $L_tob_ret;
@@ -2429,7 +3402,7 @@ $L_tob_ret:
 // 32. qkv_split backward
 // Forward qkv_split maps qkv[s, 3, h, d] into q/k/v[h, s, d].
 // Backward packs d_q, d_k, d_v back into d_qkv.
-// Grid: num_heads x seq_len, Block: head_dim
+// Grid: num_heads x seq_len x ceil(head_dim / blockDim.x)
 .visible .entry qkv_split_backward(
     .param .u64 d_q,
     .param .u64 d_k,
@@ -2455,7 +3428,10 @@ $L_tob_ret:
 
     mov.u32 %r4, %ctaid.x; // h
     mov.u32 %r5, %ctaid.y; // s
-    mov.u32 %r6, %tid.x;   // d
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r18, %ntid.x;
+    mov.u32 %r19, %tid.x;
+    mad.lo.s32 %r6, %r6, %r18, %r19; // d
 
     setp.ge.u32 %p1, %r4, %r2;
     @%p1 bra $L_qkvb_ret;
@@ -2502,5 +3478,958 @@ $L_tob_ret:
     st.global.f32 [%rd14], %f3;
 
 $L_qkvb_ret:
+    ret;
+}
+
+// Batched bmm_sv backward scores
+// d_out/V: [batch, num_heads, seq_len, head_dim]
+// d_scores: [batch, num_heads, seq_len, seq_len]
+// Grid: (batch * num_heads) x seq_len x ceil(seq_len / blockDim.x)
+.visible .entry bmm_sv_backward_scores_batch(
+    .param .u64 d_out,
+    .param .u64 v,
+    .param .u64 d_scores,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_out];
+    ld.param.u64 %rd2, [v];
+    ld.param.u64 %rd3, [d_scores];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ctaid.y; // row
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // col
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_bsvbs_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_bsvbs_batch_ret;
+    setp.ge.u32 %p3, %r7, %r2;
+    @%p3 bra $L_bsvbs_batch_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+$L_bsvbs_batch_loop:
+    setp.ge.u32 %p4, %r12, %r4;
+    @%p4 bra $L_bsvbs_batch_end;
+
+    mul.lo.u32 %r13, %r10, %r3;
+    add.u32 %r13, %r13, %r11;
+    mul.lo.u32 %r14, %r13, %r2;
+    add.u32 %r14, %r14, %r6;
+    mul.lo.u32 %r14, %r14, %r4;
+    add.u32 %r14, %r14, %r12;
+    mul.wide.u32 %rd4, %r14, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    mul.lo.u32 %r15, %r13, %r2;
+    add.u32 %r15, %r15, %r7;
+    mul.lo.u32 %r15, %r15, %r4;
+    add.u32 %r15, %r15, %r12;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_bsvbs_batch_loop;
+
+$L_bsvbs_batch_end:
+    mul.lo.u32 %r16, %r10, %r3;
+    add.u32 %r16, %r16, %r11;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r6;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r7;
+    mul.wide.u32 %rd8, %r16, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_bsvbs_batch_ret:
+    ret;
+}
+
+// Batched bmm_sv backward V
+// scores: [batch, num_heads, seq_len, seq_len]
+// d_out/d_v: [batch, num_heads, seq_len, head_dim]
+// Grid: (batch * num_heads) x seq_len x ceil(head_dim / blockDim.x)
+.visible .entry bmm_sv_backward_v_batch(
+    .param .u64 scores,
+    .param .u64 d_out,
+    .param .u64 d_v,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [scores];
+    ld.param.u64 %rd2, [d_out];
+    ld.param.u64 %rd3, [d_v];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ctaid.y; // col
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_bsvbv_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_bsvbv_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_bsvbv_batch_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+$L_bsvbv_batch_loop:
+    setp.ge.u32 %p4, %r12, %r2;
+    @%p4 bra $L_bsvbv_batch_end;
+
+    mul.lo.u32 %r13, %r10, %r3;
+    add.u32 %r13, %r13, %r11;
+    mul.lo.u32 %r14, %r13, %r2;
+    add.u32 %r14, %r14, %r12;
+    mul.lo.u32 %r14, %r14, %r2;
+    add.u32 %r14, %r14, %r6;
+    mul.wide.u32 %rd4, %r14, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    mul.lo.u32 %r15, %r13, %r2;
+    add.u32 %r15, %r15, %r12;
+    mul.lo.u32 %r15, %r15, %r4;
+    add.u32 %r15, %r15, %r7;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_bsvbv_batch_loop;
+
+$L_bsvbv_batch_end:
+    mul.lo.u32 %r16, %r10, %r3;
+    add.u32 %r16, %r16, %r11;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r6;
+    mul.lo.u32 %r16, %r16, %r4;
+    add.u32 %r16, %r16, %r7;
+    mul.wide.u32 %rd8, %r16, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_bsvbv_batch_ret:
+    ret;
+}
+
+// Batched causal mask + scale backward
+// d_masked/d_scores: [batch, num_heads, seq_len, seq_len]
+// Grid: (batch * num_heads) x seq_len x ceil(seq_len / blockDim.x)
+.visible .entry causal_mask_scale_backward_batch(
+    .param .u64 d_masked,
+    .param .u64 d_scores,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .f32 scale
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_masked];
+    ld.param.u64 %rd2, [d_scores];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.f32 %f1, [scale];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ctaid.y; // row
+    mov.u32 %r6, %ctaid.z;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r6, %r6, %r7, %r8; // col
+
+    div.u32 %r9, %r4, %r3; // b
+    rem.u32 %r10, %r4, %r3; // h
+    setp.ge.u32 %p1, %r9, %r1;
+    @%p1 bra $L_cmsb_batch_ret;
+    setp.ge.u32 %p2, %r5, %r2;
+    @%p2 bra $L_cmsb_batch_ret;
+    setp.ge.u32 %p3, %r6, %r2;
+    @%p3 bra $L_cmsb_batch_ret;
+
+    mul.lo.u32 %r11, %r9, %r3;
+    add.u32 %r11, %r11, %r10;
+    mul.lo.u32 %r11, %r11, %r2;
+    add.u32 %r11, %r11, %r5;
+    mul.lo.u32 %r11, %r11, %r2;
+    add.u32 %r11, %r11, %r6;
+    mul.wide.u32 %rd3, %r11, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+
+    setp.gt.u32 %p4, %r6, %r5;
+    @%p4 bra $L_cmsb_batch_zero;
+    ld.global.f32 %f2, [%rd4];
+    mul.f32 %f2, %f2, %f1;
+    st.global.f32 [%rd5], %f2;
+    bra $L_cmsb_batch_ret;
+$L_cmsb_batch_zero:
+    mov.f32 %f2, 0f00000000;
+    st.global.f32 [%rd5], %f2;
+
+$L_cmsb_batch_ret:
+    ret;
+}
+
+// Batched bmm_qk_trans backward Q
+// d_scores: [batch, num_heads, seq_len, seq_len]
+// K/d_Q: [batch, num_heads, seq_len, head_dim]
+// Grid: (batch * num_heads) x seq_len x ceil(head_dim / blockDim.x)
+.visible .entry bmm_qk_trans_backward_q_batch(
+    .param .u64 d_scores,
+    .param .u64 k,
+    .param .u64 d_q,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_scores];
+    ld.param.u64 %rd2, [k];
+    ld.param.u64 %rd3, [d_q];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ctaid.y; // row
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_bqkbq_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_bqkbq_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_bqkbq_batch_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+$L_bqkbq_batch_loop:
+    setp.ge.u32 %p4, %r12, %r2;
+    @%p4 bra $L_bqkbq_batch_end;
+
+    mul.lo.u32 %r13, %r10, %r3;
+    add.u32 %r13, %r13, %r11;
+    mul.lo.u32 %r14, %r13, %r2;
+    add.u32 %r14, %r14, %r6;
+    mul.lo.u32 %r14, %r14, %r2;
+    add.u32 %r14, %r14, %r12;
+    mul.wide.u32 %rd4, %r14, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    mul.lo.u32 %r15, %r13, %r2;
+    add.u32 %r15, %r15, %r12;
+    mul.lo.u32 %r15, %r15, %r4;
+    add.u32 %r15, %r15, %r7;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_bqkbq_batch_loop;
+
+$L_bqkbq_batch_end:
+    mul.lo.u32 %r16, %r10, %r3;
+    add.u32 %r16, %r16, %r11;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r6;
+    mul.lo.u32 %r16, %r16, %r4;
+    add.u32 %r16, %r16, %r7;
+    mul.wide.u32 %rd8, %r16, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_bqkbq_batch_ret:
+    ret;
+}
+
+// Batched bmm_qk_trans backward K
+// d_scores: [batch, num_heads, seq_len, seq_len]
+// Q/d_K: [batch, num_heads, seq_len, head_dim]
+// Grid: (batch * num_heads) x seq_len x ceil(head_dim / blockDim.x)
+.visible .entry bmm_qk_trans_backward_k_batch(
+    .param .u64 d_scores,
+    .param .u64 q,
+    .param .u64 d_k,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_scores];
+    ld.param.u64 %rd2, [q];
+    ld.param.u64 %rd3, [d_k];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ctaid.y; // col
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_bqkbk_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_bqkbk_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_bqkbk_batch_ret;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+$L_bqkbk_batch_loop:
+    setp.ge.u32 %p4, %r12, %r2;
+    @%p4 bra $L_bqkbk_batch_end;
+
+    mul.lo.u32 %r13, %r10, %r3;
+    add.u32 %r13, %r13, %r11;
+    mul.lo.u32 %r14, %r13, %r2;
+    add.u32 %r14, %r14, %r12;
+    mul.lo.u32 %r14, %r14, %r2;
+    add.u32 %r14, %r14, %r6;
+    mul.wide.u32 %rd4, %r14, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    mul.lo.u32 %r15, %r13, %r2;
+    add.u32 %r15, %r15, %r12;
+    mul.lo.u32 %r15, %r15, %r4;
+    add.u32 %r15, %r15, %r7;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_bqkbk_batch_loop;
+
+$L_bqkbk_batch_end:
+    mul.lo.u32 %r16, %r10, %r3;
+    add.u32 %r16, %r16, %r11;
+    mul.lo.u32 %r16, %r16, %r2;
+    add.u32 %r16, %r16, %r6;
+    mul.lo.u32 %r16, %r16, %r4;
+    add.u32 %r16, %r16, %r7;
+    mul.wide.u32 %rd8, %r16, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_bqkbk_batch_ret:
+    ret;
+}
+
+// Batched transpose_out backward
+// d_out: [batch, seq_len, num_heads * head_dim]
+// d_in: [batch, num_heads, seq_len, head_dim]
+// Grid: (batch * seq_len) x num_heads x ceil(head_dim / blockDim.x)
+.visible .entry transpose_out_backward_batch(
+    .param .u64 d_out,
+    .param .u64 d_in,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_out];
+    ld.param.u64 %rd2, [d_in];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x; // packed batch/seq
+    mov.u32 %r6, %ctaid.y; // h
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r2; // b
+    rem.u32 %r11, %r5, %r2; // s
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_tob_batch_ret;
+    setp.ge.u32 %p2, %r6, %r3;
+    @%p2 bra $L_tob_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_tob_batch_ret;
+
+    mul.lo.u32 %r12, %r3, %r4;
+    mul.lo.u32 %r13, %r10, %r2;
+    add.u32 %r13, %r13, %r11;
+    mul.lo.u32 %r13, %r13, %r12;
+    mul.lo.u32 %r14, %r6, %r4;
+    add.u32 %r13, %r13, %r14;
+    add.u32 %r13, %r13, %r7;
+    mul.wide.u32 %rd3, %r13, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+
+    mul.lo.u32 %r15, %r10, %r3;
+    add.u32 %r15, %r15, %r6;
+    mul.lo.u32 %r15, %r15, %r2;
+    add.u32 %r15, %r15, %r11;
+    mul.lo.u32 %r15, %r15, %r4;
+    add.u32 %r15, %r15, %r7;
+    mul.wide.u32 %rd5, %r15, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+
+$L_tob_batch_ret:
+    ret;
+}
+
+// Batched qkv_split backward
+// d_q/d_k/d_v: [batch, num_heads, seq_len, head_dim]
+// d_qkv: [batch, seq_len, 3, num_heads, head_dim]
+// Grid: (batch * num_heads) x seq_len x ceil(head_dim / blockDim.x)
+.visible .entry qkv_split_backward_batch(
+    .param .u64 d_q,
+    .param .u64 d_k,
+    .param .u64 d_v,
+    .param .u64 d_qkv,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 num_heads,
+    .param .u32 head_dim
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_q];
+    ld.param.u64 %rd2, [d_k];
+    ld.param.u64 %rd3, [d_v];
+    ld.param.u64 %rd4, [d_qkv];
+    ld.param.u32 %r1, [batch_size];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [num_heads];
+    ld.param.u32 %r4, [head_dim];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ctaid.y; // s
+    mov.u32 %r7, %ctaid.z;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r7, %r7, %r8, %r9; // d
+
+    div.u32 %r10, %r5, %r3; // b
+    rem.u32 %r11, %r5, %r3; // h
+    setp.ge.u32 %p1, %r10, %r1;
+    @%p1 bra $L_qkvb_batch_ret;
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_qkvb_batch_ret;
+    setp.ge.u32 %p3, %r7, %r4;
+    @%p3 bra $L_qkvb_batch_ret;
+
+    mul.lo.u32 %r12, %r10, %r3;
+    add.u32 %r12, %r12, %r11;
+    mul.lo.u32 %r12, %r12, %r2;
+    add.u32 %r12, %r12, %r6;
+    mul.lo.u32 %r12, %r12, %r4;
+    add.u32 %r12, %r12, %r7;
+    mul.wide.u32 %rd5, %r12, 4;
+
+    add.s64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f1, [%rd6];
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd7];
+    add.s64 %rd8, %rd3, %rd5;
+    ld.global.f32 %f3, [%rd8];
+
+    mul.lo.u32 %r13, %r3, %r4; // num_heads * head_dim
+    mul.lo.u32 %r14, %r13, 3;
+    mul.lo.u32 %r15, %r10, %r2;
+    add.u32 %r15, %r15, %r6;
+    mul.lo.u32 %r15, %r15, %r14;
+    mul.lo.u32 %r16, %r11, %r4;
+    add.u32 %r17, %r15, %r16;
+    add.u32 %r17, %r17, %r7;
+
+    mul.wide.u32 %rd9, %r17, 4;
+    add.s64 %rd10, %rd4, %rd9;
+    st.global.f32 [%rd10], %f1;
+
+    add.u32 %r18, %r17, %r13;
+    mul.wide.u32 %rd11, %r18, 4;
+    add.s64 %rd12, %rd4, %rd11;
+    st.global.f32 [%rd12], %f2;
+
+    add.u32 %r19, %r18, %r13;
+    mul.wide.u32 %rd13, %r19, 4;
+    add.s64 %rd14, %rd4, %rd13;
+    st.global.f32 [%rd14], %f3;
+
+$L_qkvb_batch_ret:
+    ret;
+}
+
+// 33. token_batch_shift
+// Builds next-token training batches from a flat int32 token shard.
+// tokens[step * seq_len + i] = shard[step * seq_len + i]
+// targets[step * seq_len + i] = shard[step * seq_len + i + 1]
+.visible .entry token_batch_shift(
+    .param .u64 shard,
+    .param .u64 tokens,
+    .param .u64 targets,
+    .param .u32 step,
+    .param .u32 seq_len
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<16>;
+
+    ld.param.u64 %rd1, [shard];
+    ld.param.u64 %rd2, [tokens];
+    ld.param.u64 %rd3, [targets];
+    ld.param.u32 %r1, [step];
+    ld.param.u32 %r2, [seq_len];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.s32 %r6, %r3, %r4, %r5;
+
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra $L_token_batch_shift_ret;
+
+    mul.lo.u32 %r7, %r1, %r2;
+    add.u32 %r8, %r7, %r6;
+    mul.wide.u32 %rd4, %r8, 4;
+
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.u32 %r9, [%rd5];
+
+    add.s64 %rd6, %rd2, %rd4;
+    st.global.u32 [%rd6], %r9;
+
+    add.u32 %r10, %r8, 1;
+    mul.wide.u32 %rd7, %r10, 4;
+    add.s64 %rd8, %rd1, %rd7;
+    ld.global.u32 %r11, [%rd8];
+
+    add.s64 %rd9, %rd3, %rd4;
+    st.global.u32 [%rd9], %r11;
+
+$L_token_batch_shift_ret:
+    ret;
+}
+
+// 34. token_batch_current
+// Builds the current next-token batch from a flat int32 token shard.
+// tokens[i] = shard[step * seq_len + i]
+// targets[i] = shard[step * seq_len + i + 1]
+.visible .entry token_batch_current(
+    .param .u64 shard,
+    .param .u64 tokens,
+    .param .u64 targets,
+    .param .u32 step,
+    .param .u32 seq_len
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<16>;
+
+    ld.param.u64 %rd1, [shard];
+    ld.param.u64 %rd2, [tokens];
+    ld.param.u64 %rd3, [targets];
+    ld.param.u32 %r1, [step];
+    ld.param.u32 %r2, [seq_len];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.s32 %r6, %r3, %r4, %r5;
+
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra $L_token_batch_current_ret;
+
+    mul.lo.u32 %r7, %r1, %r2;
+    add.u32 %r8, %r7, %r6;
+    mul.wide.u32 %rd4, %r8, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.u32 %r9, [%rd5];
+
+    mul.wide.u32 %rd6, %r6, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    st.global.u32 [%rd7], %r9;
+
+    add.u32 %r10, %r8, 1;
+    mul.wide.u32 %rd8, %r10, 4;
+    add.s64 %rd9, %rd1, %rd8;
+    ld.global.u32 %r11, [%rd9];
+
+    add.s64 %rd10, %rd3, %rd6;
+    st.global.u32 [%rd10], %r11;
+
+$L_token_batch_current_ret:
+    ret;
+}
+
+// 35. token_batch_current_offset
+// Builds the current next-token batch from a flat int32 dataset and split offset.
+// tokens[i] = dataset[base_offset + step * seq_len + i]
+// targets[i] = dataset[base_offset + step * seq_len + i + 1]
+.visible .entry token_batch_current_offset(
+    .param .u64 dataset,
+    .param .u64 tokens,
+    .param .u64 targets,
+    .param .u32 step,
+    .param .u32 seq_len,
+    .param .u32 base_offset
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<16>;
+
+    ld.param.u64 %rd1, [dataset];
+    ld.param.u64 %rd2, [tokens];
+    ld.param.u64 %rd3, [targets];
+    ld.param.u32 %r1, [step];
+    ld.param.u32 %r2, [seq_len];
+    ld.param.u32 %r3, [base_offset];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.s32 %r7, %r4, %r5, %r6;
+
+    setp.ge.u32 %p1, %r7, %r2;
+    @%p1 bra $L_token_batch_current_offset_ret;
+
+    mul.lo.u32 %r8, %r1, %r2;
+    add.u32 %r9, %r8, %r7;
+    add.u32 %r10, %r3, %r9;
+    mul.wide.u32 %rd4, %r10, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.u32 %r11, [%rd5];
+
+    mul.wide.u32 %rd6, %r7, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    st.global.u32 [%rd7], %r11;
+
+    add.u32 %r12, %r10, 1;
+    mul.wide.u32 %rd8, %r12, 4;
+    add.s64 %rd9, %rd1, %rd8;
+    ld.global.u32 %r13, [%rd9];
+
+    add.s64 %rd10, %rd3, %rd6;
+    st.global.u32 [%rd10], %r13;
+
+$L_token_batch_current_offset_ret:
+    ret;
+}
+
+// Builds a contiguous device batch from a combined flat int32 dataset.
+// For each flat row i in [0, batch_size * seq_len):
+//   b = i / seq_len, s = i % seq_len
+//   tokens[i] = dataset[split_offset + (base_step + b) * seq_len + s]
+//   targets[i] = dataset[split_offset + (base_step + b) * seq_len + s + 1]
+.visible .entry token_batch_current_offset_batch(
+    .param .u64 dataset,
+    .param .u64 tokens,
+    .param .u64 targets,
+    .param .u32 base_step,
+    .param .u32 batch_size,
+    .param .u32 seq_len,
+    .param .u32 split_offset
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+
+    ld.param.u64 %rd1, [dataset];
+    ld.param.u64 %rd2, [tokens];
+    ld.param.u64 %rd3, [targets];
+    ld.param.u32 %r1, [base_step];
+    ld.param.u32 %r2, [batch_size];
+    ld.param.u32 %r3, [seq_len];
+    ld.param.u32 %r4, [split_offset];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7; // flat row
+
+    mul.lo.u32 %r9, %r2, %r3;
+    setp.ge.u32 %p1, %r8, %r9;
+    @%p1 bra $L_token_batch_current_offset_batch_ret;
+
+    div.u32 %r10, %r8, %r3; // batch slot
+    rem.u32 %r11, %r8, %r3; // seq slot
+    add.u32 %r12, %r1, %r10;
+    mul.lo.u32 %r12, %r12, %r3;
+    add.u32 %r12, %r12, %r11;
+    add.u32 %r12, %r12, %r4;
+
+    mul.wide.u32 %rd4, %r12, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.u32 %r13, [%rd5];
+
+    mul.wide.u32 %rd6, %r8, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    st.global.u32 [%rd7], %r13;
+
+    add.u32 %r14, %r12, 1;
+    mul.wide.u32 %rd8, %r14, 4;
+    add.s64 %rd9, %rd1, %rd8;
+    ld.global.u32 %r15, [%rd9];
+
+    add.s64 %rd10, %rd3, %rd6;
+    st.global.u32 [%rd10], %r15;
+
+$L_token_batch_current_offset_batch_ret:
+    ret;
+}
+
+// 36. accumulate and average gradient chunks
+// dst[i] += src[i] / divisor
+// Grid: ceil(N / blockDim.x), Block: any positive x dimension
+.visible .entry accum_add_div_f32(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .u32 divisor,
+    .param .u32 N
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.u32 %r1, [divisor];
+    ld.param.u32 %r2, [N];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.s32 %r6, %r3, %r4, %r5;
+
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra $L_accum_add_div_ret;
+
+    mul.wide.u32 %rd3, %r6, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    ld.global.f32 %f2, [%rd5];
+    cvt.rn.f32.u32 %f3, %r1;
+    div.rn.f32 %f2, %f2, %f3;
+    add.f32 %f1, %f1, %f2;
+    st.global.f32 [%rd4], %f1;
+
+$L_accum_add_div_ret:
+    ret;
+}
+
+// 37. softmax cross-entropy loss
+// Computes mean CE loss for one logits batch and stores it at loss_out[step].
+// Grid: 1, Block: power-of-two x dimension up to 256.
+.visible .entry softmax_cross_entropy_loss(
+    .param .u64 logits,
+    .param .u64 targets,
+    .param .u64 loss_out,
+    .param .u32 step,
+    .param .u32 rows,
+    .param .u32 vocab
+)
+{
+    .reg .pred %p<12>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+    .shared .align 4 .b8 ce_loss_smem[1024];
+
+    ld.param.u64 %rd1, [logits];
+    ld.param.u64 %rd2, [targets];
+    ld.param.u64 %rd3, [loss_out];
+    ld.param.u32 %r1, [step];
+    ld.param.u32 %r2, [rows];
+    ld.param.u32 %r3, [vocab];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %tid.x;
+    mov.u32 %r10, %ntid.x;
+    setp.ne.u32 %p1, %r4, 0;
+    @%p1 bra $L_ce_loss_ret;
+
+    mov.f32 %f1, 0f00000000; // total loss
+    mov.u32 %r6, %r5; // row
+
+$L_ce_loss_row_loop:
+    setp.ge.u32 %p3, %r6, %r2;
+    @%p3 bra $L_ce_loss_rows_done;
+
+    mul.lo.u32 %r7, %r6, %r3;
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %rd1, %rd4; // logits row
+
+    mov.f32 %f2, 0fff800000; // max = -inf
+    mov.u32 %r8, 0; // col
+$L_ce_loss_max_loop:
+    setp.ge.u32 %p4, %r8, %r3;
+    @%p4 bra $L_ce_loss_max_done;
+    mul.wide.u32 %rd6, %r8, 4;
+    add.s64 %rd7, %rd5, %rd6;
+    ld.global.f32 %f3, [%rd7];
+    max.f32 %f2, %f2, %f3;
+    add.u32 %r8, %r8, 1;
+    bra $L_ce_loss_max_loop;
+
+$L_ce_loss_max_done:
+    mov.f32 %f4, 0f00000000; // sum exp
+    mov.u32 %r8, 0;
+$L_ce_loss_sum_loop:
+    setp.ge.u32 %p4, %r8, %r3;
+    @%p4 bra $L_ce_loss_sum_done;
+    mul.wide.u32 %rd6, %r8, 4;
+    add.s64 %rd7, %rd5, %rd6;
+    ld.global.f32 %f3, [%rd7];
+    sub.f32 %f3, %f3, %f2;
+    mul.f32 %f3, %f3, 0f3fb8aa3b; // log2(e)
+    ex2.approx.f32 %f3, %f3;
+    add.f32 %f4, %f4, %f3;
+    add.u32 %r8, %r8, 1;
+    bra $L_ce_loss_sum_loop;
+
+$L_ce_loss_sum_done:
+    mul.wide.u32 %rd8, %r6, 4;
+    add.s64 %rd9, %rd2, %rd8;
+    ld.global.u32 %r9, [%rd9]; // target
+    mul.wide.u32 %rd10, %r9, 4;
+    add.s64 %rd11, %rd5, %rd10;
+    ld.global.f32 %f5, [%rd11]; // target logit
+
+    lg2.approx.f32 %f6, %f4;
+    mul.f32 %f6, %f6, 0f3f317218; // ln(2)
+    add.f32 %f6, %f6, %f2;
+    sub.f32 %f6, %f6, %f5;
+    add.f32 %f1, %f1, %f6;
+
+    add.u32 %r6, %r6, %r10;
+    bra $L_ce_loss_row_loop;
+
+$L_ce_loss_rows_done:
+    mov.u32 %r11, ce_loss_smem;
+    mul.lo.u32 %r12, %r5, 4;
+    add.u32 %r13, %r11, %r12;
+    st.shared.f32 [%r13], %f1;
+    bar.sync 0;
+
+    shr.u32 %r14, %r10, 1;
+$L_ce_loss_reduce:
+    setp.eq.u32 %p2, %r14, 0;
+    @%p2 bra $L_ce_loss_store;
+    setp.ge.u32 %p4, %r5, %r14;
+    @%p4 bra $L_ce_loss_reduce_sync;
+
+    add.u32 %r15, %r5, %r14;
+    mul.lo.u32 %r16, %r15, 4;
+    add.u32 %r17, %r11, %r16;
+    ld.shared.f32 %f1, [%r13];
+    ld.shared.f32 %f8, [%r17];
+    add.f32 %f1, %f1, %f8;
+    st.shared.f32 [%r13], %f1;
+
+$L_ce_loss_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r14, %r14, 1;
+    bra $L_ce_loss_reduce;
+
+$L_ce_loss_store:
+    setp.ne.u32 %p5, %r5, 0;
+    @%p5 bra $L_ce_loss_ret;
+    ld.shared.f32 %f1, [ce_loss_smem];
+    cvt.rn.f32.u32 %f7, %r2;
+    div.rn.f32 %f1, %f1, %f7;
+    mul.wide.u32 %rd12, %r1, 4;
+    add.s64 %rd13, %rd3, %rd12;
+    st.global.f32 [%rd13], %f1;
+
+$L_ce_loss_ret:
     ret;
 }
