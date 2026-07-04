@@ -6,6 +6,7 @@ extern cuCtxCreate_v2
 extern cuModuleLoadData
 extern cuModuleGetFunction
 extern cuMemAlloc_v2
+extern cuMemGetInfo_v2
 extern cuMemcpyHtoD_v2
 extern cuMemcpyDtoH_v2
 extern cuLaunchKernel
@@ -23,6 +24,7 @@ global cuda_ctx_create
 global cuda_module_load_data
 global cuda_module_get_function
 global cuda_mem_alloc
+global cuda_mem_get_info
 global cuda_memcpy_htod
 global cuda_memcpy_dtoh
 global cuda_launch_kernel
@@ -44,6 +46,8 @@ section .data
     len_cuModuleGetFunction equ $ - err_cuModuleGetFunction
     err_cuMemAlloc db "cuMemAlloc failed: ", 0
     len_cuMemAlloc equ $ - err_cuMemAlloc
+    err_cuMemGetInfo db "cuMemGetInfo failed: ", 0
+    len_cuMemGetInfo equ $ - err_cuMemGetInfo
     err_cuMemcpyHtoD db "cuMemcpyHtoD failed: ", 0
     len_cuMemcpyHtoD equ $ - err_cuMemcpyHtoD
     err_cuMemcpyDtoH db "cuMemcpyDtoH failed: ", 0
@@ -102,6 +106,9 @@ cuda_module_get_function:
 
 cuda_mem_alloc:
     CUDA_CALL cuMemAlloc_v2, err_cuMemAlloc, len_cuMemAlloc
+
+cuda_mem_get_info:
+    CUDA_CALL cuMemGetInfo_v2, err_cuMemGetInfo, len_cuMemGetInfo
 
 cuda_memcpy_htod:
     CUDA_CALL cuMemcpyHtoD_v2, err_cuMemcpyHtoD, len_cuMemcpyHtoD

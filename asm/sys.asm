@@ -4,6 +4,10 @@ global sys_exit
 global sys_print
 global sys_open
 global sys_read
+global sys_pread
+global sys_pwrite
+global sys_ftruncate
+global sys_lseek
 global sys_write
 global sys_close
 global sys_mmap
@@ -41,6 +45,36 @@ sys_open:
 ; rdi = fd, rsi = buf, rdx = count
 sys_read:
     mov rax, 0      ; SYS_READ
+    syscall
+    ret
+
+; off_t sys_lseek(int fd, off_t offset, int whence)
+; rdi = fd, rsi = offset, rdx = whence
+sys_lseek:
+    mov rax, 8      ; SYS_LSEEK
+    syscall
+    ret
+
+; ssize_t sys_pread(int fd, void* buf, size_t count, off_t offset)
+; rdi = fd, rsi = buf, rdx = count, rcx = offset
+sys_pread:
+    mov r10, rcx    ; pread64 expects offset in r10
+    mov rax, 17     ; SYS_PREAD64
+    syscall
+    ret
+
+; ssize_t sys_pwrite(int fd, const void* buf, size_t count, off_t offset)
+; rdi = fd, rsi = buf, rdx = count, rcx = offset
+sys_pwrite:
+    mov r10, rcx    ; pwrite64 expects offset in r10
+    mov rax, 18     ; SYS_PWRITE64
+    syscall
+    ret
+
+; int sys_ftruncate(int fd, off_t length)
+; rdi = fd, rsi = length
+sys_ftruncate:
+    mov rax, 77     ; SYS_FTRUNCATE
     syscall
     ret
 

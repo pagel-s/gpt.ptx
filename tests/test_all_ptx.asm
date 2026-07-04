@@ -25,6 +25,16 @@ section .data
     naive_matmul_in_0 incbin "tests/golden/matmul_A.bin"
     naive_matmul_in_1 incbin "tests/golden/matmul_B.bin"
     naive_matmul_out_0_file db "tests/golden/matmul_gpu.bin", 0
+    tiled_matmul_name db "tiled_matmul_f32", 0
+    tiled_matmul_in_0 incbin "tests/golden/tiled_matmul_A.bin"
+    tiled_matmul_in_1 incbin "tests/golden/tiled_matmul_B.bin"
+    tiled_matmul_out_0_file db "tests/golden/tiled_matmul_gpu.bin", 0
+    muon_gram_tall_name db "muon_gram_tiled_f32", 0
+    muon_gram_tall_in_0 incbin "tests/golden/muon_gram_tall_X.bin"
+    muon_gram_tall_out_0_file db "tests/golden/muon_gram_tall_gpu.bin", 0
+    muon_gram_wide_name db "muon_gram_tiled_f32", 0
+    muon_gram_wide_in_0 incbin "tests/golden/muon_gram_wide_X.bin"
+    muon_gram_wide_out_0_file db "tests/golden/muon_gram_wide_gpu.bin", 0
     layernorm_name db "layernorm", 0
     layernorm_in_0 incbin "tests/golden/layernorm_in.bin"
     layernorm_in_1 incbin "tests/golden/layernorm_w.bin"
@@ -371,6 +381,215 @@ _start:
     mov rdi, [d_ptrs + 8]
     call cuda_mem_free
     mov rdi, [d_ptrs + 16]
+    call cuda_mem_free
+
+    ;;;;;;;;;;;;;;;;;;;; tiled_matmul ;;;;;;;;;;;;;;;;;;;;
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [tiled_matmul_name]
+    call cuda_module_get_function
+
+    lea rdi, [d_ptrs + 0]
+    mov rsi, 2356
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [tiled_matmul_in_0]
+    mov rdx, 2356
+    call cuda_memcpy_htod
+    lea rdi, [d_ptrs + 8]
+    mov rsi, 2052
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 8]
+    lea rsi, [tiled_matmul_in_1]
+    mov rdx, 2052
+    call cuda_memcpy_htod
+    lea rdi, [d_ptrs + 16]
+    mov rsi, 3348
+    call cuda_mem_alloc
+    lea rax, [d_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 8]
+    mov [kernel_args + 8], rax
+    lea rax, [d_ptrs + 16]
+    mov [kernel_args + 16], rax
+    push 31
+    mov rax, rsp
+    mov [kernel_args + 24], rax
+    push 19
+    mov rax, rsp
+    mov [kernel_args + 32], rax
+    push 27
+    mov rax, rsp
+    mov [kernel_args + 40], rax
+    mov rdi, [cu_func]
+    mov rsi, 2
+    mov rdx, 2
+    mov rcx, 1
+    mov r8, 16
+    mov r9, 16
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 24
+    call cuda_ctx_synchronize
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 16]
+    mov rdx, 3348
+    call cuda_memcpy_dtoh
+    mov rdi, tiled_matmul_out_0_file
+    mov rsi, 577
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_out]
+    mov rdx, 3348
+    mov rax, 1
+    syscall
+    mov rdi, [fd]
+    call sys_close
+    mov rdi, [d_ptrs + 0]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 8]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 16]
+    call cuda_mem_free
+
+    ;;;;;;;;;;;;;;;;;;;; muon_gram_tall ;;;;;;;;;;;;;;;;;;;;
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [muon_gram_tall_name]
+    call cuda_module_get_function
+
+    lea rdi, [d_ptrs + 0]
+    mov rsi, 2356
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [muon_gram_tall_in_0]
+    mov rdx, 2356
+    call cuda_memcpy_htod
+    lea rdi, [d_ptrs + 8]
+    mov rsi, 1444
+    call cuda_mem_alloc
+    lea rax, [d_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 8]
+    mov [kernel_args + 8], rax
+    push 31
+    mov rax, rsp
+    mov [kernel_args + 16], rax
+    push 19
+    mov rax, rsp
+    mov [kernel_args + 24], rax
+    push 1
+    mov rax, rsp
+    mov [kernel_args + 32], rax
+    mov rdi, [cu_func]
+    mov rsi, 2
+    mov rdx, 2
+    mov rcx, 1
+    mov r8, 16
+    mov r9, 16
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 24
+    call cuda_ctx_synchronize
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 8]
+    mov rdx, 1444
+    call cuda_memcpy_dtoh
+    mov rdi, muon_gram_tall_out_0_file
+    mov rsi, 577
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_out]
+    mov rdx, 1444
+    mov rax, 1
+    syscall
+    mov rdi, [fd]
+    call sys_close
+    mov rdi, [d_ptrs + 0]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 8]
+    call cuda_mem_free
+
+    ;;;;;;;;;;;;;;;;;;;; muon_gram_wide ;;;;;;;;;;;;;;;;;;;;
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [muon_gram_wide_name]
+    call cuda_module_get_function
+
+    lea rdi, [d_ptrs + 0]
+    mov rsi, 2356
+    call cuda_mem_alloc
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [muon_gram_wide_in_0]
+    mov rdx, 2356
+    call cuda_memcpy_htod
+    lea rdi, [d_ptrs + 8]
+    mov rsi, 1444
+    call cuda_mem_alloc
+    lea rax, [d_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 8]
+    mov [kernel_args + 8], rax
+    push 19
+    mov rax, rsp
+    mov [kernel_args + 16], rax
+    push 31
+    mov rax, rsp
+    mov [kernel_args + 24], rax
+    push 0
+    mov rax, rsp
+    mov [kernel_args + 32], rax
+    mov rdi, [cu_func]
+    mov rsi, 2
+    mov rdx, 2
+    mov rcx, 1
+    mov r8, 16
+    mov r9, 16
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 24
+    call cuda_ctx_synchronize
+    lea rdi, [h_out]
+    mov rsi, [d_ptrs + 8]
+    mov rdx, 1444
+    call cuda_memcpy_dtoh
+    mov rdi, muon_gram_wide_out_0_file
+    mov rsi, 577
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_out]
+    mov rdx, 1444
+    mov rax, 1
+    syscall
+    mov rdi, [fd]
+    call sys_close
+    mov rdi, [d_ptrs + 0]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 8]
     call cuda_mem_free
 
     ;;;;;;;;;;;;;;;;;;;; layernorm ;;;;;;;;;;;;;;;;;;;;

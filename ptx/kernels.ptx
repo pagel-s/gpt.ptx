@@ -1,5 +1,5 @@
 .version 7.0
-.target sm_60
+.target sm_80
 .address_size 64
 
 // 1. vector copy
@@ -13,26 +13,583 @@
     .reg .b32 %r<32>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
-    
+
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [B];
     ld.param.u32 %r1, [N];
-    
+
     mov.u32 %r2, %ctaid.x;
     mov.u32 %r3, %ntid.x;
     mov.u32 %r4, %tid.x;
     mad.lo.s32 %r2, %r2, %r3, %r4;
-    
+
     setp.ge.u32 %p1, %r2, %r1;
     @%p1 bra $L_vec_copy_ret;
-    
+
     mul.wide.u32 %rd3, %r2, 4;
     add.s64 %rd1, %rd1, %rd3;
     add.s64 %rd2, %rd2, %rd3;
-    
+
     ld.global.f32 %f1, [%rd1];
     st.global.f32 [%rd2], %f1;
 $L_vec_copy_ret:
+    ret;
+}
+
+// 29. Muon momentum and Nesterov blend.
+// m = momentum*m + (1-momentum)*grad
+// g = (1-momentum)*grad + momentum*m
+.visible .entry muon_momentum_nesterov_f32(
+    .param .u64 grad,
+    .param .u64 momentum_buffer,
+    .param .u64 g_out,
+    .param .u32 N,
+    .param .f32 momentum
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<16>;
+    ld.param.u64 %rd1, [grad];
+    ld.param.u64 %rd2, [momentum_buffer];
+    ld.param.u64 %rd3, [g_out];
+    ld.param.u32 %r1, [N];
+    ld.param.f32 %f1, [momentum];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_muon_momentum_ret;
+    mul.wide.u32 %rd4, %r5, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+    ld.global.f32 %f2, [%rd5];
+    ld.global.f32 %f3, [%rd6];
+    sub.f32 %f4, 0f3f800000, %f1;
+    mul.f32 %f5, %f1, %f3;
+    fma.rn.f32 %f6, %f4, %f2, %f5;
+    mul.f32 %f7, %f4, %f2;
+    fma.rn.f32 %f8, %f1, %f6, %f7;
+    st.global.f32 [%rd6], %f6;
+    st.global.f32 [%rd7], %f8;
+$L_muon_momentum_ret:
+    ret;
+}
+
+// 29a. One output thread per row computes its sum of squares.
+.visible .entry muon_row_square_sum_f32(
+    .param .u64 X,
+    .param .u64 row_sums,
+    .param .u32 R,
+    .param .u32 C
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [row_sums];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra $L_muon_row_sq_ret;
+    mul.lo.u32 %r7, %r6, %r2;
+    mov.u32 %r8, 0;
+    mov.f32 %f1, 0f00000000;
+$L_muon_row_sq_loop:
+    setp.ge.u32 %p2, %r8, %r2;
+    @%p2 bra $L_muon_row_sq_store;
+    add.u32 %r9, %r7, %r8;
+    mul.wide.u32 %rd3, %r9, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    fma.rn.f32 %f1, %f2, %f2, %f1;
+    add.u32 %r8, %r8, 1;
+    bra $L_muon_row_sq_loop;
+$L_muon_row_sq_store:
+    mul.wide.u32 %rd5, %r6, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+$L_muon_row_sq_ret:
+    ret;
+}
+
+// 29b. X = G / (sqrt(sum_squares) * 1.01 + 1e-6).
+.visible .entry muon_normalize_f32(
+    .param .u64 G,
+    .param .u64 sum_squares,
+    .param .u64 X,
+    .param .u32 N
+)
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<12>;
+    ld.param.u64 %rd1, [G];
+    ld.param.u64 %rd2, [sum_squares];
+    ld.param.u64 %rd3, [X];
+    ld.param.u32 %r1, [N];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_muon_norm_ret;
+    ld.global.f32 %f1, [%rd2];
+    sqrt.rn.f32 %f2, %f1;
+    mul.f32 %f3, %f2, 0f3f8147ae;
+    add.f32 %f3, %f3, 0f358637bd;
+    mul.wide.u32 %rd4, %r5, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd3, %rd4;
+    ld.global.f32 %f4, [%rd5];
+    div.full.f32 %f5, %f4, %f3;
+    st.global.f32 [%rd6], %f5;
+$L_muon_norm_ret:
+    ret;
+}
+
+// 29c. Gram matrix: X^T X for tall matrices, X X^T for wide matrices.
+.visible .entry muon_gram_f32(
+    .param .u64 X,
+    .param .u64 A,
+    .param .u32 M,
+    .param .u32 N,
+    .param .u32 tall
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [A];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [N];
+    ld.param.u32 %r3, [tall];
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r4, %r5, %r6;
+    mov.u32 %r8, %ctaid.y;
+    mov.u32 %r9, %ntid.y;
+    mov.u32 %r10, %tid.y;
+    mad.lo.u32 %r11, %r8, %r9, %r10;
+    setp.ne.u32 %p1, %r3, 0;
+    selp.u32 %r12, %r2, %r1, %p1;
+    setp.ge.u32 %p2, %r7, %r12;
+    @%p2 bra $L_muon_gram_ret;
+    setp.ge.u32 %p3, %r11, %r12;
+    @%p3 bra $L_muon_gram_ret;
+    selp.u32 %r13, %r1, %r2, %p1;
+    mov.u32 %r14, 0;
+    mov.f32 %f1, 0f00000000;
+$L_muon_gram_loop:
+    setp.ge.u32 %p4, %r14, %r13;
+    @%p4 bra $L_muon_gram_store;
+    @%p1 mad.lo.u32 %r15, %r14, %r2, %r11;
+    @!%p1 mad.lo.u32 %r15, %r11, %r2, %r14;
+    @%p1 mad.lo.u32 %r16, %r14, %r2, %r7;
+    @!%p1 mad.lo.u32 %r16, %r7, %r2, %r14;
+    mul.wide.u32 %rd3, %r15, 4;
+    mul.wide.u32 %rd4, %r16, 4;
+    add.s64 %rd5, %rd1, %rd3;
+    add.s64 %rd6, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+    ld.global.f32 %f3, [%rd6];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r14, %r14, 1;
+    bra $L_muon_gram_loop;
+$L_muon_gram_store:
+    mad.lo.u32 %r17, %r11, %r12, %r7;
+    mul.wide.u32 %rd7, %r17, 4;
+    add.s64 %rd8, %rd2, %rd7;
+    st.global.f32 [%rd8], %f1;
+$L_muon_gram_ret:
+    ret;
+}
+
+// 29c2. Shared-memory tiled Gram matrix with the same tall/wide contract.
+// Grid ceil(side/16)^2, block 16x16.
+.shared .align 4 .b8 muon_gram_tiled_smem[2048];
+.visible .entry muon_gram_tiled_f32(
+    .param .u64 X,
+    .param .u64 A,
+    .param .u32 M,
+    .param .u32 N,
+    .param .u32 tall
+)
+{
+    .reg .pred %p<12>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<20>;
+    .reg .f32 %f<12>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [A];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [N];
+    ld.param.u32 %r3, [tall];
+    setp.ne.u32 %p1, %r3, 0;
+    selp.u32 %r4, %r2, %r1, %p1; // side
+    selp.u32 %r5, %r1, %r2, %p1; // inner
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ctaid.y;
+    mov.u32 %r8, %tid.x;
+    mov.u32 %r9, %tid.y;
+    mad.lo.u32 %r10, %r7, 16, %r9; // output row
+    mad.lo.u32 %r11, %r6, 16, %r8; // output col
+    add.u32 %r12, %r5, 15;
+    shr.u32 %r12, %r12, 4;
+    mov.u32 %r13, 0;
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r30, muon_gram_tiled_smem;
+    add.u32 %r31, %r30, 1024;
+$L_muon_gram_tiled_tile_loop:
+    setp.ge.u32 %p2, %r13, %r12;
+    @%p2 bra $L_muon_gram_tiled_store;
+    shl.b32 %r14, %r13, 4;
+    add.u32 %r15, %r14, %r8;
+    add.u32 %r16, %r14, %r9;
+    setp.lt.u32 %p3, %r10, %r4;
+    setp.lt.u32 %p4, %r15, %r5;
+    and.pred %p5, %p3, %p4;
+    mov.f32 %f2, 0f00000000;
+    @!%p5 bra $L_muon_gram_tiled_a_loaded;
+    @%p1 mad.lo.u32 %r17, %r15, %r2, %r10;
+    @!%p1 mad.lo.u32 %r17, %r10, %r2, %r15;
+    mul.wide.u32 %rd3, %r17, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+$L_muon_gram_tiled_a_loaded:
+    setp.lt.u32 %p6, %r16, %r5;
+    setp.lt.u32 %p7, %r11, %r4;
+    and.pred %p8, %p6, %p7;
+    mov.f32 %f3, 0f00000000;
+    @!%p8 bra $L_muon_gram_tiled_b_loaded;
+    @%p1 mad.lo.u32 %r18, %r16, %r2, %r11;
+    @!%p1 mad.lo.u32 %r18, %r11, %r2, %r16;
+    mul.wide.u32 %rd5, %r18, 4;
+    add.s64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f3, [%rd6];
+$L_muon_gram_tiled_b_loaded:
+    mad.lo.u32 %r19, %r9, 16, %r8;
+    shl.b32 %r20, %r19, 2;
+    add.u32 %r32, %r30, %r20;
+    add.u32 %r33, %r31, %r20;
+    st.shared.f32 [%r32], %f2;
+    st.shared.f32 [%r33], %f3;
+    bar.sync 0;
+    mov.u32 %r21, 0;
+$L_muon_gram_tiled_inner_loop:
+    setp.ge.u32 %p9, %r21, 16;
+    @%p9 bra $L_muon_gram_tiled_inner_done;
+    mad.lo.u32 %r22, %r9, 16, %r21;
+    mad.lo.u32 %r23, %r21, 16, %r8;
+    shl.b32 %r22, %r22, 2;
+    shl.b32 %r23, %r23, 2;
+    add.u32 %r24, %r30, %r22;
+    add.u32 %r25, %r31, %r23;
+    ld.shared.f32 %f4, [%r24];
+    ld.shared.f32 %f5, [%r25];
+    fma.rn.f32 %f1, %f4, %f5, %f1;
+    add.u32 %r21, %r21, 1;
+    bra $L_muon_gram_tiled_inner_loop;
+$L_muon_gram_tiled_inner_done:
+    bar.sync 0;
+    add.u32 %r13, %r13, 1;
+    bra $L_muon_gram_tiled_tile_loop;
+$L_muon_gram_tiled_store:
+    setp.lt.u32 %p10, %r10, %r4;
+    setp.lt.u32 %p11, %r11, %r4;
+    and.pred %p10, %p10, %p11;
+    @!%p10 bra $L_muon_gram_tiled_ret;
+    mad.lo.u32 %r26, %r10, %r4, %r11;
+    mul.wide.u32 %rd7, %r26, 4;
+    add.s64 %rd8, %rd2, %rd7;
+    st.global.f32 [%rd8], %f1;
+$L_muon_gram_tiled_ret:
+    ret;
+}
+
+// 29d. B = b*A + c*A2.
+.visible .entry muon_polar_combine_f32(
+    .param .u64 A,
+    .param .u64 A2,
+    .param .u64 B,
+    .param .u32 N,
+    .param .f32 b,
+    .param .f32 c
+)
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [A2];
+    ld.param.u64 %rd3, [B];
+    ld.param.u32 %r1, [N];
+    ld.param.f32 %f1, [b];
+    ld.param.f32 %f2, [c];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_muon_polar_combine_ret;
+    mul.wide.u32 %rd4, %r5, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    ld.global.f32 %f4, [%rd6];
+    mul.f32 %f5, %f2, %f4;
+    fma.rn.f32 %f6, %f1, %f3, %f5;
+    st.global.f32 [%rd7], %f6;
+$L_muon_polar_combine_ret:
+    ret;
+}
+
+// 29e. X_out = a*X + product.
+.visible .entry muon_polar_update_f32(
+    .param .u64 X,
+    .param .u64 product,
+    .param .u64 X_out,
+    .param .u32 N,
+    .param .f32 a
+)
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [product];
+    ld.param.u64 %rd3, [X_out];
+    ld.param.u32 %r1, [N];
+    ld.param.f32 %f1, [a];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_muon_polar_update_ret;
+    mul.wide.u32 %rd4, %r5, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+    ld.global.f32 %f2, [%rd5];
+    ld.global.f32 %f3, [%rd6];
+    fma.rn.f32 %f4, %f1, %f2, %f3;
+    st.global.f32 [%rd7], %f4;
+$L_muon_polar_update_ret:
+    ret;
+}
+
+// 29f. Factored mean square along columns (tall) or rows (wide).
+.visible .entry muon_factored_variance_f32(
+    .param .u64 X,
+    .param .u64 v_mean,
+    .param .u32 M,
+    .param .u32 N,
+    .param .u32 tall
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [v_mean];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [N];
+    ld.param.u32 %r3, [tall];
+    setp.ne.u32 %p1, %r3, 0;
+    selp.u32 %r4, %r1, %r2, %p1;
+    selp.u32 %r5, %r2, %r1, %p1;
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.u32 %r9, %r6, %r7, %r8;
+    setp.ge.u32 %p2, %r9, %r4;
+    @%p2 bra $L_muon_var_ret;
+    mov.u32 %r10, 0;
+    mov.f32 %f1, 0f00000000;
+$L_muon_var_loop:
+    setp.ge.u32 %p3, %r10, %r5;
+    @%p3 bra $L_muon_var_store;
+    @%p1 mad.lo.u32 %r11, %r9, %r2, %r10;
+    @!%p1 mad.lo.u32 %r11, %r10, %r2, %r9;
+    mul.wide.u32 %rd3, %r11, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    fma.rn.f32 %f1, %f2, %f2, %f1;
+    add.u32 %r10, %r10, 1;
+    bra $L_muon_var_loop;
+$L_muon_var_store:
+    cvt.rn.f32.u32 %f3, %r5;
+    div.full.f32 %f4, %f1, %f3;
+    mul.wide.u32 %rd5, %r9, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f4;
+$L_muon_var_ret:
+    ret;
+}
+
+// 29g. Update factored second moment and emit scaled-square contributions.
+.visible .entry muon_variance_update_f32(
+    .param .u64 v_mean,
+    .param .u64 second_moment,
+    .param .u64 contributions,
+    .param .u32 factor_count,
+    .param .u32 reduced_size,
+    .param .f32 beta2
+)
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<16>;
+    ld.param.u64 %rd1, [v_mean];
+    ld.param.u64 %rd2, [second_moment];
+    ld.param.u64 %rd3, [contributions];
+    ld.param.u32 %r1, [factor_count];
+    ld.param.u32 %r2, [reduced_size];
+    ld.param.f32 %f1, [beta2];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra $L_muon_var_update_ret;
+    mul.wide.u32 %rd4, %r6, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+    ld.global.f32 %f2, [%rd5];
+    ld.global.f32 %f3, [%rd6];
+    sub.f32 %f4, 0f3f800000, %f1;
+    mul.f32 %f5, %f1, %f3;
+    fma.rn.f32 %f6, %f4, %f2, %f5;
+    max.f32 %f7, %f6, 0f2edbe6ff;
+    sqrt.rn.f32 %f8, %f7;
+    div.full.f32 %f8, 0f3f800000, %f8;
+    cvt.rn.f32.u32 %f9, %r2;
+    mul.f32 %f10, %f8, %f8;
+    mul.f32 %f11, %f2, %f9;
+    mul.f32 %f12, %f11, %f10;
+    st.global.f32 [%rd6], %f6;
+    st.global.f32 [%rd7], %f12;
+$L_muon_var_update_ret:
+    ret;
+}
+
+// 29h. Apply normalized factored variance scale to X in place.
+.visible .entry muon_apply_variance_f32(
+    .param .u64 X,
+    .param .u64 second_moment,
+    .param .u64 sum_v_mean,
+    .param .u64 sum_contributions,
+    .param .u32 M,
+    .param .u32 N,
+    .param .u32 tall,
+    .param .u32 reduced_size
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<20>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [second_moment];
+    ld.param.u64 %rd3, [sum_v_mean];
+    ld.param.u64 %rd4, [sum_contributions];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [N];
+    ld.param.u32 %r3, [tall];
+    ld.param.u32 %r4, [reduced_size];
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.u32 %r8, %r5, %r6, %r7;
+    mul.lo.u32 %r9, %r1, %r2;
+    setp.ge.u32 %p1, %r8, %r9;
+    @%p1 bra $L_muon_apply_var_ret;
+    div.u32 %r10, %r8, %r2;
+    rem.u32 %r11, %r8, %r2;
+    setp.ne.u32 %p2, %r3, 0;
+    selp.u32 %r12, %r10, %r11, %p2;
+    mul.wide.u32 %rd5, %r12, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f1, [%rd6];
+    max.f32 %f2, %f1, 0f2edbe6ff;
+    sqrt.rn.f32 %f3, %f2;
+    div.full.f32 %f3, 0f3f800000, %f3;
+    ld.global.f32 %f4, [%rd3];
+    cvt.rn.f32.u32 %f5, %r4;
+    mul.f32 %f6, %f4, %f5;
+    sqrt.rn.f32 %f7, %f6;
+    ld.global.f32 %f8, [%rd4];
+    sqrt.rn.f32 %f9, %f8;
+    max.f32 %f10, %f9, 0f2edbe6ff;
+    div.full.f32 %f11, %f7, %f10;
+    mul.f32 %f12, %f3, %f11;
+    mul.wide.u32 %rd7, %r8, 4;
+    add.s64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f13, [%rd8];
+    mul.f32 %f14, %f13, %f12;
+    st.global.f32 [%rd8], %f14;
+$L_muon_apply_var_ret:
+    ret;
+}
+
+// 29i. Cautious parameter update and decoupled masked weight decay.
+.visible .entry muon_cautious_update_f32(
+    .param .u64 params,
+    .param .u64 g,
+    .param .u32 N,
+    .param .f32 lr,
+    .param .f32 weight_decay
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<16>;
+    ld.param.u64 %rd1, [params];
+    ld.param.u64 %rd2, [g];
+    ld.param.u32 %r1, [N];
+    ld.param.f32 %f1, [lr];
+    ld.param.f32 %f2, [weight_decay];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_muon_cautious_ret;
+    mul.wide.u32 %rd3, %r5, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+    ld.global.f32 %f3, [%rd4];
+    ld.global.f32 %f4, [%rd5];
+    mul.f32 %f5, %f3, %f4;
+    setp.ge.f32 %p2, %f5, 0f00000000;
+    selp.f32 %f6, %f3, 0f00000000, %p2;
+    mul.f32 %f7, %f2, %f6;
+    add.f32 %f8, %f4, %f7;
+    mul.f32 %f9, %f1, %f8;
+    sub.f32 %f10, %f3, %f9;
+    st.global.f32 [%rd4], %f10;
+$L_muon_cautious_ret:
     ret;
 }
 
@@ -48,28 +605,1882 @@ $L_vec_copy_ret:
     .reg .b32 %r<32>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
-    
+
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [B];
     ld.param.f32 %f1, [alpha];
     ld.param.u32 %r1, [N];
-    
+
     mov.u32 %r2, %ctaid.x;
     mov.u32 %r3, %ntid.x;
     mov.u32 %r4, %tid.x;
     mad.lo.s32 %r2, %r2, %r3, %r4;
-    
+
     setp.ge.u32 %p1, %r2, %r1;
     @%p1 bra $L_scalar_mul_ret;
-    
+
     mul.wide.u32 %rd3, %r2, 4;
     add.s64 %rd1, %rd1, %rd3;
     add.s64 %rd2, %rd2, %rd3;
-    
+
     ld.global.f32 %f2, [%rd1];
     mul.f32 %f2, %f2, %f1;
     st.global.f32 [%rd2], %f2;
 $L_scalar_mul_ret:
+    ret;
+}
+
+// 2b. value gate tile probe: combine a D24 hidden row with staged gate weights
+.visible .entry value_gate_tile_probe(
+    .param .u64 X,
+    .param .u64 Gate,
+    .param .u64 Out,
+    .param .u32 HeadDim,
+    .param .u32 GateChannels,
+    .param .u32 N
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [Gate];
+    ld.param.u64 %rd3, [Out];
+    ld.param.u32 %r1, [HeadDim];
+    ld.param.u32 %r2, [GateChannels];
+    ld.param.u32 %r3, [N];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.s32 %r7, %r4, %r5, %r6;
+
+    setp.ge.u32 %p1, %r7, %r3;
+    @%p1 bra $L_value_gate_tile_probe_ret;
+
+    div.u32 %r8, %r7, %r2; // head
+    rem.u32 %r9, %r7, %r2; // gate channel
+
+    mul.lo.u32 %r10, %r8, %r1;
+    add.u32 %r10, %r10, %r9;
+    mul.wide.u32 %rd4, %r10, 4;
+    add.s64 %rd5, %rd1, %rd4;
+
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+
+    ld.global.f32 %f1, [%rd5];
+    ld.global.f32 %f2, [%rd6];
+    mul.f32 %f3, %f1, %f2;
+    st.global.f32 [%rd7], %f3;
+$L_value_gate_tile_probe_ret:
+    ret;
+}
+
+// 2c. streamed value-embedding slice probe: combine gate tile with streamed table slice
+.visible .entry value_embed_stream_probe(
+    .param .u64 Tile,
+    .param .u64 Stream,
+    .param .u64 Out,
+    .param .u32 N
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+
+    ld.param.u64 %rd1, [Tile];
+    ld.param.u64 %rd2, [Stream];
+    ld.param.u64 %rd3, [Out];
+    ld.param.u32 %r1, [N];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.s32 %r5, %r2, %r3, %r4;
+
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_value_embed_stream_probe_ret;
+
+    mul.wide.u32 %rd4, %r5, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+
+    ld.global.f32 %f1, [%rd5];
+    ld.global.f32 %f2, [%rd6];
+    mul.f32 %f3, %f1, %f2;
+    st.global.f32 [%rd7], %f3;
+$L_value_embed_stream_probe_ret:
+    ret;
+}
+
+// 2ca. ResFormer value residual: V += 3 * sigmoid(ve_gate(X[:12])) * VE
+.visible .entry value_residual_f32(
+    .param .u64 X,
+    .param .u64 GateWeights,
+    .param .u64 ValueEmbed,
+    .param .u64 V,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 GateChannels,
+    .param .f32 GateScale,
+    .param .u32 N
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<40>;
+    .reg .f32 %f<48>;
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [GateWeights];
+    ld.param.u64 %rd3, [ValueEmbed];
+    ld.param.u64 %rd4, [V];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [GateChannels];
+    ld.param.f32 %f1, [GateScale];
+    ld.param.u32 %r5, [N];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r9, %r6, %r7, %r8;
+    setp.ge.u32 %p1, %r9, %r5;
+    @%p1 bra $L_value_residual_f32_ret;
+
+    mul.lo.u32 %r10, %r2, %r3;
+    div.u32 %r11, %r9, %r10; // token row
+    rem.u32 %r12, %r9, %r10;
+    div.u32 %r13, %r12, %r3; // KV head
+
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r14, 0;
+$L_value_residual_f32_gate_loop:
+    setp.ge.u32 %p2, %r14, %r4;
+    @%p2 bra $L_value_residual_f32_gate_done;
+
+    mad.lo.u32 %r15, %r11, %r10, %r14;
+    mul.wide.u32 %rd5, %r15, 4;
+    add.s64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f3, [%rd6];
+
+    mad.lo.u32 %r16, %r13, %r4, %r14;
+    mul.wide.u32 %rd7, %r16, 4;
+    add.s64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f4, [%rd8];
+    fma.rn.f32 %f2, %f3, %f4, %f2;
+
+    add.u32 %r14, %r14, 1;
+    bra $L_value_residual_f32_gate_loop;
+$L_value_residual_f32_gate_done:
+    neg.f32 %f5, %f2;
+    mul.f32 %f5, %f5, 0f3FB8AA3B; // log2(e)
+    ex2.approx.f32 %f6, %f5;
+    add.f32 %f6, %f6, 0f3F800000;
+    rcp.approx.f32 %f7, %f6;
+    mul.f32 %f7, %f7, %f1;
+
+    mul.wide.u32 %rd9, %r9, 4;
+    add.s64 %rd10, %rd3, %rd9;
+    add.s64 %rd11, %rd4, %rd9;
+    ld.global.f32 %f8, [%rd10];
+    ld.global.f32 %f9, [%rd11];
+    fma.rn.f32 %f10, %f7, %f8, %f9;
+    st.global.f32 [%rd11], %f10;
+
+$L_value_residual_f32_ret:
+    ret;
+}
+
+// 2cb. Value-residual gate-logit gradient per token/head.
+.visible .entry value_residual_gate_backward_f32(
+    .param .u64 X,
+    .param .u64 GateWeights,
+    .param .u64 ValueEmbed,
+    .param .u64 dV,
+    .param .u64 dGateLogits,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 GateChannels,
+    .param .u32 RowStride,
+    .param .f32 GateScale,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<24>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [GateWeights];
+    ld.param.u64 %rd3, [ValueEmbed];
+    ld.param.u64 %rd4, [dV];
+    ld.param.u64 %rd5, [dGateLogits];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [GateChannels];
+    ld.param.u32 %r5, [RowStride];
+    ld.param.f32 %f1, [GateScale];
+    ld.param.u32 %r6, [N];
+    mov.u32 %r7, %ctaid.x;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.s32 %r10, %r7, %r8, %r9;
+    setp.ge.u32 %p1, %r10, %r6;
+    @%p1 bra $L_vrgb_ret;
+    div.u32 %r11, %r10, %r2; // token
+    rem.u32 %r12, %r10, %r2; // head
+
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r13, 0;
+$L_vrgb_logit_loop:
+    setp.ge.u32 %p2, %r13, %r4;
+    @%p2 bra $L_vrgb_logit_done;
+    mad.lo.u32 %r14, %r11, %r5, %r13;
+    mad.lo.u32 %r15, %r12, %r4, %r13;
+    mul.wide.u32 %rd6, %r14, 4;
+    mul.wide.u32 %rd7, %r15, 4;
+    add.s64 %rd8, %rd1, %rd6;
+    add.s64 %rd9, %rd2, %rd7;
+    ld.global.f32 %f3, [%rd8];
+    ld.global.f32 %f4, [%rd9];
+    fma.rn.f32 %f2, %f3, %f4, %f2;
+    add.u32 %r13, %r13, 1;
+    bra $L_vrgb_logit_loop;
+$L_vrgb_logit_done:
+    neg.f32 %f5, %f2;
+    mul.f32 %f5, %f5, 0f3FB8AA3B;
+    ex2.approx.f32 %f6, %f5;
+    add.f32 %f6, %f6, 0f3F800000;
+    rcp.approx.f32 %f7, %f6; // sigmoid
+
+    mov.f32 %f8, 0f00000000;
+    mov.u32 %r13, 0;
+    mul.lo.u32 %r16, %r11, %r2;
+    add.u32 %r16, %r16, %r12;
+    mul.lo.u32 %r16, %r16, %r3;
+$L_vrgb_value_loop:
+    setp.ge.u32 %p2, %r13, %r3;
+    @%p2 bra $L_vrgb_store;
+    add.u32 %r17, %r16, %r13;
+    mul.wide.u32 %rd10, %r17, 4;
+    add.s64 %rd11, %rd3, %rd10;
+    add.s64 %rd12, %rd4, %rd10;
+    ld.global.f32 %f9, [%rd11];
+    ld.global.f32 %f10, [%rd12];
+    fma.rn.f32 %f8, %f9, %f10, %f8;
+    add.u32 %r13, %r13, 1;
+    bra $L_vrgb_value_loop;
+$L_vrgb_store:
+    sub.f32 %f11, 0f3F800000, %f7;
+    mul.f32 %f11, %f11, %f7;
+    mul.f32 %f11, %f11, %f1;
+    mul.f32 %f11, %f11, %f8;
+    mul.wide.u32 %rd13, %r10, 4;
+    add.s64 %rd14, %rd5, %rd13;
+    st.global.f32 [%rd14], %f11;
+$L_vrgb_ret:
+    ret;
+}
+
+// 2cc. Value-residual contribution to dLN1.
+.visible .entry value_residual_backward_ln1_f32(
+    .param .u64 dGateLogits,
+    .param .u64 GateWeights,
+    .param .u64 dX,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 GateChannels,
+    .param .u32 RowStride,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [dGateLogits];
+    ld.param.u64 %rd2, [GateWeights];
+    ld.param.u64 %rd3, [dX];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [GateChannels];
+    ld.param.u32 %r4, [RowStride];
+    ld.param.u32 %r5, [N];
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r9, %r6, %r7, %r8;
+    setp.ge.u32 %p1, %r9, %r5;
+    @%p1 bra $L_vrbl_ret;
+    div.u32 %r10, %r9, %r4;
+    rem.u32 %r11, %r9, %r4;
+    mov.f32 %f1, 0f00000000;
+    setp.ge.u32 %p2, %r11, %r3;
+    @%p2 bra $L_vrbl_store;
+    mov.u32 %r12, 0;
+$L_vrbl_head_loop:
+    setp.ge.u32 %p3, %r12, %r2;
+    @%p3 bra $L_vrbl_store;
+    mad.lo.u32 %r13, %r10, %r2, %r12;
+    mad.lo.u32 %r14, %r12, %r3, %r11;
+    mul.wide.u32 %rd4, %r13, 4;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    ld.global.f32 %f3, [%rd7];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_vrbl_head_loop;
+$L_vrbl_store:
+    mul.wide.u32 %rd8, %r9, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+$L_vrbl_ret:
+    ret;
+}
+
+// 2cd. Value-residual gate parameter gradient.
+.visible .entry value_residual_backward_gate_f32(
+    .param .u64 X,
+    .param .u64 dGateLogits,
+    .param .u64 dGateWeights,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 GateChannels,
+    .param .u32 RowStride,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<20>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [dGateLogits];
+    ld.param.u64 %rd3, [dGateWeights];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [GateChannels];
+    ld.param.u32 %r4, [RowStride];
+    ld.param.u32 %r5, [N];
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r9, %r6, %r7, %r8;
+    setp.ge.u32 %p1, %r9, %r5;
+    @%p1 bra $L_vrbg_ret;
+    div.u32 %r10, %r9, %r3;
+    rem.u32 %r11, %r9, %r3;
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+$L_vrbg_token_loop:
+    setp.ge.u32 %p2, %r12, %r1;
+    @%p2 bra $L_vrbg_store;
+    mad.lo.u32 %r13, %r12, %r4, %r11;
+    mad.lo.u32 %r14, %r12, %r2, %r10;
+    mul.wide.u32 %rd4, %r13, 4;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    ld.global.f32 %f3, [%rd7];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra $L_vrbg_token_loop;
+$L_vrbg_store:
+    mul.wide.u32 %rd8, %r9, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+$L_vrbg_ret:
+    ret;
+}
+
+// 2ce. Gradient to the streamed value-embedding row.
+.visible .entry value_residual_backward_stream_f32(
+    .param .u64 X,
+    .param .u64 GateWeights,
+    .param .u64 dV,
+    .param .u64 dValueEmbed,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 GateChannels,
+    .param .u32 RowStride,
+    .param .f32 GateScale,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<16>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [GateWeights];
+    ld.param.u64 %rd3, [dV];
+    ld.param.u64 %rd4, [dValueEmbed];
+    ld.param.u32 %r1, [HeadCount];
+    ld.param.u32 %r2, [HeadDim];
+    ld.param.u32 %r3, [GateChannels];
+    ld.param.u32 %r4, [RowStride];
+    ld.param.f32 %f1, [GateScale];
+    ld.param.u32 %r5, [N];
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r9, %r6, %r7, %r8;
+    setp.ge.u32 %p1, %r9, %r5;
+    @%p1 bra $L_vrbs_ret;
+    mul.lo.u32 %r10, %r1, %r2;
+    div.u32 %r11, %r9, %r10;
+    rem.u32 %r12, %r9, %r10;
+    div.u32 %r13, %r12, %r2;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r14, 0;
+$L_vrbs_gate_loop:
+    setp.ge.u32 %p2, %r14, %r3;
+    @%p2 bra $L_vrbs_gate_done;
+    mad.lo.u32 %r15, %r11, %r4, %r14;
+    mad.lo.u32 %r16, %r13, %r3, %r14;
+    mul.wide.u32 %rd5, %r15, 4;
+    mul.wide.u32 %rd6, %r16, 4;
+    add.s64 %rd7, %rd1, %rd5;
+    add.s64 %rd8, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+    ld.global.f32 %f4, [%rd8];
+    fma.rn.f32 %f2, %f3, %f4, %f2;
+    add.u32 %r14, %r14, 1;
+    bra $L_vrbs_gate_loop;
+$L_vrbs_gate_done:
+    neg.f32 %f5, %f2;
+    mul.f32 %f5, %f5, 0f3FB8AA3B;
+    ex2.approx.f32 %f6, %f5;
+    add.f32 %f6, %f6, 0f3F800000;
+    rcp.approx.f32 %f7, %f6;
+    mul.f32 %f7, %f7, %f1;
+    mul.wide.u32 %rd9, %r9, 4;
+    add.s64 %rd10, %rd3, %rd9;
+    add.s64 %rd11, %rd4, %rd9;
+    ld.global.f32 %f8, [%rd10];
+    mul.f32 %f8, %f8, %f7;
+    st.global.f32 [%rd11], %f8;
+$L_vrbs_ret:
+    ret;
+}
+
+// 2d. row update probe: scatter-add streamed value-embedding tile into hidden row
+.visible .entry value_embed_row_accum_probe(
+    .param .u64 Tile,
+    .param .u64 Activation,
+    .param .u64 Verify,
+    .param .u32 HeadDim,
+    .param .u32 GateChannels,
+    .param .u32 TileValues,
+    .param .u32 RowStride,
+    .param .u32 N
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+
+    ld.param.u64 %rd1, [Tile];
+    ld.param.u64 %rd2, [Activation];
+    ld.param.u64 %rd3, [Verify];
+    ld.param.u32 %r1, [HeadDim];
+    ld.param.u32 %r2, [GateChannels];
+    ld.param.u32 %r3, [TileValues];
+    ld.param.u32 %r4, [RowStride];
+    ld.param.u32 %r5, [N];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r9, %r6, %r7, %r8;
+
+    setp.ge.u32 %p1, %r9, %r5;
+    @%p1 bra $L_value_embed_row_accum_probe_ret;
+
+    div.u32 %r10, %r9, %r3; // token row
+    rem.u32 %r11, %r9, %r3; // tile index
+    div.u32 %r12, %r11, %r2; // head
+    rem.u32 %r13, %r11, %r2; // gate channel
+    mul.lo.u32 %r14, %r10, %r4;
+    mad.lo.u32 %r14, %r12, %r1, %r14;
+    add.u32 %r14, %r14, %r13;
+
+    mul.wide.u32 %rd4, %r11, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    mul.wide.u32 %rd4, %r9, 4;
+    add.s64 %rd6, %rd3, %rd4;
+
+    mul.wide.u32 %rd4, %r14, 4;
+    add.s64 %rd7, %rd2, %rd4;
+
+    ld.global.f32 %f1, [%rd5];
+    ld.global.f32 %f2, [%rd7];
+    add.f32 %f3, %f1, %f2;
+    st.global.f32 [%rd7], %f3;
+    st.global.f32 [%rd6], %f3;
+$L_value_embed_row_accum_probe_ret:
+    ret;
+}
+
+// 2e. residual integration probe: saved-hidden + attention projection -> res1
+.visible .entry value_embed_residual_probe(
+    .param .u64 Activation,
+    .param .u64 Attention,
+    .param .u64 Residual,
+    .param .u64 Verify,
+    .param .u32 HeadDim,
+    .param .u32 GateChannels,
+    .param .u32 TileValues,
+    .param .u32 RowStride,
+    .param .u32 N
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<40>;
+    .reg .f32 %f<32>;
+
+    ld.param.u64 %rd1, [Activation];
+    ld.param.u64 %rd2, [Attention];
+    ld.param.u64 %rd3, [Residual];
+    ld.param.u64 %rd4, [Verify];
+    ld.param.u32 %r1, [HeadDim];
+    ld.param.u32 %r2, [GateChannels];
+    ld.param.u32 %r3, [TileValues];
+    ld.param.u32 %r4, [RowStride];
+    ld.param.u32 %r5, [N];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.s32 %r9, %r6, %r7, %r8;
+
+    setp.ge.u32 %p1, %r9, %r5;
+    @%p1 bra $L_value_embed_residual_probe_ret;
+
+    div.u32 %r10, %r9, %r3;
+    rem.u32 %r11, %r9, %r3;
+    div.u32 %r12, %r11, %r2;
+    rem.u32 %r13, %r11, %r2;
+    mul.lo.u32 %r14, %r10, %r4;
+    mad.lo.u32 %r14, %r12, %r1, %r14;
+    add.u32 %r14, %r14, %r13;
+
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd1, %rd5;
+    add.s64 %rd7, %rd2, %rd5;
+    add.s64 %rd8, %rd3, %rd5;
+
+    mul.wide.u32 %rd5, %r9, 4;
+    add.s64 %rd9, %rd4, %rd5;
+
+    ld.global.f32 %f1, [%rd6];
+    ld.global.f32 %f2, [%rd7];
+    add.f32 %f3, %f1, %f2;
+    st.global.f32 [%rd8], %f3;
+    st.global.f32 [%rd9], %f3;
+$L_value_embed_residual_probe_ret:
+    ret;
+}
+
+// 2f. parameter-free RMSNorm used by nanochat blocks
+// Grid: R, Block: power-of-two x dimension up to 256
+.visible .entry rmsnorm_f32(
+    .param .u64 A,
+    .param .u64 C_out,
+    .param .u32 R,
+    .param .u32 C,
+    .param .f32 eps
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<16>;
+    .shared .align 4 .b8 rms_smem[1024];
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [C_out];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    ld.param.f32 %f1, [eps];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra $L_rmsnorm_ret;
+
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd3, %r6, 4;
+    add.s64 %rd1, %rd1, %rd3;
+    add.s64 %rd2, %rd2, %rd3;
+
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r7, %r5;
+$L_rmsnorm_sum_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_rmsnorm_sum_done;
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    fma.rn.f32 %f2, %f3, %f3, %f2;
+    add.u32 %r7, %r7, %r4;
+    bra $L_rmsnorm_sum_loop;
+$L_rmsnorm_sum_done:
+
+    mov.u32 %r8, rms_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f2;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_rmsnorm_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_rmsnorm_scale;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_rmsnorm_reduce_sync;
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f2, [%r10];
+    ld.shared.f32 %f3, [%r14];
+    add.f32 %f2, %f2, %f3;
+    st.shared.f32 [%r10], %f2;
+$L_rmsnorm_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_rmsnorm_reduce;
+
+$L_rmsnorm_scale:
+    ld.shared.f32 %f2, [rms_smem];
+    cvt.rn.f32.u32 %f3, %r2;
+    div.full.f32 %f2, %f2, %f3;
+    add.f32 %f2, %f2, %f1;
+    sqrt.rn.f32 %f2, %f2;
+    rcp.rn.f32 %f2, %f2;
+
+    mov.u32 %r7, %r5;
+$L_rmsnorm_apply_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_rmsnorm_ret;
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    mul.f32 %f3, %f3, %f2;
+    add.s64 %rd6, %rd2, %rd4;
+    st.global.f32 [%rd6], %f3;
+    add.u32 %r7, %r7, %r4;
+    bra $L_rmsnorm_apply_loop;
+
+$L_rmsnorm_ret:
+    ret;
+}
+
+// 2g. nanochat rotary embedding followed by per-head RMSNorm and Q/K scaling
+// Grid: token_rows * head_count, Block: head_dim
+.visible .entry rotary_qk_rmsnorm_f32(
+    .param .u64 X,
+    .param .u64 Cos,
+    .param .u64 Sin,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .f32 Eps,
+    .param .f32 Scale
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<24>;
+    .shared .align 4 .b8 rotary_values[1024];
+    .shared .align 4 .b8 rotary_sums[1024];
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [Cos];
+    ld.param.u64 %rd3, [Sin];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.f32 %f1, [Eps];
+    ld.param.f32 %f2, [Scale];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r4, %r7;
+    @%p1 bra $L_rotary_qk_ret;
+    setp.ge.u32 %p2, %r6, %r3;
+    @%p2 bra $L_rotary_qk_ret;
+
+    div.u32 %r8, %r4, %r2;
+    rem.u32 %r9, %r4, %r2;
+    shr.u32 %r10, %r3, 1;
+    setp.lt.u32 %p3, %r6, %r10;
+    selp.u32 %r11, %r6, 0, %p3;
+    @!%p3 sub.u32 %r11, %r6, %r10;
+
+    mul.lo.u32 %r12, %r8, %r2;
+    add.u32 %r12, %r12, %r9;
+    mul.lo.u32 %r12, %r12, %r3;
+    add.u32 %r13, %r12, %r11;
+    add.u32 %r14, %r13, %r10;
+
+    mul.wide.u32 %rd4, %r13, 4;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd1, %rd5;
+    ld.global.f32 %f3, [%rd6];
+    ld.global.f32 %f4, [%rd7];
+
+    mul.lo.u32 %r15, %r8, %r10;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd8, %r15, 4;
+    add.s64 %rd9, %rd2, %rd8;
+    add.s64 %rd10, %rd3, %rd8;
+    ld.global.f32 %f5, [%rd9];
+    ld.global.f32 %f6, [%rd10];
+
+    @%p3 mul.f32 %f8, %f4, %f6;
+    @%p3 fma.rn.f32 %f7, %f3, %f5, %f8;
+    @!%p3 mul.f32 %f8, %f4, %f5;
+    @!%p3 neg.f32 %f9, %f3;
+    @!%p3 fma.rn.f32 %f7, %f9, %f6, %f8;
+
+    mov.u32 %r16, rotary_values;
+    mov.u32 %r17, rotary_sums;
+    mul.lo.u32 %r18, %r6, 4;
+    add.u32 %r19, %r16, %r18;
+    add.u32 %r20, %r17, %r18;
+    st.shared.f32 [%r19], %f7;
+    mul.f32 %f10, %f7, %f7;
+    st.shared.f32 [%r20], %f10;
+    bar.sync 0;
+
+    shr.u32 %r21, %r5, 1;
+$L_rotary_qk_reduce:
+    setp.eq.u32 %p4, %r21, 0;
+    @%p4 bra $L_rotary_qk_scale;
+    setp.ge.u32 %p5, %r6, %r21;
+    @%p5 bra $L_rotary_qk_reduce_sync;
+    add.u32 %r22, %r6, %r21;
+    mul.lo.u32 %r23, %r22, 4;
+    add.u32 %r24, %r17, %r23;
+    ld.shared.f32 %f10, [%r20];
+    ld.shared.f32 %f11, [%r24];
+    add.f32 %f10, %f10, %f11;
+    st.shared.f32 [%r20], %f10;
+$L_rotary_qk_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r21, %r21, 1;
+    bra $L_rotary_qk_reduce;
+
+$L_rotary_qk_scale:
+    ld.shared.f32 %f10, [rotary_sums];
+    cvt.rn.f32.u32 %f11, %r3;
+    div.full.f32 %f10, %f10, %f11;
+    add.f32 %f10, %f10, %f1;
+    sqrt.rn.f32 %f10, %f10;
+    rcp.rn.f32 %f10, %f10;
+    mul.f32 %f10, %f10, %f2;
+    ld.shared.f32 %f7, [%r19];
+    mul.f32 %f7, %f7, %f10;
+
+    add.u32 %r25, %r12, %r6;
+    mul.wide.u32 %rd11, %r25, 4;
+    add.s64 %rd12, %rd1, %rd11;
+    st.global.f32 [%rd12], %f7;
+
+$L_rotary_qk_ret:
+    ret;
+}
+
+// 2g2. nanochat rotary + per-head RMSNorm + scale backward
+// Grid: token_rows * head_count, Block: head_dim
+.visible .entry rotary_qk_rmsnorm_backward_f32(
+    .param .u64 X,
+    .param .u64 dY,
+    .param .u64 Cos,
+    .param .u64 Sin,
+    .param .u64 dX,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .f32 Eps,
+    .param .f32 Scale
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+    .shared .align 4 .b8 rotary_bwd_values[1024];
+    .shared .align 4 .b8 rotary_bwd_sumsq[1024];
+    .shared .align 4 .b8 rotary_bwd_dot[1024];
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [dY];
+    ld.param.u64 %rd3, [Cos];
+    ld.param.u64 %rd4, [Sin];
+    ld.param.u64 %rd5, [dX];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.f32 %f1, [Eps];
+    ld.param.f32 %f2, [Scale];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r4, %r7;
+    @%p1 bra $L_rotary_bwd_ret;
+    setp.ge.u32 %p2, %r6, %r3;
+    @%p2 bra $L_rotary_bwd_ret;
+
+    div.u32 %r8, %r4, %r2; // token
+    rem.u32 %r9, %r4, %r2; // head
+    shr.u32 %r10, %r3, 1;
+    setp.lt.u32 %p3, %r6, %r10;
+    selp.u32 %r11, %r6, 0, %p3;
+    @!%p3 sub.u32 %r11, %r6, %r10;
+
+    mul.lo.u32 %r12, %r8, %r2;
+    add.u32 %r12, %r12, %r9;
+    mul.lo.u32 %r12, %r12, %r3;
+    add.u32 %r13, %r12, %r11;
+    add.u32 %r14, %r13, %r10;
+    mul.wide.u32 %rd6, %r13, 4;
+    mul.wide.u32 %rd7, %r14, 4;
+    add.s64 %rd8, %rd1, %rd6;
+    add.s64 %rd9, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];
+    ld.global.f32 %f4, [%rd9];
+
+    mul.lo.u32 %r15, %r8, %r10;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd10, %r15, 4;
+    add.s64 %rd11, %rd3, %rd10;
+    add.s64 %rd12, %rd4, %rd10;
+    ld.global.f32 %f5, [%rd11];
+    ld.global.f32 %f6, [%rd12];
+    @%p3 mul.f32 %f8, %f4, %f6;
+    @%p3 fma.rn.f32 %f7, %f3, %f5, %f8;
+    @!%p3 mul.f32 %f8, %f4, %f5;
+    @!%p3 neg.f32 %f9, %f3;
+    @!%p3 fma.rn.f32 %f7, %f9, %f6, %f8; // rotated u
+
+    add.u32 %r16, %r12, %r6;
+    mul.wide.u32 %rd13, %r16, 4;
+    add.s64 %rd14, %rd2, %rd13;
+    ld.global.f32 %f10, [%rd14]; // dy
+
+    mov.u32 %r17, rotary_bwd_values;
+    mov.u32 %r18, rotary_bwd_sumsq;
+    mov.u32 %r19, rotary_bwd_dot;
+    mul.lo.u32 %r20, %r6, 4;
+    add.u32 %r21, %r17, %r20;
+    add.u32 %r22, %r18, %r20;
+    add.u32 %r23, %r19, %r20;
+    st.shared.f32 [%r21], %f7;
+    mul.f32 %f11, %f7, %f7;
+    st.shared.f32 [%r22], %f11;
+    mul.f32 %f12, %f7, %f10;
+    st.shared.f32 [%r23], %f12;
+    bar.sync 0;
+
+    shr.u32 %r24, %r5, 1;
+$L_rotary_bwd_reduce:
+    setp.eq.u32 %p4, %r24, 0;
+    @%p4 bra $L_rotary_bwd_scale;
+    setp.ge.u32 %p5, %r6, %r24;
+    @%p5 bra $L_rotary_bwd_reduce_sync;
+    add.u32 %r25, %r6, %r24;
+    mul.lo.u32 %r26, %r25, 4;
+    add.u32 %r27, %r18, %r26;
+    add.u32 %r28, %r19, %r26;
+    ld.shared.f32 %f11, [%r22];
+    ld.shared.f32 %f13, [%r27];
+    add.f32 %f11, %f11, %f13;
+    st.shared.f32 [%r22], %f11;
+    ld.shared.f32 %f12, [%r23];
+    ld.shared.f32 %f13, [%r28];
+    add.f32 %f12, %f12, %f13;
+    st.shared.f32 [%r23], %f12;
+$L_rotary_bwd_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r24, %r24, 1;
+    bra $L_rotary_bwd_reduce;
+
+$L_rotary_bwd_scale:
+    ld.shared.f32 %f11, [rotary_bwd_sumsq];
+    ld.shared.f32 %f12, [rotary_bwd_dot];
+    cvt.rn.f32.u32 %f13, %r3;
+    div.full.f32 %f11, %f11, %f13;
+    add.f32 %f11, %f11, %f1;
+    sqrt.rn.f32 %f11, %f11;
+    rcp.rn.f32 %f11, %f11; // inv_rms
+    div.full.f32 %f12, %f12, %f13;
+    mul.f32 %f14, %f11, %f11;
+    mul.f32 %f12, %f12, %f14;
+    neg.f32 %f15, %f12;
+    fma.rn.f32 %f10, %f7, %f15, %f10;
+    mul.f32 %f10, %f10, %f11;
+    mul.f32 %f10, %f10, %f2; // du
+    st.shared.f32 [%r21], %f10;
+    bar.sync 0;
+
+    mul.lo.u32 %r29, %r11, 4;
+    add.u32 %r30, %r17, %r29;
+    shl.b32 %r32, %r10, 2;
+    add.u32 %r31, %r30, %r32;
+    ld.shared.f32 %f16, [%r30]; // du first half
+    ld.shared.f32 %f17, [%r31]; // du second half
+    @!%p3 mul.f32 %f19, %f16, %f6;
+    @!%p3 fma.rn.f32 %f19, %f17, %f5, %f19;
+
+    // First half: c*du0 - s*du1. Second half: s*du0 + c*du1.
+    @%p3 mul.f32 %f19, %f17, %f6;
+    @%p3 neg.f32 %f19, %f19;
+    @%p3 fma.rn.f32 %f19, %f16, %f5, %f19;
+    mul.wide.u32 %rd15, %r16, 4;
+    add.s64 %rd16, %rd5, %rd15;
+    st.global.f32 [%rd16], %f19;
+
+$L_rotary_bwd_ret:
+    ret;
+}
+
+// 2h. nanochat scaled Q @ K^T with causal and left-window masking
+// Q/K: [token_rows, head_count, head_dim]
+// Scores: [head_count, token_rows, token_rows]
+.visible .entry attention_scores_f32(
+    .param .u64 Q,
+    .param .u64 K,
+    .param .u64 Scores,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 WindowLeft,
+    .param .f32 Scale
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<16>;
+
+    ld.param.u64 %rd1, [Q];
+    ld.param.u64 %rd2, [K];
+    ld.param.u64 %rd3, [Scores];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [WindowLeft];
+    ld.param.f32 %f1, [Scale];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    mul.lo.u32 %r9, %r1, %r1;
+    mul.lo.u32 %r10, %r9, %r2;
+    setp.ge.u32 %p1, %r8, %r10;
+    @%p1 bra $L_attention_scores_ret;
+
+    rem.u32 %r11, %r8, %r1;
+    div.u32 %r12, %r8, %r1;
+    rem.u32 %r13, %r12, %r1;
+    div.u32 %r14, %r12, %r1;
+
+    setp.gt.u32 %p2, %r11, %r13;
+    @%p2 bra $L_attention_scores_masked;
+    sub.u32 %r15, %r13, %r11;
+    setp.gt.u32 %p3, %r15, %r4;
+    @%p3 bra $L_attention_scores_masked;
+
+    mul.lo.u32 %r16, %r13, %r2;
+    add.u32 %r16, %r16, %r14;
+    mul.lo.u32 %r16, %r16, %r3;
+    mul.lo.u32 %r17, %r11, %r2;
+    add.u32 %r17, %r17, %r14;
+    mul.lo.u32 %r17, %r17, %r3;
+    mov.u32 %r18, 0;
+    mov.f32 %f2, 0f00000000;
+$L_attention_scores_dot:
+    setp.ge.u32 %p4, %r18, %r3;
+    @%p4 bra $L_attention_scores_scale;
+    add.u32 %r19, %r16, %r18;
+    add.u32 %r20, %r17, %r18;
+    mul.wide.u32 %rd4, %r19, 4;
+    mul.wide.u32 %rd5, %r20, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f3, [%rd6];
+    ld.global.f32 %f4, [%rd7];
+    fma.rn.f32 %f2, %f3, %f4, %f2;
+    add.u32 %r18, %r18, 1;
+    bra $L_attention_scores_dot;
+
+$L_attention_scores_scale:
+    mul.f32 %f2, %f2, %f1;
+    bra $L_attention_scores_store;
+
+$L_attention_scores_masked:
+    mov.f32 %f2, 0fff800000;
+
+$L_attention_scores_store:
+    mul.wide.u32 %rd8, %r8, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f2;
+
+$L_attention_scores_ret:
+    ret;
+}
+
+// 2i. attention probabilities @ V with direct contiguous head reassembly
+// Probs: [head_count, token_rows, token_rows]
+// V/Out: [token_rows, head_count, head_dim]
+.visible .entry attention_value_f32(
+    .param .u64 Probs,
+    .param .u64 V,
+    .param .u64 Out,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 N
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<16>;
+
+    ld.param.u64 %rd1, [Probs];
+    ld.param.u64 %rd2, [V];
+    ld.param.u64 %rd3, [Out];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [N];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_attention_value_ret;
+
+    rem.u32 %r9, %r8, %r3;
+    div.u32 %r10, %r8, %r3;
+    rem.u32 %r11, %r10, %r2;
+    div.u32 %r12, %r10, %r2;
+
+    mul.lo.u32 %r13, %r11, %r1;
+    add.u32 %r13, %r13, %r12;
+    mul.lo.u32 %r13, %r13, %r1;
+    mov.u32 %r14, 0;
+    mov.f32 %f1, 0f00000000;
+$L_attention_value_loop:
+    setp.ge.u32 %p2, %r14, %r1;
+    @%p2 bra $L_attention_value_store;
+    add.u32 %r15, %r13, %r14;
+    mul.lo.u32 %r16, %r14, %r2;
+    add.u32 %r16, %r16, %r11;
+    mul.lo.u32 %r16, %r16, %r3;
+    add.u32 %r16, %r16, %r9;
+    mul.wide.u32 %rd4, %r15, 4;
+    mul.wide.u32 %rd5, %r16, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    ld.global.f32 %f3, [%rd7];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r14, %r14, 1;
+    bra $L_attention_value_loop;
+
+$L_attention_value_store:
+    mul.wide.u32 %rd8, %r8, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_attention_value_ret:
+    ret;
+}
+
+// 2i-kv0. append one token of K/V into token-major KV cache.
+// KIn/VIn: [head_count, head_dim]
+// KCache/VCache: [cache_rows, head_count, head_dim]
+.visible .entry kv_cache_append_f32(
+    .param .u64 KIn,
+    .param .u64 VIn,
+    .param .u64 KCache,
+    .param .u64 VCache,
+    .param .u32 Position,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [KIn];
+    ld.param.u64 %rd2, [VIn];
+    ld.param.u64 %rd3, [KCache];
+    ld.param.u64 %rd4, [VCache];
+    ld.param.u32 %r1, [Position];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [N];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_kv_cache_append_ret;
+
+    mul.lo.u32 %r9, %r2, %r3;
+    mul.lo.u32 %r10, %r1, %r9;
+    add.u32 %r10, %r10, %r8;
+
+    mul.wide.u32 %rd5, %r8, 4;
+    mul.wide.u32 %rd6, %r10, 4;
+    add.s64 %rd7, %rd1, %rd5;
+    add.s64 %rd8, %rd2, %rd5;
+    add.s64 %rd9, %rd3, %rd6;
+    add.s64 %rd10, %rd4, %rd6;
+    ld.global.f32 %f1, [%rd7];
+    ld.global.f32 %f2, [%rd8];
+    st.global.f32 [%rd9], %f1;
+    st.global.f32 [%rd10], %f2;
+
+$L_kv_cache_append_ret:
+    ret;
+}
+
+// 2i-kv1. single-token decode attention over a token-major KV cache.
+// Q/Out: [head_count, head_dim]
+// KCache/VCache: [context_len, head_count, head_dim]
+.visible .entry kv_cache_decode_attention_f32(
+    .param .u64 Q,
+    .param .u64 KCache,
+    .param .u64 VCache,
+    .param .u64 Out,
+    .param .u32 ContextLen,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .f32 Scale,
+    .param .u32 N
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+
+    ld.param.u64 %rd1, [Q];
+    ld.param.u64 %rd2, [KCache];
+    ld.param.u64 %rd3, [VCache];
+    ld.param.u64 %rd4, [Out];
+    ld.param.u32 %r1, [ContextLen];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.f32 %f1, [Scale];
+    ld.param.u32 %r4, [N];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_kv_cache_decode_ret;
+
+    rem.u32 %r9, %r8, %r3;   // output dim
+    div.u32 %r10, %r8, %r3;  // head
+    mul.lo.u32 %r11, %r10, %r3; // q head base
+
+    mov.f32 %f2, 0fff800000; // max score
+    mov.u32 %r12, 0;         // source token
+$L_kv_cache_decode_max_src:
+    setp.ge.u32 %p2, %r12, %r1;
+    @%p2 bra $L_kv_cache_decode_sum_start;
+    mov.f32 %f3, 0f00000000; // dot
+    mov.u32 %r13, 0;         // dot dim
+$L_kv_cache_decode_max_dot:
+    setp.ge.u32 %p3, %r13, %r3;
+    @%p3 bra $L_kv_cache_decode_max_score;
+    add.u32 %r14, %r11, %r13;
+    mul.lo.u32 %r15, %r12, %r2;
+    add.u32 %r15, %r15, %r10;
+    mul.lo.u32 %r15, %r15, %r3;
+    add.u32 %r15, %r15, %r13;
+    mul.wide.u32 %rd5, %r14, 4;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd1, %rd5;
+    add.s64 %rd8, %rd2, %rd6;
+    ld.global.f32 %f4, [%rd7];
+    ld.global.f32 %f5, [%rd8];
+    fma.rn.f32 %f3, %f4, %f5, %f3;
+    add.u32 %r13, %r13, 1;
+    bra $L_kv_cache_decode_max_dot;
+
+$L_kv_cache_decode_max_score:
+    mul.f32 %f3, %f3, %f1;
+    max.f32 %f2, %f2, %f3;
+    add.u32 %r12, %r12, 1;
+    bra $L_kv_cache_decode_max_src;
+
+$L_kv_cache_decode_sum_start:
+    mov.f32 %f6, 0f00000000; // exp sum
+    mov.u32 %r12, 0;
+$L_kv_cache_decode_sum_src:
+    setp.ge.u32 %p4, %r12, %r1;
+    @%p4 bra $L_kv_cache_decode_value_start;
+    mov.f32 %f3, 0f00000000;
+    mov.u32 %r13, 0;
+$L_kv_cache_decode_sum_dot:
+    setp.ge.u32 %p5, %r13, %r3;
+    @%p5 bra $L_kv_cache_decode_sum_exp;
+    add.u32 %r14, %r11, %r13;
+    mul.lo.u32 %r15, %r12, %r2;
+    add.u32 %r15, %r15, %r10;
+    mul.lo.u32 %r15, %r15, %r3;
+    add.u32 %r15, %r15, %r13;
+    mul.wide.u32 %rd5, %r14, 4;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd1, %rd5;
+    add.s64 %rd8, %rd2, %rd6;
+    ld.global.f32 %f4, [%rd7];
+    ld.global.f32 %f5, [%rd8];
+    fma.rn.f32 %f3, %f4, %f5, %f3;
+    add.u32 %r13, %r13, 1;
+    bra $L_kv_cache_decode_sum_dot;
+
+$L_kv_cache_decode_sum_exp:
+    mul.f32 %f3, %f3, %f1;
+    sub.f32 %f3, %f3, %f2;
+    mul.f32 %f3, %f3, 0f3fb8aa3b; // log2(e)
+    ex2.approx.f32 %f3, %f3;
+    add.f32 %f6, %f6, %f3;
+    add.u32 %r12, %r12, 1;
+    bra $L_kv_cache_decode_sum_src;
+
+$L_kv_cache_decode_value_start:
+    rcp.rn.f32 %f7, %f6;
+    mov.f32 %f8, 0f00000000; // output accumulator
+    mov.u32 %r12, 0;
+$L_kv_cache_decode_value_src:
+    setp.ge.u32 %p6, %r12, %r1;
+    @%p6 bra $L_kv_cache_decode_store;
+    mov.f32 %f3, 0f00000000;
+    mov.u32 %r13, 0;
+$L_kv_cache_decode_value_dot:
+    setp.ge.u32 %p7, %r13, %r3;
+    @%p7 bra $L_kv_cache_decode_value_apply;
+    add.u32 %r14, %r11, %r13;
+    mul.lo.u32 %r15, %r12, %r2;
+    add.u32 %r15, %r15, %r10;
+    mul.lo.u32 %r15, %r15, %r3;
+    add.u32 %r15, %r15, %r13;
+    mul.wide.u32 %rd5, %r14, 4;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd1, %rd5;
+    add.s64 %rd8, %rd2, %rd6;
+    ld.global.f32 %f4, [%rd7];
+    ld.global.f32 %f5, [%rd8];
+    fma.rn.f32 %f3, %f4, %f5, %f3;
+    add.u32 %r13, %r13, 1;
+    bra $L_kv_cache_decode_value_dot;
+
+$L_kv_cache_decode_value_apply:
+    mul.f32 %f3, %f3, %f1;
+    sub.f32 %f3, %f3, %f2;
+    mul.f32 %f3, %f3, 0f3fb8aa3b;
+    ex2.approx.f32 %f3, %f3;
+    mul.f32 %f3, %f3, %f7; // probability
+    mul.lo.u32 %r16, %r12, %r2;
+    add.u32 %r16, %r16, %r10;
+    mul.lo.u32 %r16, %r16, %r3;
+    add.u32 %r16, %r16, %r9;
+    mul.wide.u32 %rd9, %r16, 4;
+    add.s64 %rd10, %rd3, %rd9;
+    ld.global.f32 %f9, [%rd10];
+    fma.rn.f32 %f8, %f3, %f9, %f8;
+    add.u32 %r12, %r12, 1;
+    bra $L_kv_cache_decode_value_src;
+
+$L_kv_cache_decode_store:
+    mul.wide.u32 %rd11, %r8, 4;
+    add.s64 %rd12, %rd4, %rd11;
+    st.global.f32 [%rd12], %f8;
+
+$L_kv_cache_decode_ret:
+    ret;
+}
+
+// 2j. nanochat attention-value backward to probabilities
+// d_probs[h,row,col] = sum_d d_out[row,h,d] * V[col,h,d]
+.visible .entry attention_value_backward_probs_f32(
+    .param .u64 d_out,
+    .param .u64 V,
+    .param .u64 d_probs,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_out];
+    ld.param.u64 %rd2, [V];
+    ld.param.u64 %rd3, [d_probs];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [N];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_avbp_ret;
+
+    mul.lo.u32 %r9, %r1, %r1;
+    div.u32 %r10, %r8, %r9; // head
+    rem.u32 %r11, %r8, %r9;
+    div.u32 %r12, %r11, %r1; // row
+    rem.u32 %r13, %r11, %r1; // col
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r14, 0;
+$L_avbp_loop:
+    setp.ge.u32 %p2, %r14, %r3;
+    @%p2 bra $L_avbp_store;
+    mul.lo.u32 %r15, %r12, %r2;
+    add.u32 %r15, %r15, %r10;
+    mul.lo.u32 %r15, %r15, %r3;
+    add.u32 %r15, %r15, %r14;
+    mul.lo.u32 %r16, %r13, %r2;
+    add.u32 %r16, %r16, %r10;
+    mul.lo.u32 %r16, %r16, %r3;
+    add.u32 %r16, %r16, %r14;
+    mul.wide.u32 %rd4, %r15, 4;
+    mul.wide.u32 %rd5, %r16, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    ld.global.f32 %f3, [%rd7];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r14, %r14, 1;
+    bra $L_avbp_loop;
+$L_avbp_store:
+    mul.wide.u32 %rd8, %r8, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+$L_avbp_ret:
+    ret;
+}
+
+// 2k. nanochat attention-value backward to token-major V
+// dV[col,h,d] = sum_row probs[h,row,col] * d_out[row,h,d]
+.visible .entry attention_value_backward_v_f32(
+    .param .u64 probs,
+    .param .u64 d_out,
+    .param .u64 dV,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [probs];
+    ld.param.u64 %rd2, [d_out];
+    ld.param.u64 %rd3, [dV];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [N];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_avbv_ret;
+
+    mul.lo.u32 %r9, %r2, %r3;
+    div.u32 %r10, %r8, %r9; // col/token
+    rem.u32 %r11, %r8, %r9;
+    div.u32 %r12, %r11, %r3; // head
+    rem.u32 %r13, %r11, %r3; // d
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r14, 0;
+$L_avbv_loop:
+    setp.ge.u32 %p2, %r14, %r1;
+    @%p2 bra $L_avbv_store;
+    mul.lo.u32 %r15, %r12, %r1;
+    add.u32 %r15, %r15, %r14;
+    mul.lo.u32 %r15, %r15, %r1;
+    add.u32 %r15, %r15, %r10;
+    mul.lo.u32 %r16, %r14, %r2;
+    add.u32 %r16, %r16, %r12;
+    mul.lo.u32 %r16, %r16, %r3;
+    add.u32 %r16, %r16, %r13;
+    mul.wide.u32 %rd4, %r15, 4;
+    mul.wide.u32 %rd5, %r16, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    ld.global.f32 %f3, [%rd7];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r14, %r14, 1;
+    bra $L_avbv_loop;
+$L_avbv_store:
+    mul.wide.u32 %rd8, %r8, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+$L_avbv_ret:
+    ret;
+}
+
+// 2l. nanochat sliding-window causal score backward
+// Applies the forward score scale only to positions admitted by its mask.
+.visible .entry attention_score_mask_backward_f32(
+    .param .u64 d_masked,
+    .param .u64 d_scores,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 Window,
+    .param .f32 Scale,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [d_masked];
+    ld.param.u64 %rd2, [d_scores];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [Window];
+    ld.param.f32 %f1, [Scale];
+    ld.param.u32 %r4, [N];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_asmb_ret;
+    mul.lo.u32 %r9, %r1, %r1;
+    div.u32 %r10, %r8, %r9;
+    setp.ge.u32 %p2, %r10, %r2;
+    @%p2 bra $L_asmb_ret;
+    rem.u32 %r11, %r8, %r9;
+    div.u32 %r12, %r11, %r1; // row
+    rem.u32 %r13, %r11, %r1; // col
+    setp.gt.u32 %p3, %r13, %r12;
+    @%p3 bra $L_asmb_zero;
+    sub.u32 %r14, %r12, %r13;
+    setp.gt.u32 %p4, %r14, %r3;
+    @%p4 bra $L_asmb_zero;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    mul.f32 %f2, %f2, %f1;
+    st.global.f32 [%rd5], %f2;
+    bra $L_asmb_ret;
+$L_asmb_zero:
+    mul.wide.u32 %rd3, %r8, 4;
+    add.s64 %rd5, %rd2, %rd3;
+    mov.f32 %f2, 0f00000000;
+    st.global.f32 [%rd5], %f2;
+$L_asmb_ret:
+    ret;
+}
+
+// 2m. nanochat score backward to token-major Q
+// dQ[row,h,d] = sum_col d_scores[h,row,col] * K[col,h,d]
+.visible .entry attention_scores_backward_q_f32(
+    .param .u64 d_scores,
+    .param .u64 K,
+    .param .u64 dQ,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [d_scores];
+    ld.param.u64 %rd2, [K];
+    ld.param.u64 %rd3, [dQ];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [N];
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_asbq_ret;
+    mul.lo.u32 %r9, %r2, %r3;
+    div.u32 %r10, %r8, %r9; // row
+    rem.u32 %r11, %r8, %r9;
+    div.u32 %r12, %r11, %r3; // head
+    rem.u32 %r13, %r11, %r3; // d
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r14, 0;
+$L_asbq_loop:
+    setp.ge.u32 %p2, %r14, %r1;
+    @%p2 bra $L_asbq_store;
+    mul.lo.u32 %r15, %r12, %r1;
+    add.u32 %r15, %r15, %r10;
+    mul.lo.u32 %r15, %r15, %r1;
+    add.u32 %r15, %r15, %r14;
+    mul.lo.u32 %r16, %r14, %r2;
+    add.u32 %r16, %r16, %r12;
+    mul.lo.u32 %r16, %r16, %r3;
+    add.u32 %r16, %r16, %r13;
+    mul.wide.u32 %rd4, %r15, 4;
+    mul.wide.u32 %rd5, %r16, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    ld.global.f32 %f3, [%rd7];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r14, %r14, 1;
+    bra $L_asbq_loop;
+$L_asbq_store:
+    mul.wide.u32 %rd8, %r8, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+$L_asbq_ret:
+    ret;
+}
+
+// 2n. nanochat score backward to token-major K
+// dK[col,h,d] = sum_row d_scores[h,row,col] * Q[row,h,d]
+.visible .entry attention_scores_backward_k_f32(
+    .param .u64 d_scores,
+    .param .u64 Q,
+    .param .u64 dK,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [d_scores];
+    ld.param.u64 %rd2, [Q];
+    ld.param.u64 %rd3, [dK];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [N];
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r8, %r4;
+    @%p1 bra $L_asbk_ret;
+    mul.lo.u32 %r9, %r2, %r3;
+    div.u32 %r10, %r8, %r9; // col
+    rem.u32 %r11, %r8, %r9;
+    div.u32 %r12, %r11, %r3; // head
+    rem.u32 %r13, %r11, %r3; // d
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r14, 0;
+$L_asbk_loop:
+    setp.ge.u32 %p2, %r14, %r1;
+    @%p2 bra $L_asbk_store;
+    mul.lo.u32 %r15, %r12, %r1;
+    add.u32 %r15, %r15, %r14;
+    mul.lo.u32 %r15, %r15, %r1;
+    add.u32 %r15, %r15, %r10;
+    mul.lo.u32 %r16, %r14, %r2;
+    add.u32 %r16, %r16, %r12;
+    mul.lo.u32 %r16, %r16, %r3;
+    add.u32 %r16, %r16, %r13;
+    mul.wide.u32 %rd4, %r15, 4;
+    mul.wide.u32 %rd5, %r16, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    ld.global.f32 %f3, [%rd7];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r14, %r14, 1;
+    bra $L_asbk_loop;
+$L_asbk_store:
+    mul.wide.u32 %rd8, %r8, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+$L_asbk_ret:
+    ret;
+}
+
+// 2o. nanochat MLP activation: relu(x)^2
+.visible .entry relu_squared_f32(
+    .param .u64 A,
+    .param .u64 C_out,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [C_out];
+    ld.param.u32 %r1, [N];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.s32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_relu_squared_ret;
+
+    mul.wide.u32 %rd3, %r5, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    max.f32 %f1, %f1, 0f00000000;
+    mul.f32 %f1, %f1, %f1;
+    st.global.f32 [%rd5], %f1;
+
+$L_relu_squared_ret:
+    ret;
+}
+
+// 2h. nanochat inter-layer residual blend
+.visible .entry interlayer_blend_f32(
+    .param .u64 Current,
+    .param .u64 X0,
+    .param .u64 ResidLambdas,
+    .param .u64 X0Lambdas,
+    .param .u64 Out,
+    .param .u32 LayerIdx,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<20>;
+    .reg .f32 %f<12>;
+
+    ld.param.u64 %rd1, [Current];
+    ld.param.u64 %rd2, [X0];
+    ld.param.u64 %rd3, [ResidLambdas];
+    ld.param.u64 %rd4, [X0Lambdas];
+    ld.param.u64 %rd5, [Out];
+    ld.param.u32 %r1, [LayerIdx];
+    ld.param.u32 %r2, [N];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.s32 %r6, %r3, %r4, %r5;
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra $L_interlayer_blend_ret;
+
+    mul.wide.u32 %rd6, %r1, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd4, %rd6;
+    ld.global.f32 %f1, [%rd7];
+    ld.global.f32 %f2, [%rd8];
+
+    mul.wide.u32 %rd9, %r6, 4;
+    add.s64 %rd10, %rd1, %rd9;
+    add.s64 %rd11, %rd2, %rd9;
+    add.s64 %rd12, %rd5, %rd9;
+    ld.global.f32 %f3, [%rd10];
+    ld.global.f32 %f4, [%rd11];
+    mul.f32 %f3, %f3, %f1;
+    fma.rn.f32 %f3, %f4, %f2, %f3;
+    st.global.f32 [%rd12], %f3;
+
+$L_interlayer_blend_ret:
+    ret;
+}
+
+// 2ha. Inter-layer blend backward to res2 and the shared x0 activation.
+.visible .entry interlayer_blend_backward_f32(
+    .param .u64 dOut,
+    .param .u64 ResidLambdas,
+    .param .u64 X0Lambdas,
+    .param .u64 dRes2,
+    .param .u64 dX0,
+    .param .u32 LayerIdx,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<20>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [dOut];
+    ld.param.u64 %rd2, [ResidLambdas];
+    ld.param.u64 %rd3, [X0Lambdas];
+    ld.param.u64 %rd4, [dRes2];
+    ld.param.u64 %rd5, [dX0];
+    ld.param.u32 %r1, [LayerIdx];
+    ld.param.u32 %r2, [N];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.s32 %r6, %r3, %r4, %r5;
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra $L_interlayer_bwd_ret;
+    mul.wide.u32 %rd6, %r1, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    add.s64 %rd8, %rd3, %rd6;
+    ld.global.f32 %f1, [%rd7];
+    ld.global.f32 %f2, [%rd8];
+    mul.wide.u32 %rd9, %r6, 4;
+    add.s64 %rd10, %rd1, %rd9;
+    add.s64 %rd11, %rd4, %rd9;
+    add.s64 %rd12, %rd5, %rd9;
+    ld.global.f32 %f3, [%rd10];
+    mul.f32 %f4, %f3, %f1;
+    mul.f32 %f5, %f3, %f2;
+    st.global.f32 [%rd11], %f4;
+    st.global.f32 [%rd12], %f5;
+$L_interlayer_bwd_ret:
+    ret;
+}
+
+// 2hb. Inter-layer residual/x0 scalar gradients.
+// Successor = a * res2 + b * x0, so res2 is reconstructed from retained state.
+// Grid: 2, Block: power-of-two x dimension up to 256.
+.visible .entry interlayer_blend_scalar_backward_f32(
+    .param .u64 dOut,
+    .param .u64 Successor,
+    .param .u64 X0,
+    .param .u64 ResidLambdas,
+    .param .u64 X0Lambdas,
+    .param .u64 dScalars,
+    .param .u32 LayerIdx,
+    .param .u32 N
+)
+{
+    .reg .pred %p<12>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<28>;
+    .reg .f32 %f<16>;
+    .shared .align 4 .b8 interlayer_bwd_smem[1024];
+    ld.param.u64 %rd1, [dOut];
+    ld.param.u64 %rd2, [Successor];
+    ld.param.u64 %rd3, [X0];
+    ld.param.u64 %rd4, [ResidLambdas];
+    ld.param.u64 %rd5, [X0Lambdas];
+    ld.param.u64 %rd6, [dScalars];
+    ld.param.u32 %r1, [LayerIdx];
+    ld.param.u32 %r2, [N];
+    mov.u32 %r3, %ctaid.x; // 0: residual scalar, 1: x0 scalar
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    setp.ge.u32 %p1, %r3, 2;
+    @%p1 bra $L_interlayer_scalar_bwd_ret;
+    mul.wide.u32 %rd7, %r1, 4;
+    add.s64 %rd8, %rd4, %rd7;
+    add.s64 %rd9, %rd5, %rd7;
+    ld.global.f32 %f1, [%rd8];
+    ld.global.f32 %f2, [%rd9];
+    mov.f32 %f3, 0f00000000;
+    mov.u32 %r6, %r5;
+$L_interlayer_scalar_bwd_loop:
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_interlayer_scalar_bwd_reduce_start;
+    mul.wide.u32 %rd10, %r6, 4;
+    add.s64 %rd11, %rd1, %rd10;
+    add.s64 %rd12, %rd2, %rd10;
+    add.s64 %rd13, %rd3, %rd10;
+    ld.global.f32 %f4, [%rd11];
+    ld.global.f32 %f5, [%rd12];
+    ld.global.f32 %f6, [%rd13];
+    neg.f32 %f10, %f2;
+    fma.rn.f32 %f7, %f6, %f10, %f5;
+    div.full.f32 %f7, %f7, %f1; // reconstructed res2
+    setp.eq.u32 %p3, %r3, 0;
+    selp.f32 %f8, %f7, %f6, %p3;
+    fma.rn.f32 %f3, %f4, %f8, %f3;
+    add.u32 %r6, %r6, %r4;
+    bra $L_interlayer_scalar_bwd_loop;
+$L_interlayer_scalar_bwd_reduce_start:
+    mov.u32 %r7, interlayer_bwd_smem;
+    mul.lo.u32 %r8, %r5, 4;
+    add.u32 %r9, %r7, %r8;
+    st.shared.f32 [%r9], %f3;
+    bar.sync 0;
+    shr.u32 %r10, %r4, 1;
+$L_interlayer_scalar_bwd_reduce:
+    setp.eq.u32 %p4, %r10, 0;
+    @%p4 bra $L_interlayer_scalar_bwd_store;
+    setp.ge.u32 %p5, %r5, %r10;
+    @%p5 bra $L_interlayer_scalar_bwd_sync;
+    add.u32 %r11, %r5, %r10;
+    mul.lo.u32 %r12, %r11, 4;
+    add.u32 %r13, %r7, %r12;
+    ld.shared.f32 %f3, [%r9];
+    ld.shared.f32 %f9, [%r13];
+    add.f32 %f3, %f3, %f9;
+    st.shared.f32 [%r9], %f3;
+$L_interlayer_scalar_bwd_sync:
+    bar.sync 0;
+    shr.u32 %r10, %r10, 1;
+    bra $L_interlayer_scalar_bwd_reduce;
+$L_interlayer_scalar_bwd_store:
+    setp.ne.u32 %p6, %r5, 0;
+    @%p6 bra $L_interlayer_scalar_bwd_ret;
+    ld.shared.f32 %f3, [interlayer_bwd_smem];
+    mul.wide.u32 %rd14, %r3, 4;
+    add.s64 %rd15, %rd6, %rd14;
+    st.global.f32 [%rd15], %f3;
+$L_interlayer_scalar_bwd_ret:
     ret;
 }
 
@@ -170,6 +2581,105 @@ $L_reduce_end:
     st.global.f32 [%rd6], %f1;
 
 $L_reduce_ret:
+    ret;
+}
+
+// 4a. Shared-memory tiled matrix multiplication.
+// A[M,K] @ B[K,N] -> C[M,N]. Grid ceil(N/16) x ceil(M/16), block 16x16.
+.shared .align 4 .b8 tiled_matmul_smem[2048];
+.visible .entry tiled_matmul_f32(
+    .param .u64 A,
+    .param .u64 B,
+    .param .u64 C_out,
+    .param .u32 M,
+    .param .u32 K,
+    .param .u32 N
+)
+{
+    .reg .pred %p<12>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<12>;
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [B];
+    ld.param.u64 %rd3, [C_out];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [K];
+    ld.param.u32 %r3, [N];
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %tid.x;
+    mov.u32 %r7, %tid.y;
+    mad.lo.u32 %r8, %r5, 16, %r7;
+    mad.lo.u32 %r9, %r4, 16, %r6;
+    add.u32 %r10, %r2, 15;
+    shr.u32 %r10, %r10, 4;
+    mov.u32 %r11, 0;
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r20, tiled_matmul_smem;
+    add.u32 %r21, %r20, 1024;
+$L_tiled_matmul_tile_loop:
+    setp.ge.u32 %p1, %r11, %r10;
+    @%p1 bra $L_tiled_matmul_store;
+    shl.b32 %r12, %r11, 4;
+    add.u32 %r13, %r12, %r6;
+    add.u32 %r14, %r12, %r7;
+    setp.lt.u32 %p2, %r8, %r1;
+    setp.lt.u32 %p3, %r13, %r2;
+    and.pred %p4, %p2, %p3;
+    mov.f32 %f2, 0f00000000;
+    @!%p4 bra $L_tiled_matmul_a_loaded;
+    mad.lo.u32 %r15, %r8, %r2, %r13;
+    mul.wide.u32 %rd4, %r15, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+$L_tiled_matmul_a_loaded:
+    setp.lt.u32 %p5, %r14, %r2;
+    setp.lt.u32 %p6, %r9, %r3;
+    and.pred %p7, %p5, %p6;
+    mov.f32 %f3, 0f00000000;
+    @!%p7 bra $L_tiled_matmul_b_loaded;
+    mad.lo.u32 %r16, %r14, %r3, %r9;
+    mul.wide.u32 %rd6, %r16, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+$L_tiled_matmul_b_loaded:
+    mad.lo.u32 %r17, %r7, 16, %r6;
+    shl.b32 %r18, %r17, 2;
+    add.u32 %r22, %r20, %r18;
+    add.u32 %r23, %r21, %r18;
+    st.shared.f32 [%r22], %f2;
+    st.shared.f32 [%r23], %f3;
+    bar.sync 0;
+    mov.u32 %r19, 0;
+$L_tiled_matmul_inner_loop:
+    setp.ge.u32 %p8, %r19, 16;
+    @%p8 bra $L_tiled_matmul_inner_done;
+    mad.lo.u32 %r24, %r7, 16, %r19;
+    mad.lo.u32 %r25, %r19, 16, %r6;
+    shl.b32 %r24, %r24, 2;
+    shl.b32 %r25, %r25, 2;
+    add.u32 %r26, %r20, %r24;
+    add.u32 %r27, %r21, %r25;
+    ld.shared.f32 %f4, [%r26];
+    ld.shared.f32 %f5, [%r27];
+    fma.rn.f32 %f1, %f4, %f5, %f1;
+    add.u32 %r19, %r19, 1;
+    bra $L_tiled_matmul_inner_loop;
+$L_tiled_matmul_inner_done:
+    bar.sync 0;
+    add.u32 %r11, %r11, 1;
+    bra $L_tiled_matmul_tile_loop;
+$L_tiled_matmul_store:
+    setp.lt.u32 %p9, %r8, %r1;
+    setp.lt.u32 %p10, %r9, %r3;
+    and.pred %p11, %p9, %p10;
+    @!%p11 bra $L_tiled_matmul_ret;
+    mad.lo.u32 %r28, %r8, %r3, %r9;
+    mul.wide.u32 %rd8, %r28, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+$L_tiled_matmul_ret:
     ret;
 }
 
@@ -1685,10 +4195,17 @@ $L_trans_batch_ret:
     .param .u32 N_mat
 )
 {
+    // Shared-memory 16x16 tiled variant. Requires a 16x16 thread block (all
+    // launch sites use one). Per-thread accumulation still walks k in strictly
+    // increasing order with one fma per step, so results are bit-identical to
+    // the untiled kernel. Tiles are padded to 17 columns to dodge shared
+    // memory bank conflicts.
     .reg .pred %p<16>;
     .reg .b32 %r<32>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
+    .shared .align 4 .b8 mtb_tile_a[1088];
+    .shared .align 4 .b8 mtb_tile_b[1088];
 
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [B];
@@ -1698,53 +4215,97 @@ $L_trans_batch_ret:
     ld.param.u32 %r3, [N_mat];
 
     mov.u32 %r4, %ctaid.x;
-    mov.u32 %r5, %ntid.x;
+    mov.u32 %r5, %ctaid.y;
     mov.u32 %r6, %tid.x;
-    mad.lo.s32 %r4, %r4, %r5, %r6; // col index (x) in C
+    mov.u32 %r7, %tid.y;
 
-    mov.u32 %r7, %ctaid.y;
-    mov.u32 %r8, %ntid.y;
-    mov.u32 %r9, %tid.y;
-    mad.lo.s32 %r7, %r7, %r8, %r9; // row index (y) in C
+    shl.b32 %r8, %r4, 4;
+    add.u32 %r9, %r8, %r6;      // out col = ctaid.x*16 + tid.x
+    shl.b32 %r10, %r5, 4;
+    add.u32 %r11, %r10, %r7;    // out row = ctaid.y*16 + tid.y
 
-    setp.ge.u32 %p1, %r4, %r3;
-    @%p1 bra $L_mtb_ret;
-    setp.ge.u32 %p2, %r7, %r1;
-    @%p2 bra $L_mtb_ret;
+    mov.u32 %r12, 17;
+    mad.lo.u32 %r13, %r7, %r12, %r6;
+    shl.b32 %r13, %r13, 2;
+    mov.u32 %r14, mtb_tile_a;
+    add.u32 %r15, %r14, %r13;   // &tile_a[tid.y][tid.x]
+    mov.u32 %r16, mtb_tile_b;
+    add.u32 %r17, %r16, %r13;   // &tile_b[tid.y][tid.x]
+
+    mul.lo.u32 %r18, %r7, %r12;
+    shl.b32 %r18, %r18, 2;
+    add.u32 %r18, %r14, %r18;   // &tile_a[tid.y][0]
+    mul.lo.u32 %r19, %r6, %r12;
+    shl.b32 %r19, %r19, 2;
+    add.u32 %r19, %r16, %r19;   // &tile_b[tid.x][0]
+
+    add.u32 %r20, %r8, %r7;     // B tile source row = ctaid.x*16 + tid.y
 
     mov.f32 %f1, 0f00000000;
-    mov.u32 %r10, 0;
+    mov.u32 %r21, 0;            // k0
 
-$L_mtb_loop:
-    setp.ge.u32 %p3, %r10, %r2;
-    @%p3 bra $L_mtb_end;
+$L_mtb_k0:
+    setp.ge.u32 %p1, %r21, %r2;
+    @%p1 bra $L_mtb_end;
 
+    add.u32 %r22, %r21, %r6;    // k = k0 + tid.x
+    setp.ge.u32 %p2, %r11, %r1;
+    setp.ge.u32 %p3, %r22, %r2;
+    or.pred %p4, %p2, %p3;
+    mov.f32 %f2, 0f00000000;
+    @%p4 bra $L_mtb_skip_a;
     // A[y][k] -> y * K + k
-    mul.lo.u32 %r11, %r7, %r2;
-    add.u32 %r11, %r11, %r10;
-    mul.wide.u32 %rd4, %r11, 4;
+    mad.lo.u32 %r23, %r11, %r2, %r22;
+    mul.wide.u32 %rd4, %r23, 4;
     add.s64 %rd5, %rd1, %rd4;
     ld.global.f32 %f2, [%rd5];
+$L_mtb_skip_a:
+    st.shared.f32 [%r15], %f2;
 
+    setp.ge.u32 %p5, %r20, %r3;
+    or.pred %p6, %p5, %p3;
+    mov.f32 %f3, 0f00000000;
+    @%p6 bra $L_mtb_skip_b;
     // B[x][k] -> x * K + k (since B is N_mat x K)
-    mul.lo.u32 %r11, %r4, %r2;
-    add.u32 %r11, %r11, %r10;
-    mul.wide.u32 %rd4, %r11, 4;
-    add.s64 %rd6, %rd2, %rd4;
-    ld.global.f32 %f3, [%rd6];
+    mad.lo.u32 %r24, %r20, %r2, %r22;
+    mul.wide.u32 %rd6, %r24, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f3, [%rd7];
+$L_mtb_skip_b:
+    st.shared.f32 [%r17], %f3;
 
-    fma.rn.f32 %f1, %f2, %f3, %f1;
+    bar.sync 0;
 
-    add.u32 %r10, %r10, 1;
-    bra $L_mtb_loop;
+    sub.u32 %r25, %r2, %r21;
+    min.u32 %r25, %r25, 16;     // kmax = min(16, K - k0)
+    mov.u32 %r26, 0;
+$L_mtb_kk:
+    setp.ge.u32 %p7, %r26, %r25;
+    @%p7 bra $L_mtb_kk_done;
+    shl.b32 %r27, %r26, 2;
+    add.u32 %r28, %r18, %r27;
+    ld.shared.f32 %f4, [%r28];
+    add.u32 %r29, %r19, %r27;
+    ld.shared.f32 %f5, [%r29];
+    fma.rn.f32 %f1, %f4, %f5, %f1;
+    add.u32 %r26, %r26, 1;
+    bra $L_mtb_kk;
+$L_mtb_kk_done:
+
+    bar.sync 0;
+    add.u32 %r21, %r21, 16;
+    bra $L_mtb_k0;
 
 $L_mtb_end:
+    setp.ge.u32 %p2, %r11, %r1;
+    setp.ge.u32 %p3, %r9, %r3;
+    or.pred %p4, %p2, %p3;
+    @%p4 bra $L_mtb_ret;
     // C_out[y][x] -> y * N_mat + x
-    mul.lo.u32 %r11, %r7, %r3;
-    add.u32 %r11, %r11, %r4;
-    mul.wide.u32 %rd4, %r11, 4;
-    add.s64 %rd7, %rd3, %rd4;
-    st.global.f32 [%rd7], %f1;
+    mad.lo.u32 %r30, %r11, %r3, %r9;
+    mul.wide.u32 %rd8, %r30, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
 
 $L_mtb_ret:
     ret;
@@ -2498,6 +5059,193 @@ $L_rbg_ret:
     st.global.f32 [%rd7], %f15;
 
 $L_gelu_bwd_ret:
+    ret;
+}
+
+// 22b. nanochat ReLU-squared backward
+// Forward: Y[i] = max(X[i], 0)^2
+// dX[i] = X[i] > 0 ? 2 * X[i] * dY[i] : 0
+// Grid: ceil(N / blockDim.x), Block: any positive x dimension
+.visible .entry relu_squared_backward_f32(
+    .param .u64 X,
+    .param .u64 dY,
+    .param .u64 dX,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [dY];
+    ld.param.u64 %rd3, [dX];
+    ld.param.u32 %r1, [N];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.s32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_relu_squared_bwd_ret;
+
+    mul.wide.u32 %rd4, %r5, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+    ld.global.f32 %f1, [%rd5];
+    ld.global.f32 %f2, [%rd6];
+    setp.gt.f32 %p2, %f1, 0f00000000;
+    @!%p2 mov.f32 %f3, 0f00000000;
+    @%p2 mul.f32 %f3, %f1, 0f40000000;
+    @%p2 mul.f32 %f3, %f3, %f2;
+    st.global.f32 [%rd7], %f3;
+
+$L_relu_squared_bwd_ret:
+    ret;
+}
+
+// 22c. parameter-free RMSNorm backward used by nanochat blocks
+// Forward: Y = X * rsqrt(mean(X^2) + eps)
+// Grid: R, Block: power-of-two x dimension up to 256
+.visible .entry rmsnorm_backward_f32(
+    .param .u64 X,
+    .param .u64 dY,
+    .param .u64 dX,
+    .param .u32 R,
+    .param .u32 C,
+    .param .f32 eps
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<24>;
+    .shared .align 4 .b8 rmsb_smem[1024];
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [dY];
+    ld.param.u64 %rd3, [dX];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    ld.param.f32 %f1, [eps];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra $L_rmsb_ret;
+
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd4, %r6, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+
+    mov.u32 %r8, rmsb_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r7, %r5;
+$L_rmsb_sumsq_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_rmsb_sumsq_done;
+    mul.wide.u32 %rd8, %r7, 4;
+    add.s64 %rd9, %rd5, %rd8;
+    ld.global.f32 %f3, [%rd9];
+    fma.rn.f32 %f2, %f3, %f3, %f2;
+    add.u32 %r7, %r7, %r4;
+    bra $L_rmsb_sumsq_loop;
+$L_rmsb_sumsq_done:
+    st.shared.f32 [%r10], %f2;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_rmsb_sumsq_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_rmsb_inv_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_rmsb_sumsq_sync;
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f2, [%r10];
+    ld.shared.f32 %f3, [%r14];
+    add.f32 %f2, %f2, %f3;
+    st.shared.f32 [%r10], %f2;
+$L_rmsb_sumsq_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_rmsb_sumsq_reduce;
+
+$L_rmsb_inv_ready:
+    ld.shared.f32 %f4, [rmsb_smem];
+    cvt.rn.f32.u32 %f5, %r2;
+    div.full.f32 %f4, %f4, %f5;
+    add.f32 %f4, %f4, %f1;
+    sqrt.rn.f32 %f4, %f4;
+    rcp.rn.f32 %f4, %f4;
+
+    mov.f32 %f6, 0f00000000;
+    mov.u32 %r7, %r5;
+$L_rmsb_dot_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_rmsb_dot_done;
+    mul.wide.u32 %rd8, %r7, 4;
+    add.s64 %rd9, %rd5, %rd8;
+    add.s64 %rd10, %rd6, %rd8;
+    ld.global.f32 %f7, [%rd9];
+    ld.global.f32 %f8, [%rd10];
+    fma.rn.f32 %f6, %f7, %f8, %f6;
+    add.u32 %r7, %r7, %r4;
+    bra $L_rmsb_dot_loop;
+$L_rmsb_dot_done:
+    st.shared.f32 [%r10], %f6;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_rmsb_dot_reduce:
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_rmsb_apply;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_rmsb_dot_sync;
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f6, [%r10];
+    ld.shared.f32 %f7, [%r14];
+    add.f32 %f6, %f6, %f7;
+    st.shared.f32 [%r10], %f6;
+$L_rmsb_dot_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_rmsb_dot_reduce;
+
+$L_rmsb_apply:
+    ld.shared.f32 %f6, [rmsb_smem];
+    div.full.f32 %f6, %f6, %f5;
+    mul.f32 %f9, %f4, %f4;
+    mul.f32 %f6, %f6, %f9;
+    mov.u32 %r7, %r5;
+$L_rmsb_apply_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_rmsb_ret;
+    mul.wide.u32 %rd8, %r7, 4;
+    add.s64 %rd9, %rd5, %rd8;
+    add.s64 %rd10, %rd6, %rd8;
+    add.s64 %rd11, %rd7, %rd8;
+    ld.global.f32 %f7, [%rd9];
+    ld.global.f32 %f8, [%rd10];
+    neg.f32 %f10, %f6;
+    fma.rn.f32 %f8, %f7, %f10, %f8;
+    mul.f32 %f8, %f8, %f4;
+    st.global.f32 [%rd11], %f8;
+    add.u32 %r7, %r7, %r4;
+    bra $L_rmsb_apply_loop;
+
+$L_rmsb_ret:
     ret;
 }
 
@@ -4431,5 +7179,250 @@ $L_ce_loss_store:
     st.global.f32 [%rd13], %f1;
 
 $L_ce_loss_ret:
+    ret;
+}
+
+// 2j1. round an f32 array to bf16 (round-to-nearest-even on the mantissa
+// boundary), storing packed u16 values. bf16 -> f32 is exact (u16 << 16),
+// so consumers reconstruct floats with a shift.
+.visible .entry f32_to_bf16(
+    .param .u64 A,
+    .param .u64 B_out,
+    .param .u32 N
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [B_out];
+    ld.param.u32 %r1, [N];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.s32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_f32_to_bf16_ret;
+
+    mul.wide.u32 %rd3, %r5, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.b32 %r6, [%rd4];
+    shr.u32 %r7, %r6, 16;
+    and.b32 %r7, %r7, 1;
+    add.u32 %r8, %r6, 32767;
+    add.u32 %r8, %r8, %r7;
+    shr.u32 %r8, %r8, 16;
+    mul.wide.u32 %rd5, %r5, 2;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.u16 [%rd6], %r8;
+
+$L_f32_to_bf16_ret:
+    ret;
+}
+
+// 2j2. bf16-weight matmul with fp32 accumulation:
+// C[M, N] = A_bf16[M, K] @ B_bf16[N, K]^T. Same 16x16 shared-memory tiling
+// and strictly k-increasing per-thread accumulation as matmul_transb; the
+// bf16 inputs are widened to f32 at tile load (exact), so results match an
+// f32 matmul over bf16-rounded inputs bit for bit.
+.visible .entry matmul_transb_bf16(
+    .param .u64 A,
+    .param .u64 B,
+    .param .u64 C_out,
+    .param .u32 M,
+    .param .u32 K,
+    .param .u32 N_mat
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+    .shared .align 4 .b8 mtbh_tile_a[1088];
+    .shared .align 4 .b8 mtbh_tile_b[1088];
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [B];
+    ld.param.u64 %rd3, [C_out];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [K];
+    ld.param.u32 %r3, [N_mat];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %tid.x;
+    mov.u32 %r7, %tid.y;
+
+    shl.b32 %r8, %r4, 4;
+    add.u32 %r9, %r8, %r6;      // out col
+    shl.b32 %r10, %r5, 4;
+    add.u32 %r11, %r10, %r7;    // out row
+
+    mov.u32 %r12, 17;
+    mad.lo.u32 %r13, %r7, %r12, %r6;
+    shl.b32 %r13, %r13, 2;
+    mov.u32 %r14, mtbh_tile_a;
+    add.u32 %r15, %r14, %r13;
+    mov.u32 %r16, mtbh_tile_b;
+    add.u32 %r17, %r16, %r13;
+
+    mul.lo.u32 %r18, %r7, %r12;
+    shl.b32 %r18, %r18, 2;
+    add.u32 %r18, %r14, %r18;
+    mul.lo.u32 %r19, %r6, %r12;
+    shl.b32 %r19, %r19, 2;
+    add.u32 %r19, %r16, %r19;
+
+    add.u32 %r20, %r8, %r7;     // B tile source row
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r21, 0;
+
+$L_mtbh_k0:
+    setp.ge.u32 %p1, %r21, %r2;
+    @%p1 bra $L_mtbh_end;
+
+    add.u32 %r22, %r21, %r6;
+    setp.ge.u32 %p2, %r11, %r1;
+    setp.ge.u32 %p3, %r22, %r2;
+    or.pred %p4, %p2, %p3;
+    mov.f32 %f2, 0f00000000;
+    @%p4 bra $L_mtbh_skip_a;
+    mad.lo.u32 %r23, %r11, %r2, %r22;
+    mul.wide.u32 %rd4, %r23, 2;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.u16 %r24, [%rd5];
+    shl.b32 %r24, %r24, 16;
+    mov.b32 %f2, %r24;
+$L_mtbh_skip_a:
+    st.shared.f32 [%r15], %f2;
+
+    setp.ge.u32 %p5, %r20, %r3;
+    or.pred %p6, %p5, %p3;
+    mov.f32 %f3, 0f00000000;
+    @%p6 bra $L_mtbh_skip_b;
+    mad.lo.u32 %r25, %r20, %r2, %r22;
+    mul.wide.u32 %rd6, %r25, 2;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.u16 %r26, [%rd7];
+    shl.b32 %r26, %r26, 16;
+    mov.b32 %f3, %r26;
+$L_mtbh_skip_b:
+    st.shared.f32 [%r17], %f3;
+
+    bar.sync 0;
+
+    sub.u32 %r27, %r2, %r21;
+    min.u32 %r27, %r27, 16;
+    mov.u32 %r28, 0;
+$L_mtbh_kk:
+    setp.ge.u32 %p7, %r28, %r27;
+    @%p7 bra $L_mtbh_kk_done;
+    shl.b32 %r29, %r28, 2;
+    add.u32 %r30, %r18, %r29;
+    ld.shared.f32 %f4, [%r30];
+    add.u32 %r31, %r19, %r29;
+    ld.shared.f32 %f5, [%r31];
+    fma.rn.f32 %f1, %f4, %f5, %f1;
+    add.u32 %r28, %r28, 1;
+    bra $L_mtbh_kk;
+$L_mtbh_kk_done:
+
+    bar.sync 0;
+    add.u32 %r21, %r21, 16;
+    bra $L_mtbh_k0;
+
+$L_mtbh_end:
+    setp.ge.u32 %p2, %r11, %r1;
+    setp.ge.u32 %p3, %r9, %r3;
+    or.pred %p4, %p2, %p3;
+    @%p4 bra $L_mtbh_ret;
+    mad.lo.u32 %r5, %r11, %r3, %r9;
+    mul.wide.u32 %rd8, %r5, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+$L_mtbh_ret:
+    ret;
+}
+
+// 2j3. tensor-core (wmma HMMA) bf16 matmul with fp32 accumulation:
+// C[M,N] = A_bf16[M,K] @ B_bf16[N,K]^T. One warp computes a 16x16 output tile;
+// B is loaded col-major over its [N,K] storage (ldm=K) to realize the
+// transpose. Requires M, N, K each a multiple of 16 (the caller keeps the
+// scalar matmul_transb_bf16 for odd/small shapes). Launch: block=(32,1,1),
+// grid=(N/16, M/16). Fragment register counts (bf16 m16n16k16): a=4xb32,
+// b=4xb32, accumulator=8xf32, matching nvcc-generated wmma PTX.
+.visible .entry matmul_transb_mma(
+    .param .u64 A,
+    .param .u64 B,
+    .param .u64 C_out,
+    .param .u32 M,
+    .param .u32 K,
+    .param .u32 N_mat
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<9>;
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [B];
+    ld.param.u64 %rd3, [C_out];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [K];
+    ld.param.u32 %r3, [N_mat];
+
+    mov.u32 %r4, %ctaid.y;      // warp row tile index
+    mov.u32 %r5, %ctaid.x;      // warp col tile index
+    shl.b32 %r6, %r4, 4;        // row_tile = ctaid.y * 16
+    shl.b32 %r7, %r5, 4;        // col_tile = ctaid.x * 16
+    setp.ge.s32 %p1, %r6, %r1;
+    setp.ge.s32 %p2, %r7, %r3;
+    or.pred %p3, %p1, %p2;
+    @%p3 bra $L_mma_ret;
+
+    // A row base byte address = A + (row_tile * K) * 2
+    mul.lo.s32 %r8, %r6, %r2;
+    mul.wide.s32 %rd4, %r8, 2;
+    add.s64 %rd5, %rd1, %rd4;   // A walking pointer
+    // B row base byte address = B + (col_tile * K) * 2
+    mul.lo.s32 %r9, %r7, %r2;
+    mul.wide.s32 %rd6, %r9, 2;
+    add.s64 %rd7, %rd2, %rd6;   // B walking pointer
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mov.f32 %f4, 0f00000000;
+    mov.f32 %f5, 0f00000000;
+    mov.f32 %f6, 0f00000000;
+    mov.f32 %f7, 0f00000000;
+    mov.f32 %f8, 0f00000000;
+
+    mov.u32 %r10, 0;            // k
+$L_mma_k:
+    setp.ge.s32 %p1, %r10, %r2;
+    @%p1 bra $L_mma_store;
+    wmma.load.a.sync.aligned.row.m16n16k16.bf16 {%r12, %r13, %r14, %r15}, [%rd5], %r2;
+    wmma.load.b.sync.aligned.col.m16n16k16.bf16 {%r16, %r17, %r18, %r19}, [%rd7], %r2;
+    wmma.mma.sync.aligned.row.col.m16n16k16.f32.bf16.bf16.f32 {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8}, {%r12,%r13,%r14,%r15}, {%r16,%r17,%r18,%r19}, {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8};
+    add.s64 %rd5, %rd5, 32;     // advance A by 16 bf16 = 32 bytes
+    add.s64 %rd7, %rd7, 32;     // advance B by 16 bf16 = 32 bytes
+    add.s32 %r10, %r10, 16;
+    bra $L_mma_k;
+
+$L_mma_store:
+    // C byte address = C + (row_tile * N + col_tile) * 4
+    mul.lo.s32 %r20, %r6, %r3;
+    add.s32 %r20, %r20, %r7;
+    mul.wide.s32 %rd8, %r20, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    wmma.store.d.sync.aligned.row.m16n16k16.global.f32 [%rd9], {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8}, %r3;
+
+$L_mma_ret:
     ret;
 }

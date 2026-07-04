@@ -99,6 +99,22 @@ save_tensor(out, 'tests/golden/emb_out.bin')
 
 print("Golden vectors generated for embeddings.")
 
+# Shared-memory tiled matmul with non-multiple dimensions.
+M_tiled, K_tiled, N_tiled = 31, 19, 27
+tiled_a = torch.randn(M_tiled, K_tiled, dtype=torch.float32)
+tiled_b = torch.randn(K_tiled, N_tiled, dtype=torch.float32)
+tiled_out = tiled_a @ tiled_b
+save_tensor(tiled_a, 'tests/golden/tiled_matmul_A.bin')
+save_tensor(tiled_b, 'tests/golden/tiled_matmul_B.bin')
+save_tensor(tiled_out, 'tests/golden/tiled_matmul_out.bin')
+
+gram_tall = torch.randn(31, 19, dtype=torch.float32)
+gram_wide = torch.randn(19, 31, dtype=torch.float32)
+save_tensor(gram_tall, 'tests/golden/muon_gram_tall_X.bin')
+save_tensor(gram_tall.T @ gram_tall, 'tests/golden/muon_gram_tall_out.bin')
+save_tensor(gram_wide, 'tests/golden/muon_gram_wide_X.bin')
+save_tensor(gram_wide @ gram_wide.T, 'tests/golden/muon_gram_wide_out.bin')
+
 # 11. qkv_split
 seq_len = 32
 hidden_dim = 64

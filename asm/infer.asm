@@ -2,6 +2,42 @@
 %include "cuda.inc"
 %include "tensor.inc"
 
+%define INFER_SEQ_LEN 0
+%define INFER_VOCAB_SIZE 8
+%define INFER_MAX_SEQ_LEN 16
+%define INFER_HIDDEN_DIM 24
+%define INFER_NUM_HEADS 32
+%define INFER_NUM_LAYERS 40
+%define INFER_HEAD_DIM 48
+%define INFER_PROMPT_VALUES 56
+%define INFER_PROMPT_BYTES 64
+%define INFER_MODEL_ACTIVATION_VALUES 72
+%define INFER_MODEL_ACTIVATION_BYTES 80
+%define INFER_QKV_VALUES 88
+%define INFER_QKV_BYTES 96
+%define INFER_SCORE_VALUES 104
+%define INFER_SCORE_BYTES 112
+%define INFER_MLP_VALUES 120
+%define INFER_MLP_BYTES 128
+%define INFER_LOGIT_VALUES 136
+%define INFER_LOGIT_BYTES 144
+%define INFER_MODEL_FILE_BYTES 152
+%define INFER_EMBEDDING_GRID_X 160
+%define INFER_EMBEDDING_BLOCK_X 168
+%define INFER_NORM_GRID_X 176
+%define INFER_NORM_BLOCK_X 184
+%define INFER_MATMUL_BLOCK_X 192
+%define INFER_MATMUL_SEQ_GRID_Y 200
+%define INFER_QKV_MATMUL_GRID_X 208
+%define INFER_QKV_BIAS_GRID_X 216
+%define INFER_ROWWISE_BLOCK_X 224
+%define INFER_MODEL_ELEMENT_GRID_X 232
+%define INFER_MLP_ELEMENT_GRID_X 240
+%define INFER_ATTENTION_ROWS 248
+%define INFER_ATTENTION_SEQ_BLOCK_X 256
+%define INFER_SOFTMAX_BLOCK_X 264
+%define INFER_LM_HEAD_GRID_X 272
+
 extern sys_exit
 extern sys_print
 extern sys_open
@@ -20,6 +56,7 @@ section .data
     
     ptx_src incbin "ptx/kernels.ptx"
     db 0
+    infer_runtime_in incbin "tests/model/infer_runtime_i64.bin"
 
     model_file db "tests/model/tiny_model.bin", 0
     prompt_file db "tests/model/prompt.bin", 0
@@ -230,6 +267,30 @@ _start:
     mov [num_layers], rax
     add rbx, 20
 
+    ; Validate the generated flat inference contract against the model header.
+    mov rax, [infer_runtime_in + INFER_SEQ_LEN]
+    cmp rax, 1
+    jl .fail
+    cmp rax, [max_seq_len]
+    jg .fail
+    mov [seq_len], rax
+
+    mov rax, [infer_runtime_in + INFER_VOCAB_SIZE]
+    cmp qword [vocab_size], rax
+    jne .fail
+    mov rax, [infer_runtime_in + INFER_MAX_SEQ_LEN]
+    cmp qword [max_seq_len], rax
+    jne .fail
+    mov rax, [infer_runtime_in + INFER_HIDDEN_DIM]
+    cmp qword [hidden_dim], rax
+    jne .fail
+    mov rax, [infer_runtime_in + INFER_NUM_HEADS]
+    cmp qword [num_heads], rax
+    jne .fail
+    mov rax, [infer_runtime_in + INFER_NUM_LAYERS]
+    cmp qword [num_layers], rax
+    jne .fail
+
     ; Helper values
     mov eax, [hidden_dim]
     mov r12d, eax ; r12d = hidden_dim
@@ -340,27 +401,24 @@ _start:
     
     mov rdi, [fd]
     lea rsi, [prompt_buf]
-    mov rdx, 1024
+    mov rdx, [infer_runtime_in + INFER_PROMPT_BYTES]
     call sys_read
     
     mov rdi, [fd]
     call sys_close
     
-    ; seq_len is 8. bytes = 32
-    mov qword [seq_len], 8
-    
     ; Allocate device acts
-    ALLOC d_tokens, 32
+    ALLOC d_tokens, [infer_runtime_in + INFER_PROMPT_BYTES]
     
     ; H2D Prompt
     mov rdi, [d_tokens]
     lea rsi, [prompt_buf]
-    mov rdx, 32
+    mov rdx, [infer_runtime_in + INFER_PROMPT_BYTES]
     call cuda_memcpy_htod
     
     ; Allocate d_x, d_x_res, d_x_ln, d_qkv, etc
     xor rax, rax
-    mov eax, 8 ; seq_len
+    mov rax, [seq_len]
     xor rbx, rbx
     mov ebx, [hidden_dim]
     imul rax, rbx
@@ -381,8 +439,8 @@ _start:
     ALLOC d_v, r13
     ALLOC d_attn_out, r13
     
-    mov rax, 8
-    imul rax, 8
+    mov rax, [seq_len]
+    imul rax, [seq_len]
     xor rbx, rbx
     mov ebx, [num_heads]
     imul rax, rbx
@@ -390,7 +448,7 @@ _start:
     mov r14, rax
     ALLOC d_scores, r14
     
-    mov rax, 8
+    mov rax, [seq_len]
     xor rbx, rbx
     mov ebx, [hidden_dim]
     imul rax, rbx
@@ -405,10 +463,11 @@ _start:
     ; grid: seq_len x 1, block: hidden_dim
     mov rax, [f_emb]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 8
+    mov eax, [infer_runtime_in + INFER_EMBEDDING_GRID_X]
+    mov [k_desc + K_GRID_X], eax
     mov dword [k_desc + K_GRID_Y], 1
     mov dword [k_desc + K_GRID_Z], 1
-    mov eax, [hidden_dim]
+    mov eax, [infer_runtime_in + INFER_EMBEDDING_BLOCK_X]
     mov [k_desc + K_BLOCK_X], eax
     mov dword [k_desc + K_BLOCK_Y], 1
     mov dword [k_desc + K_BLOCK_Z], 1
@@ -453,7 +512,7 @@ _start:
     call sys_open
     mov [fd], rax
     mov rdi, 0
-    mov rsi, 2048
+    mov rsi, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     mov rdx, PROT_READ | PROT_WRITE
     mov rcx, MAP_PRIVATE | MAP_ANONYMOUS
     mov r8, -1
@@ -462,25 +521,27 @@ _start:
     mov r15, rax
     mov rdi, r15
     mov rsi, [d_x]
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     call cuda_memcpy_dtoh
     mov rdi, [fd]
     mov rsi, r15
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     mov rax, 1
     syscall
     mov rdi, [fd]
     call sys_close
     mov rdi, r15
-    mov rsi, 2048
+    mov rsi, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     call sys_munmap
 .skip_dump_emb:
 
     ; layernorm(x, w, b, x_ln)
     mov rax, [f_ln]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 8 ; seq_len
-    mov dword [k_desc + K_BLOCK_X], 32 ; can be anything
+    mov eax, [infer_runtime_in + INFER_NORM_GRID_X]
+    mov [k_desc + K_GRID_X], eax
+    mov eax, [infer_runtime_in + INFER_NORM_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x]
     mov [k_args + 0], rax
@@ -520,7 +581,7 @@ _start:
     mov [fd], rax
 
     mov rdi, 0
-    mov rsi, 2048
+    mov rsi, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     mov rdx, PROT_READ | PROT_WRITE
     mov rcx, MAP_PRIVATE | MAP_ANONYMOUS
     mov r8, -1
@@ -530,18 +591,18 @@ _start:
 
     mov rdi, r15
     mov rsi, [d_x_ln]
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     call cuda_memcpy_dtoh
 
     mov rdi, [fd]
     mov rsi, r15
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     mov rax, 1
     syscall
     mov rdi, [fd]
     call sys_close
     mov rdi, r15
-    mov rsi, 2048
+    mov rsi, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     call sys_munmap
 .skip_dump_ln1:
 
@@ -549,11 +610,12 @@ _start:
     ; attn_qkv = naive_matmul(x_ln, qkv_w)
     mov rax, [f_matmul]
     mov [k_desc + K_FUNC], rax
-    mov eax, [hidden_dim]
-    imul eax, 3
+    mov eax, [infer_runtime_in + INFER_QKV_MATMUL_GRID_X]
     mov [k_desc + K_GRID_X], eax ; N_mat = 3*hidden_dim
-    mov dword [k_desc + K_GRID_Y], 8 ; M = seq_len
-    mov dword [k_desc + K_BLOCK_X], 1 ; simple
+    mov eax, [infer_runtime_in + INFER_MATMUL_SEQ_GRID_Y]
+    mov [k_desc + K_GRID_Y], eax ; M = seq_len
+    mov eax, [infer_runtime_in + INFER_MATMUL_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x_ln]
     mov [k_args + 0], rax
@@ -582,9 +644,11 @@ _start:
     ; rowwise_add bias
     mov rax, [f_r_add]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 8 ; 8 * 256 = 2048 threads > 1536
+    mov eax, [infer_runtime_in + INFER_QKV_BIAS_GRID_X]
+    mov [k_desc + K_GRID_X], eax
     mov dword [k_desc + K_GRID_Y], 1
-    mov dword [k_desc + K_BLOCK_X], 256
+    mov eax, [infer_runtime_in + INFER_ROWWISE_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_qkv]
     mov [k_args + 0], rax
@@ -618,7 +682,7 @@ _start:
     call sys_open
     mov [fd], rax
     mov rdi, 0
-    mov rsi, 8192
+    mov rsi, [infer_runtime_in + INFER_QKV_BYTES]
     mov rdx, PROT_READ | PROT_WRITE
     mov rcx, MAP_PRIVATE | MAP_ANONYMOUS
     mov r8, -1
@@ -627,17 +691,17 @@ _start:
     mov r15, rax
     mov rdi, r15
     mov rsi, [d_qkv]
-    mov rdx, 6144
+    mov rdx, [infer_runtime_in + INFER_QKV_BYTES]
     call cuda_memcpy_dtoh
     mov rdi, [fd]
     mov rsi, r15
-    mov rdx, 6144
+    mov rdx, [infer_runtime_in + INFER_QKV_BYTES]
     mov rax, 1
     syscall
     mov rdi, [fd]
     call sys_close
     mov rdi, r15
-    mov rsi, 8192
+    mov rsi, [infer_runtime_in + INFER_QKV_BYTES]
     call sys_munmap
 .skip_dump_qkv:
     
@@ -681,7 +745,8 @@ _start:
     ; bmm_qk_trans
     mov rax, [f_bmm_qk]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_BLOCK_X], 8 ; seq_len
+    mov eax, [infer_runtime_in + INFER_ATTENTION_SEQ_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_q]
     mov [k_args + 0], rax
@@ -734,11 +799,11 @@ _start:
     ; softmax
     mov rax, [f_sm]
     mov [k_desc + K_FUNC], rax
-    mov eax, 8
-    imul eax, [num_heads]
+    mov eax, [infer_runtime_in + INFER_ATTENTION_ROWS]
     mov [k_desc + K_GRID_X], eax ; R = num_heads * seq_len
     mov dword [k_desc + K_GRID_Y], 1
-    mov dword [k_desc + K_BLOCK_X], 1
+    mov eax, [infer_runtime_in + INFER_SOFTMAX_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_scores]
     mov [k_args + 0], rax
@@ -749,8 +814,7 @@ _start:
     mov rax, rsp
     mov [k_args + 24], rax
     
-    mov eax, 8
-    imul eax, [num_heads]
+    mov eax, [infer_runtime_in + INFER_ATTENTION_ROWS]
     push rax ; R
     mov rax, rsp
     mov [k_args + 16], rax
@@ -827,7 +891,8 @@ _start:
     mov [k_desc + K_GRID_X], eax ; N_mat
     mov eax, [seq_len]
     mov [k_desc + K_GRID_Y], eax ; M
-    mov dword [k_desc + K_BLOCK_X], 1
+    mov eax, [infer_runtime_in + INFER_MATMUL_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_qkv]
     mov [k_args + 0], rax
@@ -854,11 +919,11 @@ _start:
     ; rowwise add bias
     mov rax, [f_r_add]
     mov [k_desc + K_FUNC], rax
-    mov eax, [hidden_dim]
-    mov [k_desc + K_GRID_X], eax ; M*N ? No, r_add grid is total elements. M*N = 8*64 = 512
-    mov dword [k_desc + K_GRID_X], 2
+    mov eax, [infer_runtime_in + INFER_MODEL_ELEMENT_GRID_X]
+    mov [k_desc + K_GRID_X], eax
     mov dword [k_desc + K_GRID_Y], 1
-    mov dword [k_desc + K_BLOCK_X], 256
+    mov eax, [infer_runtime_in + INFER_ROWWISE_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x_ln]
     mov [k_args + 0], rax
@@ -882,8 +947,10 @@ _start:
     ; residual_add: x = x + x_ln
     mov rax, [f_res]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 2 ; 512 total
-    mov dword [k_desc + K_BLOCK_X], 256
+    mov eax, [infer_runtime_in + INFER_MODEL_ELEMENT_GRID_X]
+    mov [k_desc + K_GRID_X], eax
+    mov eax, [infer_runtime_in + INFER_ROWWISE_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x]
     mov [k_args + 0], rax
@@ -906,8 +973,10 @@ _start:
     ; mlp ln_2
     mov rax, [f_ln]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 8 ; seq_len
-    mov dword [k_desc + K_BLOCK_X], 32 ; whatever
+    mov eax, [infer_runtime_in + INFER_NORM_GRID_X]
+    mov [k_desc + K_GRID_X], eax
+    mov eax, [infer_runtime_in + INFER_NORM_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x]
     mov [k_args + 0], rax
@@ -942,7 +1011,8 @@ _start:
     mov [k_desc + K_GRID_X], eax ; N_mat
     mov eax, [seq_len]
     mov [k_desc + K_GRID_Y], eax ; M
-    mov dword [k_desc + K_BLOCK_X], 1
+    mov eax, [infer_runtime_in + INFER_MATMUL_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x_ln]
     mov [k_args + 0], rax
@@ -971,9 +1041,11 @@ _start:
     ; fc bias
     mov rax, [f_r_add]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 8 ; 8 * 256 = 2048 elements
+    mov eax, [infer_runtime_in + INFER_MLP_ELEMENT_GRID_X]
+    mov [k_desc + K_GRID_X], eax
     mov dword [k_desc + K_GRID_Y], 1
-    mov dword [k_desc + K_BLOCK_X], 256
+    mov eax, [infer_runtime_in + INFER_ROWWISE_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_mlp_fc]
     mov [k_args + 0], rax
@@ -999,8 +1071,10 @@ _start:
     ; gelu
     mov rax, [f_gelu]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 8
-    mov dword [k_desc + K_BLOCK_X], 256
+    mov eax, [infer_runtime_in + INFER_MLP_ELEMENT_GRID_X]
+    mov [k_desc + K_GRID_X], eax
+    mov eax, [infer_runtime_in + INFER_ROWWISE_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_mlp_fc]
     mov [k_args + 0], rax
@@ -1026,7 +1100,8 @@ _start:
     mov [k_desc + K_GRID_X], eax ; N_mat
     mov eax, [seq_len]
     mov [k_desc + K_GRID_Y], eax ; M
-    mov dword [k_desc + K_BLOCK_X], 1
+    mov eax, [infer_runtime_in + INFER_MATMUL_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_mlp_fc]
     mov [k_args + 0], rax
@@ -1055,9 +1130,11 @@ _start:
     ; proj bias
     mov rax, [f_r_add]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 2 ; 512 total elements
+    mov eax, [infer_runtime_in + INFER_MODEL_ELEMENT_GRID_X]
+    mov [k_desc + K_GRID_X], eax
     mov dword [k_desc + K_GRID_Y], 1
-    mov dword [k_desc + K_BLOCK_X], 256
+    mov eax, [infer_runtime_in + INFER_ROWWISE_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x_ln]
     mov [k_args + 0], rax
@@ -1081,8 +1158,10 @@ _start:
     ; residual_add
     mov rax, [f_res]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 2
-    mov dword [k_desc + K_BLOCK_X], 256
+    mov eax, [infer_runtime_in + INFER_MODEL_ELEMENT_GRID_X]
+    mov [k_desc + K_GRID_X], eax
+    mov eax, [infer_runtime_in + INFER_ROWWISE_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x]
     mov [k_args + 0], rax
@@ -1112,7 +1191,7 @@ _start:
     call sys_open
     mov [fd], rax
     mov rdi, 0
-    mov rsi, 2048
+    mov rsi, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     mov rdx, PROT_READ | PROT_WRITE
     mov rcx, MAP_PRIVATE | MAP_ANONYMOUS
     mov r8, -1
@@ -1121,18 +1200,18 @@ _start:
     mov r15, rax
     mov rdi, r15
     mov rsi, [d_x]
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     call cuda_memcpy_dtoh
     mov rdi, [fd]
     mov rsi, r15
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     mov rax, 1
     syscall
     mov rdi, [fd]
     call sys_close
     
     mov rdi, r15
-    mov rsi, 2048
+    mov rsi, [infer_runtime_in + INFER_MODEL_ACTIVATION_BYTES]
     call sys_munmap
 .skip_dump_layer0:
     
@@ -1143,8 +1222,10 @@ _start:
     ; ln_f
     mov rax, [f_ln]
     mov [k_desc + K_FUNC], rax
-    mov dword [k_desc + K_GRID_X], 8 ; seq_len
-    mov dword [k_desc + K_BLOCK_X], 32 ; whatever
+    mov eax, [infer_runtime_in + INFER_NORM_GRID_X]
+    mov [k_desc + K_GRID_X], eax
+    mov eax, [infer_runtime_in + INFER_NORM_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x]
     mov [k_args + 0], rax
@@ -1177,11 +1258,12 @@ _start:
     ; matmul_transb
     mov rax, [f_matmul_transb]
     mov [k_desc + K_FUNC], rax
-    mov eax, [vocab_size]
+    mov eax, [infer_runtime_in + INFER_LM_HEAD_GRID_X]
     mov [k_desc + K_GRID_X], eax ; N_mat
-    mov eax, [seq_len]
+    mov eax, [infer_runtime_in + INFER_MATMUL_SEQ_GRID_Y]
     mov [k_desc + K_GRID_Y], eax ; M
-    mov dword [k_desc + K_BLOCK_X], 1
+    mov eax, [infer_runtime_in + INFER_MATMUL_BLOCK_X]
+    mov [k_desc + K_BLOCK_X], eax
     
     lea rax, [d_x_ln]
     mov [k_args + 0], rax
@@ -1216,7 +1298,7 @@ _start:
 
     ; map host mem for logits
     mov rdi, 0
-    mov rsi, 2048 ; 8 * 64 * 4
+    mov rsi, [infer_runtime_in + INFER_LOGIT_BYTES]
     mov rdx, PROT_READ | PROT_WRITE
     mov rcx, MAP_PRIVATE | MAP_ANONYMOUS
     mov r8, -1
@@ -1226,12 +1308,12 @@ _start:
 
     mov rdi, r15
     mov rsi, [d_x]
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_LOGIT_BYTES]
     call cuda_memcpy_dtoh
 
     mov rdi, [fd]
     mov rsi, r15
-    mov rdx, 2048
+    mov rdx, [infer_runtime_in + INFER_LOGIT_BYTES]
     mov rax, 1 ; SYS_WRITE
     syscall
 
@@ -1243,4 +1325,11 @@ _start:
     call sys_print
 
     mov rdi, 0
+    call sys_exit
+
+.fail:
+    mov rdi, msg_fail
+    mov rsi, msg_fail_len
+    call sys_print
+    mov rdi, 1
     call sys_exit

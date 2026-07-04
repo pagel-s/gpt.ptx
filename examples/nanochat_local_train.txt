@@ -1,0 +1,3 @@
+MinimalGPT trains through the local nanochat style assembly PTX frontier.
+This small 4080 profile keeps the model shape practical while preserving the nanochat pipeline.
+Prompt inference is still bounded to the current two token frontier while the full context path is wired.

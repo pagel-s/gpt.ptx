@@ -12,7 +12,7 @@ echo "Running test_all_ptx..."
 
 echo "Checking outputs..."
 source .venv/bin/activate
-declare -a kernels=("scalar_mul" "rowwise_add" "reduce_sum" "matmul" "layernorm" "softmax" "gelu" "residual_add" "emb" "qkv_split_out_0" "qkv_split_out_1" "qkv_split_out_2" "bmm_qk_trans" "causal_mask_scale" "bmm_sv" "transpose_out")
+declare -a kernels=("scalar_mul" "rowwise_add" "reduce_sum" "matmul" "tiled_matmul" "muon_gram_tall" "muon_gram_wide" "layernorm" "softmax" "gelu" "residual_add" "emb" "qkv_split_out_0" "qkv_split_out_1" "qkv_split_out_2" "bmm_qk_trans" "causal_mask_scale" "bmm_sv" "transpose_out")
 
 for k in "${kernels[@]}"; do
     if [ "$k" = "matmul" ]; then

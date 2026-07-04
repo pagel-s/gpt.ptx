@@ -48,6 +48,37 @@ extern sys_print
 %define LAYER_PARAM_CHECK_BYTES (LAYER_PARAM_CHECK_VALUES * 8)
 %define ACTIVATION_CHECK_VALUES 8
 %define ACTIVATION_CHECK_BYTES (ACTIVATION_CHECK_VALUES * 8)
+%define RUNTIME_POLICY_FIELDS 8
+%define RUNTIME_POLICY_ROWS 3
+%define RUNTIME_POLICY_ROW_BYTES (RUNTIME_POLICY_FIELDS * 8)
+%define RUNTIME_POLICY_BYTES (RUNTIME_POLICY_ROWS * RUNTIME_POLICY_ROW_BYTES)
+%define RUNTIME_POLICY_CHECK_VALUES (RUNTIME_POLICY_ROWS * RUNTIME_POLICY_FIELDS)
+%define RUNTIME_POLICY_CHECK_BYTES (RUNTIME_POLICY_CHECK_VALUES * 8)
+%define PARAMETER_PROBE_FIELDS 15
+%define PARAMETER_PROBE_BYTES (PARAMETER_PROBE_FIELDS * 8)
+%define PARAMETER_PROBE_CHECK_VALUES 8
+%define PARAMETER_PROBE_CHECK_BYTES (PARAMETER_PROBE_CHECK_VALUES * 8)
+%define PARAMETER_STAGE_PLAN_FIELDS 15
+%define PARAMETER_STAGE_PLAN_ROWS 17
+%define PARAMETER_STAGE_PLAN_ROW_BYTES (PARAMETER_STAGE_PLAN_FIELDS * 8)
+%define PARAMETER_STAGE_PLAN_BYTES (PARAMETER_STAGE_PLAN_ROWS * PARAMETER_STAGE_PLAN_ROW_BYTES)
+%define PARAMETER_STAGE_CHECK_VALUES 8
+%define PARAMETER_STAGE_CHECK_BYTES (PARAMETER_STAGE_CHECK_VALUES * 8)
+%define OPTIMIZER_GROUP_FIELDS 6
+%define OPTIMIZER_GROUP_ROWS 10
+%define OPTIMIZER_GROUP_ROW_BYTES (OPTIMIZER_GROUP_FIELDS * 8)
+%define OPTIMIZER_GROUP_BYTES (OPTIMIZER_GROUP_ROWS * OPTIMIZER_GROUP_ROW_BYTES)
+%define OPTIMIZER_SCHEDULE_FIELDS 7
+%define OPTIMIZER_SCHEDULE_GROUP_ROW_BYTES (OPTIMIZER_SCHEDULE_FIELDS * 4)
+%define OPTIMIZER_SCHEDULE_STEP_BYTES (OPTIMIZER_GROUP_ROWS * OPTIMIZER_SCHEDULE_GROUP_ROW_BYTES)
+%define OPTIMIZER_SCHEDULE_STEPS 5568
+%define OPTIMIZER_SCHEDULE_BYTES (OPTIMIZER_SCHEDULE_STEPS * OPTIMIZER_SCHEDULE_STEP_BYTES)
+%define OPTIMIZER_STATE_FIELDS 10
+%define OPTIMIZER_STATE_ROWS (TOPOLOGY_ROWS * 3)
+%define OPTIMIZER_STATE_ROW_BYTES (OPTIMIZER_STATE_FIELDS * 8)
+%define OPTIMIZER_STATE_BYTES (OPTIMIZER_STATE_ROWS * OPTIMIZER_STATE_ROW_BYTES)
+%define OPTIMIZER_CHECK_VALUES 10
+%define OPTIMIZER_CHECK_BYTES (OPTIMIZER_CHECK_VALUES * 8)
 
 %define IDX_DEPTH 0
 %define IDX_SEQ_LEN 3
@@ -93,6 +124,7 @@ extern sys_print
 %define KIND_MLP_C_PROJ 7
 %define KIND_ATTN_VE_GATE 8
 %define KIND_VALUE_EMBED 9
+%define KIND_RESID_LAMBDAS 10
 
 %define CP_TENSOR_ID 0
 %define CP_STATE_ID 1
@@ -182,6 +214,50 @@ extern sys_print
 
 %define D24_WORKSPACE_SLOT_BASE (TOPOLOGY_ROWS * DEVICE_SLOT_INDEX_FIELDS * 8)
 
+%define POLICY_VERSION 0
+%define POLICY_PERSISTENT_ROW_MAX_BYTES 1
+%define POLICY_WORKSPACE_ROW_MAX_BYTES 2
+%define POLICY_RESIDENCY_CAP_BYTES 3
+%define POLICY_REQUIRE_CAP_WITHIN_FREE_BYTES 4
+%define POLICY_ALLOCATION_TIER_ID 5
+%define POLICY_PERSISTENT_ALLOCATION_ROWS 6
+%define POLICY_ACTIVATION_WORKSPACE_ROWS 7
+
+%define PARAM_PROBE_TOPOLOGY_ROW 0
+%define PARAM_PROBE_PARAM_ALLOCATION_ROW 1
+%define PARAM_PROBE_SCRATCH_ALLOCATION_ROW 2
+%define PARAM_PROBE_PARAM_SLOT 3
+%define PARAM_PROBE_SCRATCH_SLOT 4
+%define PARAM_PROBE_CHECKPOINT_ROW 5
+%define PARAM_PROBE_CHECKPOINT_OFFSET 6
+%define PARAM_PROBE_PARAM_OFFSET 7
+%define PARAM_PROBE_COUNT 8
+%define PARAM_PROBE_BYTE_COUNT 9
+%define PARAM_PROBE_KIND_ID 10
+%define PARAM_PROBE_LAYER_IDX 11
+%define PARAM_PROBE_DIM0 12
+%define PARAM_PROBE_DIM1 13
+%define PARAM_PROBE_VALUES 14
+
+%define OPT_GROUP_ID 0
+%define OPT_GROUP_KIND 1
+%define OPT_GROUP_DIM0 2
+%define OPT_GROUP_DIM1 3
+%define OPT_GROUP_NS_STEPS 4
+%define OPT_GROUP_REDUCTION_DIM 5
+
+%define OPT_KIND_ADAMW 0
+%define OPT_KIND_MUON 1
+
+%define OPT_STATE_TENSOR_ID 0
+%define OPT_STATE_STATE_ID 1
+%define OPT_STATE_TOPOLOGY_ROW 2
+%define OPT_STATE_OFFSET 3
+%define OPT_STATE_COUNT 4
+%define OPT_STATE_GROUP_ID 7
+%define OPT_STATE_DIM0 8
+%define OPT_STATE_DIM1 9
+
 section .data
     msg_ok db "Benchmark schedule manifest test passed", 10
     msg_ok_len equ $ - msg_ok
@@ -196,6 +272,12 @@ section .data
     allocation_plan_file db "tests/benchmark_schedule/nanochat_d24_speedrun_allocation_plan_i64.bin", 0
     layer_param_index_file db "tests/benchmark_schedule/nanochat_d24_speedrun_layer_param_index_i64.bin", 0
     activation_workspace_plan_file db "tests/benchmark_schedule/nanochat_d24_speedrun_activation_workspace_plan_i64.bin", 0
+    runtime_policy_file db "tests/benchmark_schedule/nanochat_d24_speedrun_runtime_policy_i64.bin", 0
+    parameter_probe_file db "tests/benchmark_schedule/nanochat_d24_speedrun_parameter_probe_i64.bin", 0
+    parameter_stage_plan_file db "tests/benchmark_schedule/nanochat_d24_speedrun_parameter_stage_plan_i64.bin", 0
+    optimizer_group_file db "tests/benchmark_schedule/nanochat_d24_speedrun_optimizer_group_index_i64.bin", 0
+    optimizer_schedule_file db "tests/benchmark_schedule/nanochat_d24_speedrun_optimizer_schedule_f32.bin", 0
+    optimizer_state_file db "tests/benchmark_schedule/nanochat_d24_speedrun_optimizer_state_index_i64.bin", 0
     manifest_file db "tests/benchmark_schedule/manifest_checked_i64.bin", 0
     topology_check_file db "tests/benchmark_schedule/topology_checked_i64.bin", 0
     checkpoint_check_file db "tests/benchmark_schedule/checkpoint_index_checked_i64.bin", 0
@@ -203,6 +285,10 @@ section .data
     allocation_check_file db "tests/benchmark_schedule/allocation_plan_checked_i64.bin", 0
     layer_param_check_file db "tests/benchmark_schedule/layer_param_index_checked_i64.bin", 0
     activation_check_file db "tests/benchmark_schedule/activation_workspace_plan_checked_i64.bin", 0
+    runtime_policy_check_file db "tests/benchmark_schedule/runtime_policy_checked_i64.bin", 0
+    parameter_probe_check_file db "tests/benchmark_schedule/parameter_probe_checked_i64.bin", 0
+    parameter_stage_check_file db "tests/benchmark_schedule/parameter_stage_plan_checked_i64.bin", 0
+    optimizer_check_file db "tests/benchmark_schedule/optimizer_schedule_checked_i64.bin", 0
 
 section .bss
     fd resq 1
@@ -214,6 +300,12 @@ section .bss
     allocation_plan_buf resb ALLOCATION_PLAN_BYTES
     layer_param_index_buf resb LAYER_PARAM_INDEX_BYTES
     activation_workspace_plan_buf resb ACTIVATION_WORKSPACE_PLAN_BYTES
+    runtime_policy_buf resq RUNTIME_POLICY_CHECK_VALUES
+    parameter_probe_buf resq PARAMETER_PROBE_FIELDS
+    parameter_stage_plan_buf resb PARAMETER_STAGE_PLAN_BYTES
+    optimizer_group_buf resb OPTIMIZER_GROUP_BYTES
+    optimizer_schedule_buf resb OPTIMIZER_SCHEDULE_BYTES
+    optimizer_state_buf resb OPTIMIZER_STATE_BYTES
     manifest_buf resq MANIFEST_VALUES
     topology_check_buf resq TOPOLOGY_CHECK_VALUES
     checkpoint_check_buf resq CHECKPOINT_CHECK_VALUES
@@ -221,6 +313,10 @@ section .bss
     allocation_check_buf resq ALLOCATION_CHECK_VALUES
     layer_param_check_buf resq LAYER_PARAM_CHECK_VALUES
     activation_check_buf resq ACTIVATION_CHECK_VALUES
+    runtime_policy_check_buf resq RUNTIME_POLICY_CHECK_VALUES
+    parameter_probe_check_buf resq PARAMETER_PROBE_CHECK_VALUES
+    parameter_stage_check_buf resq PARAMETER_STAGE_CHECK_VALUES
+    optimizer_check_buf resq OPTIMIZER_CHECK_VALUES
 
 section .text
 global _start
@@ -295,6 +391,12 @@ _start:
     READ_INPUT allocation_plan_file, allocation_plan_buf, ALLOCATION_PLAN_BYTES
     READ_INPUT layer_param_index_file, layer_param_index_buf, LAYER_PARAM_INDEX_BYTES
     READ_INPUT activation_workspace_plan_file, activation_workspace_plan_buf, ACTIVATION_WORKSPACE_PLAN_BYTES
+    READ_INPUT runtime_policy_file, runtime_policy_buf, RUNTIME_POLICY_BYTES
+    READ_INPUT parameter_probe_file, parameter_probe_buf, PARAMETER_PROBE_BYTES
+    READ_INPUT parameter_stage_plan_file, parameter_stage_plan_buf, PARAMETER_STAGE_PLAN_BYTES
+    READ_INPUT optimizer_group_file, optimizer_group_buf, OPTIMIZER_GROUP_BYTES
+    READ_INPUT optimizer_schedule_file, optimizer_schedule_buf, OPTIMIZER_SCHEDULE_BYTES
+    READ_INPUT optimizer_state_file, optimizer_state_buf, OPTIMIZER_STATE_BYTES
 
     mov rax, [schedule_buf + IDX_DEPTH * 8]
     cmp rax, 24
@@ -652,7 +754,7 @@ _start:
     cmp rdx, 3
     je .layer_window_long
     mov rax, [layer_param_index_buf + r10 + LAYER_ATTENTION_WINDOW * 8]
-    cmp rax, 768
+    cmp rax, 512
     jne fail
     jmp .layer_window_done
 .layer_window_long:
@@ -822,6 +924,325 @@ _start:
     mov [activation_check_buf + 6 * 8], r14
     mov [activation_check_buf + 7 * 8], r15
 
+    xor rcx, rcx
+    xor r12, r12
+.runtime_policy_loop:
+    cmp rcx, RUNTIME_POLICY_ROWS
+    jge .runtime_policy_done
+
+    mov r10, rcx
+    imul r10, RUNTIME_POLICY_ROW_BYTES
+
+    mov rax, [runtime_policy_buf + r10 + POLICY_VERSION * 8]
+    cmp rax, 1
+    jne fail
+    mov rax, [runtime_policy_buf + r10 + POLICY_PERSISTENT_ROW_MAX_BYTES * 8]
+    cmp rax, 0
+    jle fail
+    mov rbx, [runtime_policy_buf + r10 + POLICY_RESIDENCY_CAP_BYTES * 8]
+    cmp rbx, 0
+    jle fail
+    cmp rax, rbx
+    jg fail
+    cmp rbx, r12
+    jle fail
+    mov r12, rbx
+    mov rax, [runtime_policy_buf + r10 + POLICY_WORKSPACE_ROW_MAX_BYTES * 8]
+    cmp rax, 0
+    jle fail
+    cmp rax, rbx
+    jg fail
+    mov rax, [runtime_policy_buf + r10 + POLICY_REQUIRE_CAP_WITHIN_FREE_BYTES * 8]
+    cmp rax, 1
+    jne fail
+    mov rax, [runtime_policy_buf + r10 + POLICY_ALLOCATION_TIER_ID * 8]
+    cmp rax, rcx
+    jne fail
+    mov rax, [runtime_policy_buf + r10 + POLICY_PERSISTENT_ALLOCATION_ROWS * 8]
+    cmp rax, ALLOCATION_PLAN_ROWS
+    jne fail
+    mov rax, [runtime_policy_buf + r10 + POLICY_ACTIVATION_WORKSPACE_ROWS * 8]
+    cmp rax, ACTIVATION_WORKSPACE_PLAN_ROWS
+    jne fail
+
+    mov rax, [runtime_policy_buf + r10 + 0 * 8]
+    mov [runtime_policy_check_buf + r10 + 0 * 8], rax
+    mov rax, [runtime_policy_buf + r10 + 1 * 8]
+    mov [runtime_policy_check_buf + r10 + 1 * 8], rax
+    mov rax, [runtime_policy_buf + r10 + 2 * 8]
+    mov [runtime_policy_check_buf + r10 + 2 * 8], rax
+    mov rax, [runtime_policy_buf + r10 + 3 * 8]
+    mov [runtime_policy_check_buf + r10 + 3 * 8], rax
+    mov rax, [runtime_policy_buf + r10 + 4 * 8]
+    mov [runtime_policy_check_buf + r10 + 4 * 8], rax
+    mov rax, [runtime_policy_buf + r10 + 5 * 8]
+    mov [runtime_policy_check_buf + r10 + 5 * 8], rax
+    mov rax, [runtime_policy_buf + r10 + 6 * 8]
+    mov [runtime_policy_check_buf + r10 + 6 * 8], rax
+    mov rax, [runtime_policy_buf + r10 + 7 * 8]
+    mov [runtime_policy_check_buf + r10 + 7 * 8], rax
+
+    inc rcx
+    jmp .runtime_policy_loop
+.runtime_policy_done:
+
+    mov rax, [parameter_probe_buf + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    cmp rax, D24_RESID_LAMBDAS_ROW
+    jne fail
+    mov r10, rax
+    imul r10, TOPOLOGY_ROW_BYTES
+    mov rax, [topology_rows_buf + r10 + ROW_KIND_ID * 8]
+    cmp rax, KIND_RESID_LAMBDAS
+    jne fail
+
+    mov rax, [parameter_probe_buf + PARAM_PROBE_PARAM_ALLOCATION_ROW * 8]
+    imul rax, ALLOCATION_PLAN_ROW_BYTES
+    mov rbx, [allocation_plan_buf + rax + ALLOC_TOPOLOGY_ROW * 8]
+    cmp rbx, [parameter_probe_buf + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_BUFFER_KIND_ID * 8]
+    cmp rbx, BUFFER_PARAM
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_DEVICE_SLOT * 8]
+    cmp rbx, [parameter_probe_buf + PARAM_PROBE_PARAM_SLOT * 8]
+    jne fail
+
+    mov rax, [parameter_probe_buf + PARAM_PROBE_SCRATCH_ALLOCATION_ROW * 8]
+    imul rax, ALLOCATION_PLAN_ROW_BYTES
+    mov rbx, [allocation_plan_buf + rax + ALLOC_TOPOLOGY_ROW * 8]
+    cmp rbx, [parameter_probe_buf + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_BUFFER_KIND_ID * 8]
+    cmp rbx, BUFFER_SCRATCH_GRAD
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_DEVICE_SLOT * 8]
+    cmp rbx, [parameter_probe_buf + PARAM_PROBE_SCRATCH_SLOT * 8]
+    jne fail
+
+    mov rax, [parameter_probe_buf + PARAM_PROBE_CHECKPOINT_ROW * 8]
+    imul rax, CHECKPOINT_INDEX_ROW_BYTES
+    mov rbx, [checkpoint_index_buf + rax + CP_CHECKPOINT_OFFSET * 8]
+    cmp rbx, [parameter_probe_buf + PARAM_PROBE_CHECKPOINT_OFFSET * 8]
+    jne fail
+    mov rbx, [checkpoint_index_buf + rax + CP_PARAM_OFFSET * 8]
+    cmp rbx, [parameter_probe_buf + PARAM_PROBE_PARAM_OFFSET * 8]
+    jne fail
+    mov rbx, [checkpoint_index_buf + rax + CP_COUNT * 8]
+    cmp rbx, [parameter_probe_buf + PARAM_PROBE_COUNT * 8]
+    jne fail
+
+    mov rax, [parameter_probe_buf + PARAM_PROBE_COUNT * 8]
+    shl rax, 2
+    cmp rax, [parameter_probe_buf + PARAM_PROBE_BYTE_COUNT * 8]
+    jne fail
+    mov rax, [parameter_probe_buf + PARAM_PROBE_VALUES * 8]
+    cmp rax, 0
+    jle fail
+    cmp rax, [parameter_probe_buf + PARAM_PROBE_COUNT * 8]
+    jg fail
+
+    mov rax, [parameter_probe_buf + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    mov [parameter_probe_check_buf + 0 * 8], rax
+    mov rax, [parameter_probe_buf + PARAM_PROBE_PARAM_SLOT * 8]
+    mov [parameter_probe_check_buf + 1 * 8], rax
+    mov rax, [parameter_probe_buf + PARAM_PROBE_SCRATCH_SLOT * 8]
+    mov [parameter_probe_check_buf + 2 * 8], rax
+    mov rax, [parameter_probe_buf + PARAM_PROBE_CHECKPOINT_OFFSET * 8]
+    mov [parameter_probe_check_buf + 3 * 8], rax
+    mov rax, [parameter_probe_buf + PARAM_PROBE_COUNT * 8]
+    mov [parameter_probe_check_buf + 4 * 8], rax
+    mov rax, [parameter_probe_buf + PARAM_PROBE_BYTE_COUNT * 8]
+    mov [parameter_probe_check_buf + 5 * 8], rax
+    mov rax, [parameter_probe_buf + PARAM_PROBE_KIND_ID * 8]
+    mov [parameter_probe_check_buf + 6 * 8], rax
+    mov rax, [parameter_probe_buf + PARAM_PROBE_VALUES * 8]
+    mov [parameter_probe_check_buf + 7 * 8], rax
+
+    xor rcx, rcx
+    xor r12, r12 ; staged bytes
+    xor r13, r13 ; staged probe values
+.parameter_stage_loop:
+    cmp rcx, PARAMETER_STAGE_PLAN_ROWS
+    jge .parameter_stage_done
+
+    mov r10, rcx
+    imul r10, PARAMETER_STAGE_PLAN_ROW_BYTES
+
+    mov rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    cmp rax, 0
+    jl fail
+    cmp rax, TOPOLOGY_ROWS
+    jge fail
+    mov r11, rax
+    imul r11, TOPOLOGY_ROW_BYTES
+    mov rbx, [topology_rows_buf + r11 + ROW_KIND_ID * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_KIND_ID * 8]
+    jne fail
+    mov rbx, [topology_rows_buf + r11 + ROW_LAYER_IDX * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_LAYER_IDX * 8]
+    jne fail
+    mov rbx, [topology_rows_buf + r11 + ROW_OFFSET * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_PARAM_OFFSET * 8]
+    jne fail
+    mov rbx, [topology_rows_buf + r11 + ROW_COUNT * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_COUNT * 8]
+    jne fail
+
+    mov rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_PARAM_ALLOCATION_ROW * 8]
+    imul rax, ALLOCATION_PLAN_ROW_BYTES
+    mov rbx, [allocation_plan_buf + rax + ALLOC_TOPOLOGY_ROW * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_BUFFER_KIND_ID * 8]
+    cmp rbx, BUFFER_PARAM
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_DEVICE_SLOT * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_PARAM_SLOT * 8]
+    jne fail
+
+    mov rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_SCRATCH_ALLOCATION_ROW * 8]
+    imul rax, ALLOCATION_PLAN_ROW_BYTES
+    mov rbx, [allocation_plan_buf + rax + ALLOC_TOPOLOGY_ROW * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_BUFFER_KIND_ID * 8]
+    cmp rbx, BUFFER_SCRATCH_GRAD
+    jne fail
+    mov rbx, [allocation_plan_buf + rax + ALLOC_DEVICE_SLOT * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_SCRATCH_SLOT * 8]
+    jne fail
+
+    mov rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_CHECKPOINT_ROW * 8]
+    imul rax, CHECKPOINT_INDEX_ROW_BYTES
+    mov rbx, [checkpoint_index_buf + rax + CP_CHECKPOINT_OFFSET * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_CHECKPOINT_OFFSET * 8]
+    jne fail
+    mov rbx, [checkpoint_index_buf + rax + CP_PARAM_OFFSET * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_PARAM_OFFSET * 8]
+    jne fail
+    mov rbx, [checkpoint_index_buf + rax + CP_COUNT * 8]
+    cmp rbx, [parameter_stage_plan_buf + r10 + PARAM_PROBE_COUNT * 8]
+    jne fail
+
+    mov rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_COUNT * 8]
+    shl rax, 2
+    cmp rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_BYTE_COUNT * 8]
+    jne fail
+    add r12, rax
+    mov rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_VALUES * 8]
+    cmp rax, 0
+    jle fail
+    cmp rax, [parameter_stage_plan_buf + r10 + PARAM_PROBE_COUNT * 8]
+    jg fail
+    add r13, rax
+
+    inc rcx
+    jmp .parameter_stage_loop
+.parameter_stage_done:
+    mov qword [parameter_stage_check_buf + 0 * 8], PARAMETER_STAGE_PLAN_ROWS
+    mov qword [parameter_stage_check_buf + 1 * 8], PARAMETER_STAGE_PLAN_FIELDS
+    mov rax, [parameter_stage_plan_buf + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    mov [parameter_stage_check_buf + 2 * 8], rax
+    mov rax, (PARAMETER_STAGE_PLAN_ROWS - 1) * PARAMETER_STAGE_PLAN_ROW_BYTES
+    mov rbx, [parameter_stage_plan_buf + rax + PARAM_PROBE_TOPOLOGY_ROW * 8]
+    mov [parameter_stage_check_buf + 3 * 8], rbx
+    mov [parameter_stage_check_buf + 4 * 8], r12
+    mov [parameter_stage_check_buf + 5 * 8], r13
+    mov rbx, [parameter_stage_plan_buf + PARAM_PROBE_PARAM_SLOT * 8]
+    mov [parameter_stage_check_buf + 6 * 8], rbx
+    mov rbx, [parameter_stage_plan_buf + rax + PARAM_PROBE_SCRATCH_SLOT * 8]
+    mov [parameter_stage_check_buf + 7 * 8], rbx
+
+    xor rcx, rcx
+.optimizer_group_loop:
+    cmp rcx, OPTIMIZER_GROUP_ROWS
+    jge .optimizer_group_done
+    mov r10, rcx
+    imul r10, OPTIMIZER_GROUP_ROW_BYTES
+    cmp [optimizer_group_buf + r10 + OPT_GROUP_ID * 8], rcx
+    jne fail
+    cmp rcx, 6
+    jl .optimizer_group_adamw
+    cmp qword [optimizer_group_buf + r10 + OPT_GROUP_KIND * 8], OPT_KIND_MUON
+    jne fail
+    cmp qword [optimizer_group_buf + r10 + OPT_GROUP_DIM0 * 8], 0
+    jle fail
+    cmp qword [optimizer_group_buf + r10 + OPT_GROUP_DIM1 * 8], 0
+    jle fail
+    cmp qword [optimizer_group_buf + r10 + OPT_GROUP_NS_STEPS * 8], 5
+    jne fail
+    mov rax, [optimizer_group_buf + r10 + OPT_GROUP_REDUCTION_DIM * 8]
+    cmp rax, -1
+    je .optimizer_group_next
+    cmp rax, -2
+    jne fail
+    jmp .optimizer_group_next
+.optimizer_group_adamw:
+    cmp qword [optimizer_group_buf + r10 + OPT_GROUP_KIND * 8], OPT_KIND_ADAMW
+    jne fail
+    cmp qword [optimizer_group_buf + r10 + OPT_GROUP_NS_STEPS * 8], 0
+    jne fail
+.optimizer_group_next:
+    inc rcx
+    jmp .optimizer_group_loop
+.optimizer_group_done:
+    mov qword [optimizer_check_buf + 0 * 8], OPTIMIZER_GROUP_ROWS
+    mov qword [optimizer_check_buf + 1 * 8], OPTIMIZER_GROUP_FIELDS
+    mov qword [optimizer_check_buf + 2 * 8], OPTIMIZER_SCHEDULE_STEPS
+    mov qword [optimizer_check_buf + 3 * 8], OPTIMIZER_SCHEDULE_FIELDS
+    mov rax, [optimizer_schedule_buf]
+    mov [optimizer_check_buf + 4 * 8], rax
+    mov rax, [optimizer_schedule_buf + 7 * OPTIMIZER_SCHEDULE_GROUP_ROW_BYTES]
+    mov [optimizer_check_buf + 5 * 8], rax
+    mov r10, (OPTIMIZER_SCHEDULE_STEPS - 1) * OPTIMIZER_SCHEDULE_STEP_BYTES
+    mov rax, [optimizer_schedule_buf + r10]
+    mov [optimizer_check_buf + 6 * 8], rax
+    add r10, 9 * OPTIMIZER_SCHEDULE_GROUP_ROW_BYTES
+    mov rax, [optimizer_schedule_buf + r10]
+    mov [optimizer_check_buf + 7 * 8], rax
+
+    xor rcx, rcx
+    xor r12, r12
+.optimizer_state_loop:
+    cmp rcx, OPTIMIZER_STATE_ROWS
+    jge .optimizer_state_done
+    mov r10, rcx
+    imul r10, OPTIMIZER_STATE_ROW_BYTES
+    mov rax, rcx
+    xor rdx, rdx
+    mov rbx, TOPOLOGY_ROWS
+    div rbx
+    cmp [optimizer_state_buf + r10 + OPT_STATE_STATE_ID * 8], rax
+    jne fail
+    cmp [optimizer_state_buf + r10 + OPT_STATE_TOPOLOGY_ROW * 8], rdx
+    jne fail
+    cmp [optimizer_state_buf + r10 + OPT_STATE_TENSOR_ID * 8], rdx
+    jne fail
+    cmp [optimizer_state_buf + r10 + OPT_STATE_OFFSET * 8], r12
+    jne fail
+
+    mov r11, rdx
+    imul r11, TOPOLOGY_ROW_BYTES
+    mov r13, [topology_rows_buf + r11 + ROW_COUNT * 8]
+    cmp rax, 2
+    jne .optimizer_state_count_ready
+    mov r14, [optimizer_state_buf + r10 + OPT_STATE_GROUP_ID * 8]
+    cmp r14, 6
+    jl .optimizer_state_count_ready
+    mov r13, [optimizer_state_buf + r10 + OPT_STATE_DIM0 * 8]
+    mov r14, [optimizer_state_buf + r10 + OPT_STATE_DIM1 * 8]
+    cmp r13, r14
+    cmovl r13, r14
+.optimizer_state_count_ready:
+    cmp [optimizer_state_buf + r10 + OPT_STATE_COUNT * 8], r13
+    jne fail
+    add r12, r13
+    inc rcx
+    jmp .optimizer_state_loop
+.optimizer_state_done:
+    mov qword [optimizer_check_buf + 8 * 8], OPTIMIZER_STATE_ROWS
+    mov [optimizer_check_buf + 9 * 8], r12
+
     mov rax, [schedule_buf + IDX_SEQ_LEN * 8]
     mov rbx, [schedule_buf + IDX_DEVICE_BATCH_SIZE * 8]
     mul rbx
@@ -968,6 +1389,10 @@ _start:
 
     WRITE_OUTPUT layer_param_check_file, layer_param_check_buf, LAYER_PARAM_CHECK_BYTES
     WRITE_OUTPUT activation_check_file, activation_check_buf, ACTIVATION_CHECK_BYTES
+    WRITE_OUTPUT runtime_policy_check_file, runtime_policy_check_buf, RUNTIME_POLICY_CHECK_BYTES
+    WRITE_OUTPUT parameter_probe_check_file, parameter_probe_check_buf, PARAMETER_PROBE_CHECK_BYTES
+    WRITE_OUTPUT parameter_stage_check_file, parameter_stage_check_buf, PARAMETER_STAGE_CHECK_BYTES
+    WRITE_OUTPUT optimizer_check_file, optimizer_check_buf, OPTIMIZER_CHECK_BYTES
 
     mov rdi, msg_ok
     mov rsi, msg_ok_len

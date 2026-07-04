@@ -2,6 +2,7 @@
 set -e
 
 echo "Building infer..."
+./.venv/bin/python tools/gen_tiny_infer_runtime.py
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
 nasm -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o
 nasm -Iasm/ -f elf64 asm/tensor.asm -o build/tensor.o

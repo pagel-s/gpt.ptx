@@ -59,6 +59,41 @@ kernels = [
         'block': (16, 16, 1)
     },
     {
+        'name': 'tiled_matmul_f32',
+        'tag': 'tiled_matmul',
+        'inputs': [('tests/golden/tiled_matmul_A.bin', 31 * 19 * 4),
+                   ('tests/golden/tiled_matmul_B.bin', 19 * 27 * 4)],
+        'outputs': [('tests/golden/tiled_matmul_gpu.bin', 31 * 27 * 4)],
+        'args': [
+            ('ptr', 'in_0'),
+            ('ptr', 'in_1'),
+            ('ptr', 'out_0'),
+            ('u32', 31),
+            ('u32', 19),
+            ('u32', 27)
+        ],
+        'grid': (2, 2, 1),
+        'block': (16, 16, 1)
+    },
+    {
+        'name': 'muon_gram_tiled_f32',
+        'tag': 'muon_gram_tall',
+        'inputs': [('tests/golden/muon_gram_tall_X.bin', 31 * 19 * 4)],
+        'outputs': [('tests/golden/muon_gram_tall_gpu.bin', 19 * 19 * 4)],
+        'args': [('ptr', 'in_0'), ('ptr', 'out_0'), ('u32', 31), ('u32', 19), ('u32', 1)],
+        'grid': (2, 2, 1),
+        'block': (16, 16, 1)
+    },
+    {
+        'name': 'muon_gram_tiled_f32',
+        'tag': 'muon_gram_wide',
+        'inputs': [('tests/golden/muon_gram_wide_X.bin', 19 * 31 * 4)],
+        'outputs': [('tests/golden/muon_gram_wide_gpu.bin', 19 * 19 * 4)],
+        'args': [('ptr', 'in_0'), ('ptr', 'out_0'), ('u32', 19), ('u32', 31), ('u32', 0)],
+        'grid': (2, 2, 1),
+        'block': (16, 16, 1)
+    },
+    {
         'name': 'layernorm',
         'inputs': [('tests/golden/layernorm_in.bin', 32 * 64 * 4),
                    ('tests/golden/layernorm_w.bin', 64 * 4),
@@ -228,11 +263,12 @@ section .data
 """
 
 for k in kernels:
-    asm += f"    {k['name']}_name db \"{k['name']}\", 0\n"
+    tag = k.get('tag', k['name'])
+    asm += f"    {tag}_name db \"{k['name']}\", 0\n"
     for i, inp in enumerate(k['inputs']):
-        asm += f"    {k['name']}_in_{i} incbin \"{inp[0]}\"\n"
+        asm += f"    {tag}_in_{i} incbin \"{inp[0]}\"\n"
     for i, out in enumerate(k['outputs']):
-        asm += f"    {k['name']}_out_{i}_file db \"{out[0]}\", 0\n"
+        asm += f"    {tag}_out_{i}_file db \"{out[0]}\", 0\n"
 
 asm += """
 section .bss
@@ -271,10 +307,11 @@ def float_to_hex(f):
     return hex(struct.unpack('<I', struct.pack('<f', f))[0])
 
 for k in kernels:
-    asm += f"\n    ;;;;;;;;;;;;;;;;;;;; {k['name']} ;;;;;;;;;;;;;;;;;;;;\n"
+    tag = k.get('tag', k['name'])
+    asm += f"\n    ;;;;;;;;;;;;;;;;;;;; {tag} ;;;;;;;;;;;;;;;;;;;;\n"
     asm += f"    lea rdi, [cu_func]\n"
     asm += f"    mov rsi, [cu_module]\n"
-    asm += f"    lea rdx, [{k['name']}_name]\n"
+    asm += f"    lea rdx, [{tag}_name]\n"
     asm += f"    call cuda_module_get_function\n\n"
     
     # Alloc inputs
@@ -283,7 +320,7 @@ for k in kernels:
         asm += f"    mov rsi, {inp[1]}\n"
         asm += f"    call cuda_mem_alloc\n"
         asm += f"    mov rdi, [d_ptrs + {i*8}]\n"
-        asm += f"    lea rsi, [{k['name']}_in_{i}]\n"
+        asm += f"    lea rsi, [{tag}_in_{i}]\n"
         asm += f"    mov rdx, {inp[1]}\n"
         asm += f"    call cuda_memcpy_htod\n"
         
@@ -347,7 +384,7 @@ for k in kernels:
         asm += f"    mov rdx, {out[1]}\n"
         asm += f"    call cuda_memcpy_dtoh\n"
         
-        asm += f"    mov rdi, {k['name']}_out_{i}_file\n"
+        asm += f"    mov rdi, {tag}_out_{i}_file\n"
         asm += f"    mov rsi, 577\n"
         asm += f"    mov rdx, 420\n"
         asm += f"    call sys_open\n"

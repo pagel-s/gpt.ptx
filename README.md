@@ -1,157 +1,118 @@
-# minimalgpt
-
-A minimal, understandable, end-to-end nanoGPT-like inference runtime built with pure x86-64 assembly and PTX.
-
-## Platform Assumptions
-- Linux x86-64
-- SysV ABI
-- NASM syntax for assembly
-- ELF64 binaries
-- NVIDIA GPU with PTX JIT through libcuda (`libcuda.so.1`)
-- FP32 first
-
-## Philosophy
-- Correctness over cleverness
-- Simplicity over peak speed
-- Inspectability over abstraction
-- Incremental vertical slices
-- Every new subsystem must come with a runnable test
-
-## Rules ("Pure PTX + x86-64 assembly")
-**Allowed in the core runtime:**
-- x86-64 assembly (NASM)
-- PTX kernels
-- CUDA Driver API (called dynamically via `libcuda` from assembly)
-- Build/linker/shell scripts
-
-**Forbidden in the core runtime:**
-- CUDA C++, C, C++, Rust, Triton
-- High-level math libraries (cuBLAS, cuDNN, NCCL, etc.)
-- Complex parsers (prefer flat binaries)
-- Magic macros (unless they materially reduce duplication)
-
-**Tools:**
-Python/PyTorch are allowed ONLY in the `/tools` directory for offline weight exporting and golden test vector generation. They are strictly excluded from the runtime.
-
-## Current Status
-- Tiny FP32 inference is implemented and checked against exported reference tensors.
-- Training work now has verified loss-gradient, SGD, AdamW, embedding backward,
-  matmul backward, layernorm backward, GELU backward, attention backward, and
-  tiny MLP, causal-attention, transformer-block, and tied-embedding tiny
-  transformer training-step slices.
-- Host-side training data work now has flat `int32` token-shard and train/val
-  split reader tests plus PTX device-side batch materialization for next-token
-  inputs and targets, including split-offset batches from a combined dataset.
-- `tools/gen_tiny_transformer_training_loop.py` now defines the multi-step
-  tiny-transformer training-loop reference contract over one deterministic
-  split dataset, including persistent AdamW state, deterministic validation
-  batches, a flat runtime schedule manifest for loop-control fields, output
-  byte sizes, batch geometry, checkpoint metadata, activation/workspace element
-  counts, and a warmup/warmdown-configured per-step optimizer schedule for
-  AdamW launch scalars.
-- `tests/test_tiny_transformer_training_loop.asm` now runs a 3-step
-  assembly/PTX tiny-transformer training loop from that split dataset and
-  checks final weights and AdamW moments, pre-update loss logs, mean
-  post-training validation loss/BPB, a packed final checkpoint, and
-  both Python and standalone assembly/PTX evaluation from that checkpoint. The
-  loop now validates and consumes the generated runtime schedule for train/eval
-  iteration counts, split offsets, timed training forward/backward launch
-  geometry, and validation forward-pass tensor launch geometry, and consumes the
-  generated optimizer schedule for LR, beta, epsilon, weight decay, and
-  bias-correction scalars. The standalone checkpoint-eval harness also consumes
-  the runtime schedule for validation loop bounds, split offsets, loss-output
-  sizing, forward-pass launch geometry, and activation workspace allocation, and
-  uses the checkpoint index for packed parameter offsets/counts.
-  Loss-output allocation/writes and optimizer-schedule writes use manifest byte
-  counts; packed checkpoint chunk writes, AdamW update counts, final parameter
-  and optimizer-state dumps, and gradient-reset sizes use the generated
-  checkpoint index counts; activation and non-parameter gradient workspaces use
-  generated schedule element counts; flat 1D batch/elementwise/update kernels
-  use ceil-grid launch sizing from schedule or checkpoint-index counts instead
-  of one fixed tiny block; embedding forward/backward now tile the hidden
-  dimension with schedule-derived `seq_len x ceil(model_dim / block)` launch
-  geometry; matmul, tied-output matmul, and matmul backward kernels now run
-  schedule-derived 16x16 output tiles in the loop and checkpoint-eval paths;
-  attention split/mask/batched-matmul/transpose kernels now tile their
-  `head_dim` or `seq_len` thread dimension through schedule-derived `grid.z`;
-  rowwise bias-gradient now uses one CTA per output column with a shared-memory
-  row reduction in the training loop; softmax forward now uses one CTA per row
-  with shared-memory max/sum reductions in the training and checkpoint-eval
-  paths; softmax backward now uses one CTA per row with a shared-memory dot
-  reduction in the training loop; layernorm forward now uses one CTA per row
-  with shared-memory mean/variance reductions in training and checkpoint-eval
-  paths; layernorm backward input-gradient now uses one CTA per row with
-  shared-memory row reductions in the training loop; layernorm weight-gradient
-  now uses one CTA per column with a shared-memory row reduction in the training
-  loop; cross-entropy gradient now uses one CTA per row with shared-memory
-  max/sum reductions in the training loop; cross-entropy loss recording now
-  uses one CTA per batch with a shared-memory row-loss reduction while
-  preserving the scalar loss-output ABI; the training and checkpoint-eval
-  harnesses now copy dataset bytes from runtime-schedule stream lengths and
-  validate shape/count relationships against split and checkpoint metadata
-  instead of hard-coding the tiny tensor dimensions, while still explicitly
-  requiring the current 14-tensor/3-state checkpoint topology and single-world
-  case; the tiny training loop now runs manifest-declared
-  `device_batch_size = 2`, `grad_accum_steps = 2` training microbatches over
-  `batch * seq_len` rows, uses batch-aware token materialization and embedding
-  kernels so positional gradients wrap by sequence slot, averages scratch
-  parameter gradients with `accum_add_div_f32`, and applies one AdamW update
-  per optimizer iteration; separate batched attention-forward PTX kernels now
-  cover `[batch, heads, seq, dim]` and `[batch, heads, seq, seq]` layouts for
-  QKV split, QK scores, causal mask/scale, SV, and output transpose, with a GPU
-  regression proving batch boundaries are preserved; separate batched
-  attention-backward PTX kernels now cover SV backward scores/V, causal
-  mask/scale backward, QK backward Q/K, output-transpose backward, and QKV-pack
-  backward over the same layouts; the tiny training loop now uses those batched
-  attention forward/backward kernels in the timed training path, and its
-  validation plus standalone checkpoint-eval paths now record one loss per
-  `device_batch_size * seq_len` eval batch with the same batched forward
-  kernels, while standalone GPU regressions still check each attention
-  intermediate against a Python reference; the tiny training and checkpoint-eval
-  runtime now consume an 11-field `int64` checkpoint index with state-major
-  checkpoint offsets, matching the D24 benchmark checkpoint-index ABI instead
-  of the earlier four-field `int32` tiny-only table; standalone checkpoint eval
-  now allocates and copies its parameter device buffers by looping over the
-  generated parameter-state checkpoint rows rather than spelling out one fixed
-  allocation per tiny tensor. The timed training harness copies initial
-  parameters from a packed `initial_params_f32.bin` blob and initializes
-  accumulated gradients, scratch gradients, WPE reset storage, and AdamW
-  moments from a packed `zero_params_f32.bin` blob using checkpoint-index
-  parameter offsets/counts. It runs AdamW updates and parameter-gradient
-  accumulation by looping over generated parameter-state rows, writes the packed
-  checkpoint by looping over the generated checkpoint-index rows, and no longer
-  uses fixed CP-row constants or verifier-facing per-tensor final dump files.
-  Parameter, accumulated-gradient, scratch-gradient, and AdamW moment device
-  pointer slots come from a generated `device_slot_index_i64.bin` manifest
-  checked by the CPU verifier. A generated `allocation_plan_i64.bin` manifest
-  now combines those slots with per-buffer counts, byte sizes, parameter
-  offsets, and checkpoint offsets, and the assembly training loop consumes it
-  for persistent parameter, accumulated-gradient, scratch-gradient, and AdamW
-  state allocation. The GPU verifiers check output/checkpoint byte sizes plus
-  checkpoint index order against the runtime contract before accepting the
-  nanochat-style summary fields.
-- `tools/gen_benchmark_schedule.py` now exports local nanochat-style schedule
-  manifests, including the depth-24 speedrun loop-control fields used for
-  target tokens, total batch size, gradient accumulation, validation steps, and
-  warmdown, plus D24 topology metadata/rows for tensor IDs, offsets, counts,
-  optimizer groups, checkpoint-state expansion, and parameter totals. It also
-  emits a D24 `int64` checkpoint index that expands each topology row across
-  parameter, AdamW first-moment, and AdamW second-moment states without
-  truncating offsets beyond signed 32-bit range, plus a D24
-  `device_slot_index_i64.bin` manifest for parameter, accumulated-gradient,
-  scratch-gradient, AdamW first-moment, and AdamW second-moment pointer slots,
-  and a D24 `allocation_plan_i64.bin` manifest that combines those slots with
-  topology counts, byte sizes, parameter offsets, and checkpoint state offsets
-  for persistent runtime buffer allocation. It also emits a D24
-  `layer_param_index_i64.bin` manifest that maps each transformer layer to its
-  Q/K/V/projection, optional value-embedding gate, MLP, optional value-embedding
-  table, parameter slots, attention window, and per-layer scalar offsets, plus a
-  D24 `activation_workspace_plan_i64.bin` manifest for token/target/loss
-  buffers, saved hidden states, and reusable forward/backward workspaces.
-  `tests/test_benchmark_schedule_manifest.asm` reads the D24 manifests in
-  assembly and verifies the derived loop arithmetic, contiguous topology
-  offsets, state-major checkpoint address rows, generated device-slot layout,
-  persistent allocation rows, per-layer parameter addressing rows, and
-  activation/workspace sizing rows.
-- The external training target is the `nanochat` Time-to-GPT-2 leaderboard; see `docs/training_roadmap.md`.
 # baremetalchat
+
+A nanoGPT / nanochat-style transformer that **trains and runs inference in pure
+x86-64 assembly and PTX** — no PyTorch, no CUDA C++, no C runtime in the hot
+path. The model's forward pass, backward pass, optimizers, data loading, loss,
+and autoregressive generation all execute as hand-written NASM driving PTX
+kernels JIT-compiled through `libcuda`. Python is used only offline — to
+tokenize text, write path-only launch manifests, and independently verify every
+result against a NumPy reference.
+
+It targets a single RTX 4080-class GPU and a reduced (but real) nanochat
+architecture: RMSNorm, rotary embeddings, ReLU² MLP, value-embedding residual
+gates, an untied head, and Muon + AdamW optimizers.
+
+## Why
+
+It's a systems study: what does a modern LLM training/inference stack look like
+when you strip away every framework and write it directly against the syscall
+ABI and the GPU driver? The answer is surprisingly tractable — and every layer
+stays inspectable, because there's nothing between the assembly and the
+hardware.
+
+## What works
+
+- **Training** — full-window forward + backward over the 12-layer nanochat
+  block, Muon (matrix params) and AdamW (embeddings, head, scalars) optimizers,
+  gradient accumulation across microsteps, and a checkpoint/promotion pipeline.
+  Runs at the full 1024-token GPT-2 context width.
+- **Loss & eval** — in-runtime mean cross-entropy over the window, plus a
+  held-out validation pass averaged over multiple val windows.
+- **Generation** — in-runtime top-k / temperature sampling and an **incremental
+  KV-cache decode** path (prefill once, one single-row forward per new token).
+- **Tensor cores** — a `wmma` bf16 matmul kernel (fp32 accumulation) ~9.5×
+  faster than the scalar tiled kernel, wired into the bf16 forward path.
+- **Data** — a runtime-owned dataloader with a global cursor that rotates across
+  **multiple token shards**, straddling shard boundaries.
+- **Lean mode** — skips verification-only probe writes for faster training
+  steps, with the gradient image proven byte-identical to the verified path.
+
+## How it's structured
+
+```
+asm/        Syscall + libcuda wrappers, shared includes (SysV ABI, ELF64)
+ptx/        kernels.ptx — every GPU kernel (matmul, attention, norms, rotary,
+            optimizers, embedding, loss, wmma tensor-core matmul, …)
+tools/      Python: offline tokenization, launch-manifest writers, and one
+            independent reference checker per subsystem
+tests/      *.asm — the runtimes and per-subsystem test harnesses
+build/      Shell scripts that assemble, link, run, and check each test
+docs/       Design notes and the runtime-migration plan
+examples/   Small example training text / token fixtures
+```
+
+The launcher hands the runtime **paths only** through binary manifests; the
+runtime owns all numerical work (data materialization, forward/backward,
+optimizers, loss, generation, cursor advancement). This keeps a hard line
+between orchestration (Python) and computation (assembly + PTX).
+
+## Requirements
+
+- Linux x86-64, NASM, `ld`, an NVIDIA GPU with `libcuda.so.1` (PTX target sm_80+
+  for the tensor-core kernel; the driver JITs to your GPU).
+- A Python venv at `.venv/` with NumPy, used only for tokenization and the
+  reference checkers.
+
+## Quickstart
+
+```bash
+# Confirm the GPU / libcuda path is visible
+./.venv/bin/python tools/asm_tiny_cli.py cuda-check
+
+# End-to-end local gate: schedule → train step → carry → infer → prompt
+bash build/build_test_nanochat_local_gpt2_flow.sh
+
+# A single verified training step at a chosen context width
+BENCHMARK_PREFIX=nanochat_4080_local_gpt2_ctx8 \
+  bash build/build_test_d24_runtime_plan_skeleton.sh
+
+# Tensor-core matmul: correctness check + throughput benchmark
+bash build/build_test_mma_matmul.sh
+
+# Generate with incremental KV-cache decode (greedy or sampled)
+./.venv/bin/python tools/asm_tiny_cli.py nanochat-generate --kv-decode \
+  --benchmark-prefix nanochat_4080_local_gpt2_seq768 --tokenizer gpt2 \
+  --prompt "hello" --max-new-tokens 40 --sample --top-k 5
+```
+
+`nanochat-local-status` prints the reduced profile, data capacity, latest
+trained checkpoint, and the exact next train/infer/generate commands.
+
+## Verification
+
+Every subsystem ships a runnable test, and the runtime's outputs are checked
+against an **independent NumPy reference** — the reference never reads the
+assembly's numbers, it recomputes them. The tiled and tensor-core matmuls are
+verified bit-identical / within tensor-core tolerance to a plain reference;
+gradients are checked stage-by-stage through the full backward; the KV-decode
+logits are checked against a from-scratch growing-context forward. Correctness
+over cleverness — if a subsystem can't be verified, it isn't done.
+
+## Status & scope
+
+This is a **local, single-GPU, reduced-size** realization of the full nanochat
+Time-to-GPT-2 direction — the small profiles exist to shake out the assembly/PTX
+schedule, data, frontier, and memory machinery before scaling up. Training is
+FP32-first with bf16 tensor-core paths landing incrementally.
+
+Known next steps: threading the tensor-core matmul through every per-layer
+forward and the backward (the LM-head forward is done and verified), and a
+resident multi-step loop that keeps parameters and optimizer state on-device
+across steps to remove the per-step checkpoint round-trip.
+
+## A note on this machine
+
+Developed on WSL2, where GPU compute works but GPU debug tooling
+(`compute-sanitizer` memcheck) does not — so some tensor-core integration work
+is staged for a bare-metal / container Linux GPU box where kernel faults are
+directly observable.

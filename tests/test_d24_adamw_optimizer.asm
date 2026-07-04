@@ -1,0 +1,1156 @@
+%include "sys.inc"
+%include "cuda.inc"
+
+extern sys_exit
+extern sys_open
+extern sys_pread
+extern sys_pwrite
+extern sys_ftruncate
+extern sys_write
+extern sys_close
+extern sys_print
+
+%ifndef ADAMW_ROWS
+%define ADAMW_ROWS 19
+%endif
+%define ADAMW_FIELDS 13
+%define ADAMW_ROW_BYTES (ADAMW_FIELDS * 8)
+%ifndef ADAMW_CHUNK_ROWS
+%define ADAMW_CHUNK_ROWS 89
+%endif
+%define ADAMW_CHUNK_FIELDS 13
+%define ADAMW_CHUNK_ROW_BYTES (ADAMW_CHUNK_FIELDS * 8)
+%define REDUCE_FIELDS 11
+%define REDUCE_ROW_BYTES (REDUCE_FIELDS * 8)
+%define COVERAGE_FIELDS 13
+%define COVERAGE_ROW_BYTES (COVERAGE_FIELDS * 8)
+%define CHUNK_COVERAGE_FIELDS 15
+%define CHUNK_COVERAGE_ROW_BYTES (CHUNK_COVERAGE_FIELDS * 8)
+%define SCHEDULE_FIELDS 7
+%define SCHEDULE_GROUP_BYTES (SCHEDULE_FIELDS * 4)
+%define SCHEDULE_GROUPS 10
+%define SCHEDULE_STEP_BYTES (SCHEDULE_GROUPS * SCHEDULE_GROUP_BYTES)
+%ifndef SAMPLE_VALUES
+%define SAMPLE_VALUES 9437184
+%endif
+%define SAMPLE_BYTES (SAMPLE_VALUES * 4)
+%ifndef CONTRIBUTIONS
+%define CONTRIBUTIONS 32
+%endif
+%ifndef ADAMW_GRAD_ACCUM
+%define ADAMW_GRAD_ACCUM 4
+%endif
+%ifndef ADAMW_WORLD_SIZE
+%define ADAMW_WORLD_SIZE 8
+%endif
+%define SUMMARY_FIELDS 7
+%define SUMMARY_ROW_BYTES (SUMMARY_FIELDS * 8)
+
+%define PLAN_TOPOLOGY_ROW 1
+%define PLAN_KIND 3
+%define PLAN_PARAM_OFFSET 5
+%define PLAN_GRAD_OFFSET 6
+%define PLAN_FIRST_OFFSET 7
+%define PLAN_SECOND_OFFSET 8
+%define PLAN_PARAMETER_COUNT 9
+%define PLAN_GROUP 12
+
+%define CHUNK_ADAMW_ORDINAL 1
+%define CHUNK_TOPOLOGY_ROW 2
+%define CHUNK_KIND 3
+%define CHUNK_VALUE_OFFSET 5
+%define CHUNK_VALUE_COUNT 6
+%define CHUNK_PARAM_OFFSET 7
+%define CHUNK_GRAD_OFFSET 8
+%define CHUNK_FIRST_OFFSET 9
+%define CHUNK_SECOND_OFFSET 10
+%define CHUNK_OUTPUT_OFFSET 11
+%define CHUNK_GROUP 12
+
+%define REDUCE_ADAMW_ORDINAL 1
+%define REDUCE_TOPOLOGY_ROW 2
+%define REDUCE_OFFSET 4
+%define REDUCE_VALUE_COUNT 5
+%define REDUCE_BYTE_COUNT 6
+%define REDUCE_GRAD_ACCUM 7
+%define REDUCE_WORLD_SIZE 8
+%define REDUCE_CONTRIBUTIONS 9
+%define REDUCE_DIVISOR 10
+
+%define COVERAGE_ADAMW_ORDINAL 0
+%define COVERAGE_TOPOLOGY_ROW 1
+%define COVERAGE_KIND 2
+%define COVERAGE_VALUE_COUNT 4
+%define COVERAGE_REAL_COUNT 5
+%define COVERAGE_ZERO_COUNT 6
+%define COVERAGE_FIXTURE_COUNT 7
+%define COVERAGE_SOURCE_KIND 8
+%define COVERAGE_SOURCE_ID 9
+%define COVERAGE_SOURCE_COLUMN 10
+%define COVERAGE_SOURCE_VALUE_OFFSET 11
+%define COVERAGE_SOURCE_VALUE_COUNT 12
+
+%define CHUNK_COVERAGE_CHUNK_ORDINAL 0
+%define CHUNK_COVERAGE_ADAMW_ORDINAL 1
+%define CHUNK_COVERAGE_TOPOLOGY_ROW 2
+%define CHUNK_COVERAGE_KIND 3
+%define CHUNK_COVERAGE_LAYER 4
+%define CHUNK_COVERAGE_VALUE_OFFSET 5
+%define CHUNK_COVERAGE_VALUE_COUNT 6
+%define CHUNK_COVERAGE_REAL_COUNT 7
+%define CHUNK_COVERAGE_ZERO_COUNT 8
+%define CHUNK_COVERAGE_FIXTURE_COUNT 9
+%define CHUNK_COVERAGE_SOURCE_KIND 10
+%define CHUNK_COVERAGE_SOURCE_ID 11
+%define CHUNK_COVERAGE_SOURCE_COLUMN 12
+%define CHUNK_COVERAGE_SOURCE_VALUE_OFFSET 13
+%define CHUNK_COVERAGE_SOURCE_VALUE_COUNT 14
+
+%define ADAMW_COVERAGE_FIXTURE 0
+%define ADAMW_COVERAGE_TRANSITION_SCALAR 1
+%define ADAMW_COVERAGE_X0_EMBEDDING_SAMPLE 2
+%define ADAMW_COVERAGE_VALUE_STREAM_SAMPLE 3
+%define ADAMW_COVERAGE_LM_HEAD_SAMPLE 4
+%define ADAMW_SOURCE_TRANSITION_SCALARS 0
+%define ADAMW_SOURCE_BACKWARD_X0 1
+%define ADAMW_SOURCE_BACKWARD_VALUE_STREAM 2
+%define ADAMW_SOURCE_BACKWARD_LM_HEAD 3
+%ifndef D24_MODEL_DIM
+%define D24_MODEL_DIM 1536
+%endif
+%ifndef D24_BOUNDED_TOKEN_ROWS
+%define D24_BOUNDED_TOKEN_ROWS 2
+%endif
+%define D24_VALUE_STREAM_ROW_VALUES (D24_BOUNDED_TOKEN_ROWS * D24_MODEL_DIM)
+
+%ifndef ADAMW_PLAN_BIN
+%define ADAMW_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_plan_i64.bin"
+%endif
+%ifndef ADAMW_CHUNK_PLAN_BIN
+%define ADAMW_CHUNK_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_chunk_plan_i64.bin"
+%endif
+%ifndef ADAMW_REDUCTION_PLAN_BIN
+%define ADAMW_REDUCTION_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_gradient_reduction_plan_i64.bin"
+%endif
+%ifndef ADAMW_COVERAGE_BIN
+%define ADAMW_COVERAGE_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_gradient_coverage_i64.bin"
+%endif
+%ifndef ADAMW_CHUNK_COVERAGE_BIN
+%define ADAMW_CHUNK_COVERAGE_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_chunk_coverage_i64.bin"
+%endif
+%ifndef OPTIMIZER_SCHEDULE_BIN
+%define OPTIMIZER_SCHEDULE_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_optimizer_schedule_f32.bin"
+%endif
+%ifndef CONTRIBUTION_SCALES_BIN
+%define CONTRIBUTION_SCALES_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_gradient_contribution_scales_f32.bin"
+%endif
+%ifndef ADAMW_SEED_PARAM_BIN
+%define ADAMW_SEED_PARAM_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_seed_param_f32.bin"
+%endif
+%ifndef ADAMW_SEED_GRAD_BIN
+%define ADAMW_SEED_GRAD_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_seed_grad_f32.bin"
+%endif
+%ifndef ADAMW_SEED_ZERO_BIN
+%define ADAMW_SEED_ZERO_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_seed_zero_f32.bin"
+%endif
+
+section .data
+    msg_ok db "D24 AdamW bounded optimizer pass completed", 10
+    msg_ok_len equ $ - msg_ok
+
+    ptx_src incbin "ptx/kernels.ptx"
+    db 0
+
+    adamw_name db "adamw_update", 0
+    scalar_mul_name db "scalar_mul", 0
+    accum_name db "accum_add_div_f32", 0
+    adamw_plan_in incbin ADAMW_PLAN_BIN
+    adamw_chunk_plan_in incbin ADAMW_CHUNK_PLAN_BIN
+    adamw_reduction_plan_in incbin ADAMW_REDUCTION_PLAN_BIN
+    adamw_coverage_in incbin ADAMW_COVERAGE_BIN
+    adamw_chunk_coverage_in incbin ADAMW_CHUNK_COVERAGE_BIN
+    ; The full multi-step optimizer schedule stays on disk; the active step's
+    ; group rows are selected at runtime from the step file, so switching
+    ; optimizer steps needs no rebuild and no sliced step files.
+    optimizer_schedule_file db OPTIMIZER_SCHEDULE_BIN, 0
+    adamw_step_file db "tests/benchmark_schedule/d24_adamw_step_i64.bin", 0
+    contribution_scales_in incbin CONTRIBUTION_SCALES_BIN
+    seed_param_in incbin ADAMW_SEED_PARAM_BIN
+    seed_grad_in incbin ADAMW_SEED_GRAD_BIN
+    seed_zero_in incbin ADAMW_SEED_ZERO_BIN
+; with gradient accumulation the build script points these at the runtime's
+; per-step mean gradient files instead of the single-microstep outputs
+%ifndef ADAMW_TRANSITION_GRAD_BIN
+%define ADAMW_TRANSITION_GRAD_BIN "tests/benchmark_schedule/d24_frontier_backward_all_transition_scalars_f32.bin"
+%endif
+%ifndef ADAMW_X0_GRAD_BIN
+%define ADAMW_X0_GRAD_BIN "tests/benchmark_schedule/d24_frontier_backward_x0_f32.bin"
+%endif
+%ifndef ADAMW_VALUE_STREAM_GRAD_BIN
+%define ADAMW_VALUE_STREAM_GRAD_BIN "tests/benchmark_schedule/d24_frontier_backward_all_value_stream_samples_f32.bin"
+%endif
+%ifndef ADAMW_LM_HEAD_GRAD_BIN
+%define ADAMW_LM_HEAD_GRAD_BIN "tests/benchmark_schedule/d24_lm_head_weight_grad_sample_f32.bin"
+%endif
+    transition_scalar_grad_in incbin ADAMW_TRANSITION_GRAD_BIN
+    x0_grad_in incbin ADAMW_X0_GRAD_BIN
+    value_stream_grad_in incbin ADAMW_VALUE_STREAM_GRAD_BIN
+    lm_head_grad_in incbin ADAMW_LM_HEAD_GRAD_BIN
+
+    param_out_file db "tests/benchmark_schedule/d24_adamw_param_gpu_f32.bin", 0
+    first_out_file db "tests/benchmark_schedule/d24_adamw_first_gpu_f32.bin", 0
+    second_out_file db "tests/benchmark_schedule/d24_adamw_second_gpu_f32.bin", 0
+    summary_out_file db "tests/benchmark_schedule/d24_adamw_summary_i64.bin", 0
+    parameter_file db "tests/benchmark_schedule/d24_adamw_parameter_source_f32.bin", 0
+    gradient_file db "tests/benchmark_schedule/d24_adamw_reduced_parameter_grads_f32.bin", 0
+%ifdef ADAMW_CARRIED_CHECKPOINT_BIN
+    checkpoint_in_file db ADAMW_CARRIED_CHECKPOINT_BIN, 0
+%endif
+%ifdef ADAMW_CHECKPOINT_OUT_BIN
+    checkpoint_out_file db ADAMW_CHECKPOINT_OUT_BIN, 0
+%else
+    checkpoint_out_file db "tests/benchmark_schedule/d24_adamw_optimizer_checkpoint_f32.bin", 0
+%endif
+
+section .bss
+    optimizer_schedule_in resb SCHEDULE_STEP_BYTES
+    adamw_step_value resq 1
+    cu_device resd 1
+    cu_ctx resq 1
+    cu_module resq 1
+    f_adamw resq 1
+    f_scalar_mul resq 1
+    f_accum resq 1
+    kernel_args resq 16
+    d_ptrs resq 4
+    output_fd resq 1
+    param_out_fd resq 1
+    first_out_fd resq 1
+    second_out_fd resq 1
+    parameter_fd resq 1
+    gradient_fd resq 1
+    checkpoint_fd resq 1
+%ifdef ADAMW_CARRIED_CHECKPOINT_BIN
+    checkpoint_in_fd resq 1
+%endif
+    current_sample_count resq 1
+    current_sample_bytes resq 1
+    current_group resq 1
+    current_topology resq 1
+    current_param_offset resq 1
+    current_grad_offset resq 1
+    current_first_offset resq 1
+    current_second_offset resq 1
+    contribution_idx resq 1
+    fail_code resq 1
+    max_parameter_end resq 1
+    max_gradient_end resq 1
+    max_checkpoint_end resq 1
+    h_param resb SAMPLE_BYTES
+    h_grad resb SAMPLE_BYTES
+    h_summary resq (ADAMW_CHUNK_ROWS * SUMMARY_FIELDS)
+
+section .text
+global _start
+
+%macro WRITE_OUTPUT 3
+    mov rdi, %1
+    mov rsi, 577
+    mov rdx, 420
+    call sys_open
+    mov [output_fd], rax
+    mov rdi, [output_fd]
+    lea rsi, [%2]
+    mov rdx, %3
+    call sys_write
+    mov rdi, [output_fd]
+    call sys_close
+%endmacro
+
+%macro ALLOC_EMPTY 2
+    lea rdi, [d_ptrs + %1]
+    mov rsi, %2
+    call cuda_mem_alloc
+%endmacro
+
+%macro OPEN_STREAM_OUTPUT 2
+    mov rdi, %1
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [%2], rax
+%endmacro
+
+%macro COPY_SEED 2
+    mov rdi, [d_ptrs + %1]
+    lea rsi, [%2]
+    mov rdx, SAMPLE_BYTES
+    call cuda_memcpy_htod
+%endmacro
+
+%macro SET_PTR_ARG 2
+    lea rax, [d_ptrs + %2]
+    mov [kernel_args + %1], rax
+%endmacro
+
+%macro LAUNCH_1D 2
+    mov rdi, [%1]
+    mov rsi, [current_sample_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, %2
+    call cuda_ctx_synchronize
+%endmacro
+
+%macro PUSH_ARG 2
+    push %2
+    mov rax, rsp
+    mov [kernel_args + %1], rax
+%endmacro
+
+_start:
+    mov qword [fail_code], 1
+    ; runtime optimizer-schedule step selection (missing step file = step 1)
+    mov rdi, adamw_step_file
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    test rax, rax
+    js .schedule_step_default
+    mov r15, rax
+    mov rdi, rax
+    lea rsi, [adamw_step_value]
+    mov rdx, 8
+    xor rcx, rcx
+    call sys_pread
+    cmp rax, 8
+    jne fail
+    mov rdi, r15
+    call sys_close
+    cmp qword [adamw_step_value], 1
+    jl fail
+    jmp .schedule_step_ready
+.schedule_step_default:
+    mov qword [adamw_step_value], 1
+.schedule_step_ready:
+    mov rdi, optimizer_schedule_file
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    test rax, rax
+    js fail
+    mov r15, rax
+    mov rdi, rax
+    lea rsi, [optimizer_schedule_in]
+    mov rdx, SCHEDULE_STEP_BYTES
+    mov rcx, [adamw_step_value]
+    dec rcx
+    imul rcx, SCHEDULE_STEP_BYTES
+    call sys_pread
+    cmp rax, SCHEDULE_STEP_BYTES
+    jne fail
+    mov rdi, r15
+    call sys_close
+
+    xor rdi, rdi
+    call cuda_init
+    lea rdi, [cu_device]
+    xor rsi, rsi
+    call cuda_device_get
+    lea rdi, [cu_ctx]
+    xor rsi, rsi
+    mov edx, [cu_device]
+    call cuda_ctx_create
+    lea rdi, [cu_module]
+    lea rsi, [ptx_src]
+    call cuda_module_load_data
+    lea rdi, [f_adamw]
+    mov rsi, [cu_module]
+    lea rdx, [adamw_name]
+    call cuda_module_get_function
+    lea rdi, [f_scalar_mul]
+    mov rsi, [cu_module]
+    lea rdx, [scalar_mul_name]
+    call cuda_module_get_function
+    lea rdi, [f_accum]
+    mov rsi, [cu_module]
+    lea rdx, [accum_name]
+    call cuda_module_get_function
+
+    ALLOC_EMPTY 0, SAMPLE_BYTES
+    ALLOC_EMPTY 8, SAMPLE_BYTES
+    ALLOC_EMPTY 16, SAMPLE_BYTES
+    ALLOC_EMPTY 24, SAMPLE_BYTES
+
+%ifdef ADAMW_CARRIED_CHECKPOINT_BIN
+    mov rdi, checkpoint_in_file
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [checkpoint_in_fd], rax
+%endif
+
+    mov rdi, parameter_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [parameter_fd], rax
+    mov qword [max_parameter_end], 0
+
+    mov rdi, gradient_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [gradient_fd], rax
+    mov qword [max_gradient_end], 0
+
+    xor r12, r12
+.source_fixture_loop:
+    mov qword [fail_code], 10
+    cmp r12, ADAMW_ROWS
+    jge .source_fixture_done
+    mov r13, r12
+    imul r13, ADAMW_ROW_BYTES
+    mov r14, r12
+    imul r14, REDUCE_ROW_BYTES
+    mov r15, r12
+    imul r15, COVERAGE_ROW_BYTES
+    cmp [adamw_reduction_plan_in + r14], r12
+    jne fail
+    cmp [adamw_reduction_plan_in + r14 + REDUCE_ADAMW_ORDINAL * 8], r12
+    jne fail
+    cmp [adamw_coverage_in + r15 + COVERAGE_ADAMW_ORDINAL * 8], r12
+    jne fail
+    mov rax, [adamw_plan_in + r13 + PLAN_TOPOLOGY_ROW * 8]
+    cmp rax, [adamw_reduction_plan_in + r14 + REDUCE_TOPOLOGY_ROW * 8]
+    jne fail
+    cmp rax, [adamw_coverage_in + r15 + COVERAGE_TOPOLOGY_ROW * 8]
+    jne fail
+    mov rax, [adamw_plan_in + r13 + PLAN_KIND * 8]
+    cmp rax, [adamw_coverage_in + r15 + COVERAGE_KIND * 8]
+    jne fail
+    mov rax, [adamw_plan_in + r13 + PLAN_GRAD_OFFSET * 8]
+    cmp rax, [adamw_reduction_plan_in + r14 + REDUCE_OFFSET * 8]
+    jne fail
+    mov rax, [adamw_plan_in + r13 + PLAN_PARAMETER_COUNT * 8]
+    cmp rax, [adamw_reduction_plan_in + r14 + REDUCE_VALUE_COUNT * 8]
+    jne fail
+    cmp rax, [adamw_coverage_in + r15 + COVERAGE_VALUE_COUNT * 8]
+    jne fail
+    mov r11, [adamw_coverage_in + r15 + COVERAGE_REAL_COUNT * 8]
+    add r11, [adamw_coverage_in + r15 + COVERAGE_ZERO_COUNT * 8]
+    add r11, [adamw_coverage_in + r15 + COVERAGE_FIXTURE_COUNT * 8]
+    cmp r11, rax
+    jne fail
+    shl rax, 2
+    cmp rax, [adamw_reduction_plan_in + r14 + REDUCE_BYTE_COUNT * 8]
+    jne fail
+    cmp qword [adamw_reduction_plan_in + r14 + REDUCE_GRAD_ACCUM * 8], ADAMW_GRAD_ACCUM
+    jne fail
+    cmp qword [adamw_reduction_plan_in + r14 + REDUCE_WORLD_SIZE * 8], ADAMW_WORLD_SIZE
+    jne fail
+    cmp qword [adamw_reduction_plan_in + r14 + REDUCE_CONTRIBUTIONS * 8], CONTRIBUTIONS
+    jne fail
+    cmp qword [adamw_reduction_plan_in + r14 + REDUCE_DIVISOR * 8], CONTRIBUTIONS
+    jne fail
+    mov r10, [adamw_plan_in + r13 + PLAN_PARAMETER_COUNT * 8]
+    mov rax, r10
+    shl rax, 2
+    add rax, [adamw_plan_in + r13 + PLAN_PARAM_OFFSET * 8]
+    cmp rax, [max_parameter_end]
+    jle .parameter_max_ready
+    mov [max_parameter_end], rax
+.parameter_max_ready:
+    mov rax, r10
+    shl rax, 2
+    add rax, [adamw_plan_in + r13 + PLAN_GRAD_OFFSET * 8]
+    cmp rax, [max_gradient_end]
+    jle .gradient_max_ready
+    mov [max_gradient_end], rax
+.gradient_max_ready:
+    mov qword [fail_code], 11
+    inc r12
+    jmp .source_fixture_loop
+.source_fixture_done:
+    xor r12, r12
+.chunk_source_loop:
+    mov qword [fail_code], 31
+    cmp r12, ADAMW_CHUNK_ROWS
+    jge .chunk_source_done
+    mov r15, r12
+    imul r15, ADAMW_CHUNK_ROW_BYTES
+    mov r13, r12
+    imul r13, CHUNK_COVERAGE_ROW_BYTES
+
+    cmp [adamw_chunk_plan_in + r15], r12
+    jne fail
+    cmp [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_CHUNK_ORDINAL * 8], r12
+    jne fail
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_ADAMW_ORDINAL * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_ADAMW_ORDINAL * 8]
+    jne fail
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_TOPOLOGY_ROW * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_TOPOLOGY_ROW * 8]
+    jne fail
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_KIND * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_KIND * 8]
+    jne fail
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_VALUE_OFFSET * 8]
+    jne fail
+    mov r10, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_COUNT * 8]
+    cmp r10, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_VALUE_COUNT * 8]
+    jne fail
+    cmp r10, SAMPLE_VALUES
+    jg fail
+    mov r11, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_REAL_COUNT * 8]
+    add r11, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_ZERO_COUNT * 8]
+    add r11, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8]
+    cmp r11, r10
+    jne fail
+
+    mov [current_sample_count], r10
+    mov rax, r10
+    shl rax, 2
+    mov [current_sample_bytes], rax
+    mov rdi, [parameter_fd]
+    lea rsi, [seed_param_in]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [adamw_chunk_plan_in + r15 + CHUNK_PARAM_OFFSET * 8]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_KIND * 8]
+    cmp rax, ADAMW_COVERAGE_FIXTURE
+    je .prepare_chunk_fixture_gradient
+    cmp rax, ADAMW_COVERAGE_TRANSITION_SCALAR
+    je .prepare_chunk_transition_scalar_gradient
+    cmp rax, ADAMW_COVERAGE_X0_EMBEDDING_SAMPLE
+    je .prepare_chunk_x0_embedding_gradient
+    cmp rax, ADAMW_COVERAGE_VALUE_STREAM_SAMPLE
+    je .prepare_chunk_value_stream_gradient
+    cmp rax, ADAMW_COVERAGE_LM_HEAD_SAMPLE
+    je .prepare_chunk_lm_head_gradient
+    jmp fail
+.prepare_chunk_fixture_gradient:
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_VALUE_COUNT * 8]
+    je .prepare_chunk_fixture_seed
+    cmp rax, 0
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_ZERO_COUNT * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_VALUE_COUNT * 8]
+    jne fail
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [seed_zero_in]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
+.prepare_chunk_fixture_seed:
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [seed_grad_in]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
+.prepare_chunk_x0_embedding_gradient:
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_ID * 8], ADAMW_SOURCE_BACKWARD_X0
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_REAL_COUNT * 8]
+    jne fail
+    cmp rax, 0
+    jne .chunk_x0_embedding_has_real
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8], 0
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_ZERO_COUNT * 8]
+    cmp rax, [current_sample_count]
+    jne fail
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [seed_zero_in]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
+.chunk_x0_embedding_has_real:
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+    sub rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    cmp rax, 0
+    jl fail
+    mov r11, rax
+    add rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [current_sample_count]
+    jg fail
+    cld
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8], 0
+    jne .chunk_x0_embedding_seed_fixture
+    lea rsi, [seed_zero_in]
+    jmp .chunk_x0_embedding_seed_ready
+.chunk_x0_embedding_seed_fixture:
+    lea rsi, [seed_grad_in]
+.chunk_x0_embedding_seed_ready:
+    lea rdi, [h_grad]
+    mov rcx, [current_sample_count]
+    rep movsd
+    xor r14, r14
+.chunk_x0_embedding_gradient_loop:
+    cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    jge .chunk_x0_embedding_gradient_done
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
+    imul rdx, D24_MODEL_DIM
+    add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+    add rdx, r14
+    mov eax, [x0_grad_in + rdx * 4]
+    mov rdx, r11
+    add rdx, r14
+    mov [h_grad + rdx * 4], eax
+    inc r14
+    jmp .chunk_x0_embedding_gradient_loop
+.chunk_x0_embedding_gradient_done:
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
+.prepare_chunk_value_stream_gradient:
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_ID * 8], ADAMW_SOURCE_BACKWARD_VALUE_STREAM
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_REAL_COUNT * 8]
+    jne fail
+    cmp rax, 0
+    jne .chunk_value_stream_has_real
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8], 0
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_ZERO_COUNT * 8]
+    cmp rax, [current_sample_count]
+    jne fail
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [seed_zero_in]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
+.chunk_value_stream_has_real:
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+    sub rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    cmp rax, 0
+    jl fail
+    mov r11, rax
+    add rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [current_sample_count]
+    jg fail
+    cld
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8], 0
+    jne .chunk_value_stream_seed_fixture
+    lea rsi, [seed_zero_in]
+    jmp .chunk_value_stream_seed_ready
+.chunk_value_stream_seed_fixture:
+    lea rsi, [seed_grad_in]
+.chunk_value_stream_seed_ready:
+    lea rdi, [h_grad]
+    mov rcx, [current_sample_count]
+    rep movsd
+    xor r14, r14
+.chunk_value_stream_gradient_loop:
+    cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    jge .chunk_value_stream_gradient_done
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
+    imul rdx, D24_VALUE_STREAM_ROW_VALUES
+    add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+    add rdx, r14
+    mov eax, [value_stream_grad_in + rdx * 4]
+    mov rdx, r11
+    add rdx, r14
+    mov [h_grad + rdx * 4], eax
+    inc r14
+    jmp .chunk_value_stream_gradient_loop
+.chunk_value_stream_gradient_done:
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
+.prepare_chunk_lm_head_gradient:
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_ID * 8], ADAMW_SOURCE_BACKWARD_LM_HEAD
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_REAL_COUNT * 8]
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+    sub rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    cmp rax, 0
+    jl fail
+    mov r11, rax
+    add rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [current_sample_count]
+    jg fail
+    cld
+    lea rsi, [seed_grad_in]
+    lea rdi, [h_grad]
+    mov rcx, [current_sample_count]
+    rep movsd
+    xor r14, r14
+.chunk_lm_head_gradient_loop:
+    cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    jge .chunk_lm_head_gradient_done
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+    add rdx, r14
+    mov eax, [lm_head_grad_in + rdx * 4]
+    mov rdx, r11
+    add rdx, r14
+    mov [h_grad + rdx * 4], eax
+    inc r14
+    jmp .chunk_lm_head_gradient_loop
+.chunk_lm_head_gradient_done:
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
+.prepare_chunk_transition_scalar_gradient:
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_ID * 8], ADAMW_SOURCE_TRANSITION_SCALARS
+    jne fail
+    cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8], 0
+    jne fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
+    cmp rax, 0
+    jl fail
+    cmp rax, 1
+    jg fail
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_REAL_COUNT * 8]
+    jne fail
+    mov r11, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_ZERO_COUNT * 8]
+    mov rax, r11
+    add rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [current_sample_count]
+    jg fail
+    cld
+    lea rsi, [seed_zero_in]
+    lea rdi, [h_grad]
+    mov rcx, [current_sample_count]
+    rep movsd
+    xor r14, r14
+.chunk_scalar_gradient_loop:
+    cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    jge .chunk_scalar_gradient_done
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
+    shl rdx, 2
+    mov eax, [transition_scalar_grad_in + rdx + r14 * 8]
+    mov rdx, r11
+    add rdx, r14
+    mov [h_grad + rdx * 4], eax
+    inc r14
+    jmp .chunk_scalar_gradient_loop
+.chunk_scalar_gradient_done:
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+.chunk_gradient_source_ready:
+    mov rdi, [d_ptrs + 8]
+    lea rsi, [seed_zero_in]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    mov qword [contribution_idx], 0
+.chunk_gradient_contribution_loop:
+    mov r14, [contribution_idx]
+    cmp r14, CONTRIBUTIONS
+    jge .chunk_gradient_contributions_done
+    SET_PTR_ARG 0, 0
+    SET_PTR_ARG 8, 16
+    mov eax, [contribution_scales_in + r14 * 4]
+    PUSH_ARG 16, rax
+    mov rax, [current_sample_count]
+    PUSH_ARG 24, rax
+    LAUNCH_1D f_scalar_mul, 16
+    SET_PTR_ARG 0, 8
+    SET_PTR_ARG 8, 16
+    mov rax, CONTRIBUTIONS
+    PUSH_ARG 16, rax
+    mov rax, [current_sample_count]
+    PUSH_ARG 24, rax
+    LAUNCH_1D f_accum, 16
+    inc qword [contribution_idx]
+    jmp .chunk_gradient_contribution_loop
+.chunk_gradient_contributions_done:
+    mov qword [fail_code], 12
+    lea rdi, [h_grad]
+    mov rsi, [d_ptrs + 8]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [gradient_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [adamw_chunk_plan_in + r15 + CHUNK_GRAD_OFFSET * 8]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    inc r12
+    jmp .chunk_source_loop
+.chunk_source_done:
+    mov qword [fail_code], 13
+    mov rdi, [parameter_fd]
+    mov rsi, [max_parameter_end]
+    call sys_ftruncate
+    cmp rax, 0
+    jne fail
+    mov rdi, [parameter_fd]
+    call sys_close
+
+    mov rdi, [gradient_fd]
+    mov rsi, [max_gradient_end]
+    call sys_ftruncate
+    cmp rax, 0
+    jne fail
+    mov rdi, [gradient_fd]
+    call sys_close
+
+    mov rdi, gradient_file
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [gradient_fd], rax
+
+    mov rdi, parameter_file
+%ifdef ADAMW_CARRIED_CHECKPOINT_BIN
+    mov rsi, 2
+%else
+    mov rsi, O_RDONLY
+%endif
+    xor rdx, rdx
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [parameter_fd], rax
+
+    mov rdi, checkpoint_out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [checkpoint_fd], rax
+    mov qword [max_checkpoint_end], 0
+    OPEN_STREAM_OUTPUT param_out_file, param_out_fd
+    OPEN_STREAM_OUTPUT first_out_file, first_out_fd
+    OPEN_STREAM_OUTPUT second_out_file, second_out_fd
+    xor r12, r12
+.row_loop:
+    mov qword [fail_code], 20
+    cmp r12, ADAMW_CHUNK_ROWS
+    jge .rows_done
+
+    mov r15, r12
+    imul r15, ADAMW_CHUNK_ROW_BYTES
+    mov r13, [adamw_chunk_plan_in + r15 + CHUNK_ADAMW_ORDINAL * 8]
+    imul r13, ADAMW_ROW_BYTES
+    mov r10, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_COUNT * 8]
+    cmp r10, SAMPLE_VALUES
+    jg fail
+    mov r11, [adamw_chunk_plan_in + r15 + CHUNK_GROUP * 8]
+    cmp r11, SCHEDULE_GROUPS
+    jae fail
+    mov [current_sample_count], r10
+    mov rax, r10
+    shl rax, 2
+    mov [current_sample_bytes], rax
+    mov [current_group], r11
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_TOPOLOGY_ROW * 8]
+    cmp rax, [adamw_plan_in + r13 + PLAN_TOPOLOGY_ROW * 8]
+    jne fail
+    mov [current_topology], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_KIND * 8]
+    cmp rax, [adamw_plan_in + r13 + PLAN_KIND * 8]
+    jne fail
+    mov rax, [adamw_plan_in + r13 + PLAN_GROUP * 8]
+    cmp rax, [current_group]
+    jne fail
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    add rax, [current_sample_count]
+    cmp rax, [adamw_plan_in + r13 + PLAN_PARAMETER_COUNT * 8]
+    jg fail
+    mov rax, [adamw_plan_in + r13 + PLAN_PARAM_OFFSET * 8]
+    mov rdx, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    shl rdx, 2
+    add rax, rdx
+    cmp rax, [adamw_chunk_plan_in + r15 + CHUNK_PARAM_OFFSET * 8]
+    jne fail
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_PARAM_OFFSET * 8]
+    mov [current_param_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_GRAD_OFFSET * 8]
+    mov [current_grad_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_FIRST_OFFSET * 8]
+    mov [current_first_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_SECOND_OFFSET * 8]
+    mov [current_second_offset], rax
+    mov rax, [adamw_plan_in + r13 + PLAN_PARAMETER_COUNT * 8]
+    shl rax, 2
+    add rax, [adamw_plan_in + r13 + PLAN_SECOND_OFFSET * 8]
+    cmp rax, [max_checkpoint_end]
+    jle .max_checkpoint_ready
+    mov [max_checkpoint_end], rax
+.max_checkpoint_ready:
+
+    mov qword [fail_code], 19
+%ifdef ADAMW_CARRIED_CHECKPOINT_BIN
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_param_offset]
+    call sys_pread
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [parameter_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_param_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+%else
+    COPY_SEED 0, seed_param_in
+    mov rdi, [parameter_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_param_offset]
+    call sys_pread
+    cmp rax, [current_sample_bytes]
+    jne fail
+%endif
+    mov rdi, [d_ptrs + 0]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    mov qword [fail_code], 21
+    mov rdi, [gradient_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_grad_offset]
+    call sys_pread
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [d_ptrs + 8]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+%ifdef ADAMW_CARRIED_CHECKPOINT_BIN
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_first_offset]
+    call sys_pread
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [d_ptrs + 16]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_second_offset]
+    call sys_pread
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [d_ptrs + 24]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+%else
+    COPY_SEED 16, seed_zero_in
+    COPY_SEED 24, seed_zero_in
+%endif
+
+    SET_PTR_ARG 0, 0
+    mov qword [fail_code], 22
+    SET_PTR_ARG 8, 8
+    SET_PTR_ARG 16, 16
+    SET_PTR_ARG 24, 24
+
+    mov rax, [current_sample_count]
+    PUSH_ARG 32, rax
+    mov r14, [current_group]
+    imul r14, SCHEDULE_GROUP_BYTES
+    mov eax, [optimizer_schedule_in + r14 + 0 * 4]
+    PUSH_ARG 40, rax
+    mov eax, [optimizer_schedule_in + r14 + 1 * 4]
+    PUSH_ARG 48, rax
+    mov eax, [optimizer_schedule_in + r14 + 2 * 4]
+    PUSH_ARG 56, rax
+    mov eax, [optimizer_schedule_in + r14 + 3 * 4]
+    PUSH_ARG 64, rax
+    mov eax, [optimizer_schedule_in + r14 + 4 * 4]
+    PUSH_ARG 72, rax
+    mov eax, [optimizer_schedule_in + r14 + 5 * 4]
+    PUSH_ARG 80, rax
+    mov eax, [optimizer_schedule_in + r14 + 6 * 4]
+    PUSH_ARG 88, rax
+
+    mov rdi, [f_adamw]
+    mov qword [fail_code], 23
+    mov rsi, [current_sample_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 64
+    call cuda_ctx_synchronize
+
+    mov qword [fail_code], 24
+    mov r14, [adamw_chunk_plan_in + r15 + CHUNK_OUTPUT_OFFSET * 8]
+    shl r14, 2
+
+    lea rdi, [h_param]
+    mov rsi, [d_ptrs + 0]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [param_out_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, r14
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_param_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+
+    lea rdi, [h_grad]
+    mov rsi, [d_ptrs + 16]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [first_out_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, r14
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_first_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+
+    lea rdi, [h_grad]
+    mov rsi, [d_ptrs + 24]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [second_out_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, r14
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_second_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+
+    mov r14, r12
+    imul r14, SUMMARY_ROW_BYTES
+    mov [h_summary + r14 + 0], r12
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_ADAMW_ORDINAL * 8]
+    mov [h_summary + r14 + 8], rax
+    mov rax, [current_topology]
+    mov [h_summary + r14 + 16], rax
+    mov rax, [current_group]
+    mov [h_summary + r14 + 24], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    mov [h_summary + r14 + 32], rax
+    mov rax, [current_sample_count]
+    mov [h_summary + r14 + 40], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_OUTPUT_OFFSET * 8]
+    mov [h_summary + r14 + 48], rax
+
+    inc r12
+    jmp .row_loop
+
+.rows_done:
+    mov qword [fail_code], 30
+    mov rdi, [checkpoint_fd]
+    mov rsi, [max_checkpoint_end]
+    call sys_ftruncate
+    cmp rax, 0
+    jne fail
+    mov rdi, [checkpoint_fd]
+    call sys_close
+    mov rdi, [parameter_fd]
+    call sys_close
+    mov rdi, [gradient_fd]
+    call sys_close
+    mov rdi, [param_out_fd]
+    call sys_close
+    mov rdi, [first_out_fd]
+    call sys_close
+    mov rdi, [second_out_fd]
+    call sys_close
+%ifdef ADAMW_CARRIED_CHECKPOINT_BIN
+    mov rdi, [checkpoint_in_fd]
+    call sys_close
+%endif
+
+    WRITE_OUTPUT summary_out_file, h_summary, (ADAMW_CHUNK_ROWS * SUMMARY_ROW_BYTES)
+
+    mov rdi, [d_ptrs + 0]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 8]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 16]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 24]
+    call cuda_mem_free
+    mov rdi, [cu_ctx]
+    call cuda_ctx_destroy
+
+    mov rdi, msg_ok
+    mov rsi, msg_ok_len
+    call sys_print
+    xor rdi, rdi
+    call sys_exit
+
+fail:
+    mov rdi, [fail_code]
+    call sys_exit

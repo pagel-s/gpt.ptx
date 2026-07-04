@@ -1,28 +1,25 @@
 # Python
 __pycache__/
 *.py[cod]
-
-# Local virtualenvs
 .venv/
 
-# Generated binaries and object files
-build/*.o
-build/infer
-build/test_*
-build/bisect
-build/bisect.asm
+# Compiled artifacts: assembled objects, linked executables, generated asm.
+# build/ keeps only shell build scripts in git; everything else is generated.
+*.o
+build/*
+!build/*.sh
 
-# Generated tensor/model artifacts
-tests/golden/*.bin
-tests/model/*.bin
-tests/training/*.bin
-tests/attention_backward/*.bin
-tests/attention_training/*.bin
-tests/mlp_training/*.bin
-tests/transformer_block_training/*.bin
-tests/tiny_transformer_training/*.bin
-tests/tiny_transformer_training_loop/*.bin
-tests/token_batches/*.bin
+# Generated tensors, model/checkpoint data, plan/report/field text.
+# Every .bin here is produced by the tools or the runtime; none are sources.
+*.bin
+*.meta
+tests/benchmark_schedule/*.txt
+tests/golden/*.txt
+tests/model/*.txt
 
-# Local traces/debug output
+# Runtime markers, locks, traces, core dumps.
+*.lock
+*.marker
 strace.out
+core
+core.*
