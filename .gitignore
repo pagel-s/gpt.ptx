@@ -16,6 +16,8 @@ build/*
 tests/benchmark_schedule/*.txt
 tests/golden/*.txt
 tests/model/*.txt
+tests/tiny_transformer_training_loop/*.txt
+tests/**/*_fields.txt
 
 # Runtime markers, locks, traces, core dumps.
 *.lock
