@@ -7554,3 +7554,299 @@ $L_strip_s3:
 $L_strip_ret:
     ret;
 }
+
+// bf16 wmma backward matmuls (nvcc-generated, sm_80). forward C=A@B^T;
+// backward_a: dA=dC@B (row/row) ; backward_b: dB=dC^T@A (col/row).
+.visible .entry matmul_transb_mma_backward_a(
+	.param .u64 matmul_transb_mma_backward_a_param_0,
+	.param .u64 matmul_transb_mma_backward_a_param_1,
+	.param .u64 matmul_transb_mma_backward_a_param_2,
+	.param .u32 matmul_transb_mma_backward_a_param_3,
+	.param .u32 matmul_transb_mma_backward_a_param_4,
+	.param .u32 matmul_transb_mma_backward_a_param_5
+)
+{
+	.reg .pred 	%p<6>;
+	.reg .f32 	%f<146>;
+	.reg .b32 	%r<77>;
+	.reg .b64 	%rd<47>;
+
+
+	ld.param.u64 	%rd7, [matmul_transb_mma_backward_a_param_0];
+	ld.param.u64 	%rd8, [matmul_transb_mma_backward_a_param_1];
+	ld.param.u64 	%rd9, [matmul_transb_mma_backward_a_param_2];
+	ld.param.u32 	%r17, [matmul_transb_mma_backward_a_param_4];
+	ld.param.u32 	%r18, [matmul_transb_mma_backward_a_param_5];
+	mov.u32 	%r19, %ctaid.x;
+	mov.u32 	%r20, %ctaid.y;
+	shl.b32 	%r1, %r20, 4;
+	shl.b32 	%r2, %r19, 4;
+	setp.gt.s32 	%p1, %r17, 0;
+	@%p1 bra 	$L__BB0_2;
+	bra.uni 	$L__BB0_1;
+
+$L__BB0_2:
+	mul.lo.s32 	%r22, %r1, %r17;
+	cvt.s64.s32 	%rd1, %r22;
+	cvt.s64.s32 	%rd2, %r2;
+	add.s32 	%r23, %r17, -1;
+	shr.u32 	%r24, %r23, 4;
+	add.s32 	%r3, %r24, 1;
+	and.b32  	%r76, %r3, 3;
+	setp.lt.u32 	%p2, %r23, 48;
+	mov.u32 	%r74, 0;
+	mov.f32 	%f138, 0f00000000;
+	mov.f32 	%f139, %f138;
+	mov.f32 	%f140, %f138;
+	mov.f32 	%f141, %f138;
+	mov.f32 	%f142, %f138;
+	mov.f32 	%f143, %f138;
+	mov.f32 	%f144, %f138;
+	mov.f32 	%f145, %f138;
+	@%p2 bra 	$L__BB0_5;
+
+	sub.s32 	%r73, %r3, %r76;
+	shl.b32 	%r26, %r18, 4;
+	mul.wide.s32 	%rd3, %r26, 2;
+	mov.u32 	%r74, 0;
+	mov.f32 	%f138, 0f00000000;
+
+$L__BB0_4:
+	cvt.s64.s32 	%rd10, %r74;
+	add.s64 	%rd11, %rd10, %rd1;
+	shl.b64 	%rd12, %rd11, 1;
+	add.s64 	%rd13, %rd7, %rd12;
+	wmma.load.a.sync.aligned.row.m16n16k16.bf16 	{%r27, %r28, %r29, %r30}, [%rd13], %r17;
+	mul.lo.s32 	%r31, %r74, %r18;
+	cvt.s64.s32 	%rd14, %r31;
+	add.s64 	%rd15, %rd14, %rd2;
+	shl.b64 	%rd16, %rd15, 1;
+	add.s64 	%rd17, %rd8, %rd16;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r32, %r33, %r34, %r35}, [%rd17], %r18;
+	wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f82, %f83, %f84, %f85, %f86, %f87, %f88, %f89}, {%r27, %r28, %r29, %r30}, {%r32, %r33, %r34, %r35}, {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138};
+	add.s32 	%r36, %r74, 16;
+	cvt.s64.s32 	%rd18, %r36;
+	add.s64 	%rd19, %rd18, %rd1;
+	shl.b64 	%rd20, %rd19, 1;
+	add.s64 	%rd21, %rd7, %rd20;
+	wmma.load.a.sync.aligned.row.m16n16k16.bf16 	{%r37, %r38, %r39, %r40}, [%rd21], %r17;
+	add.s64 	%rd22, %rd17, %rd3;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r41, %r42, %r43, %r44}, [%rd22], %r18;
+	wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f90, %f91, %f92, %f93, %f94, %f95, %f96, %f97}, {%r37, %r38, %r39, %r40}, {%r41, %r42, %r43, %r44}, {%f82, %f83, %f84, %f85, %f86, %f87, %f88, %f89};
+	add.s32 	%r45, %r74, 32;
+	cvt.s64.s32 	%rd23, %r45;
+	add.s64 	%rd24, %rd23, %rd1;
+	shl.b64 	%rd25, %rd24, 1;
+	add.s64 	%rd26, %rd7, %rd25;
+	wmma.load.a.sync.aligned.row.m16n16k16.bf16 	{%r46, %r47, %r48, %r49}, [%rd26], %r17;
+	add.s64 	%rd27, %rd22, %rd3;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r50, %r51, %r52, %r53}, [%rd27], %r18;
+	wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f98, %f99, %f100, %f101, %f102, %f103, %f104, %f105}, {%r46, %r47, %r48, %r49}, {%r50, %r51, %r52, %r53}, {%f90, %f91, %f92, %f93, %f94, %f95, %f96, %f97};
+	add.s32 	%r54, %r74, 48;
+	cvt.s64.s32 	%rd28, %r54;
+	add.s64 	%rd29, %rd28, %rd1;
+	shl.b64 	%rd30, %rd29, 1;
+	add.s64 	%rd31, %rd7, %rd30;
+	wmma.load.a.sync.aligned.row.m16n16k16.bf16 	{%r55, %r56, %r57, %r58}, [%rd31], %r17;
+	add.s64 	%rd32, %rd27, %rd3;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r59, %r60, %r61, %r62}, [%rd32], %r18;
+	wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138}, {%r55, %r56, %r57, %r58}, {%r59, %r60, %r61, %r62}, {%f98, %f99, %f100, %f101, %f102, %f103, %f104, %f105};
+	add.s32 	%r74, %r74, 64;
+	add.s32 	%r73, %r73, -4;
+	setp.ne.s32 	%p3, %r73, 0;
+	@%p3 bra 	$L__BB0_4;
+
+$L__BB0_5:
+	setp.eq.s32 	%p4, %r76, 0;
+	@%p4 bra 	$L__BB0_8;
+
+	mul.lo.s32 	%r75, %r74, %r18;
+	shl.b32 	%r12, %r18, 4;
+	cvt.s64.s32 	%rd33, %r74;
+	add.s64 	%rd34, %rd33, %rd1;
+	shl.b64 	%rd35, %rd34, 1;
+	add.s64 	%rd46, %rd7, %rd35;
+
+$L__BB0_7:
+	.pragma "nounroll";
+	wmma.load.a.sync.aligned.row.m16n16k16.bf16 	{%r63, %r64, %r65, %r66}, [%rd46], %r17;
+	cvt.s64.s32 	%rd36, %r75;
+	add.s64 	%rd37, %rd36, %rd2;
+	shl.b64 	%rd38, %rd37, 1;
+	add.s64 	%rd39, %rd8, %rd38;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r67, %r68, %r69, %r70}, [%rd39], %r18;
+	wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138}, {%r63, %r64, %r65, %r66}, {%r67, %r68, %r69, %r70}, {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138};
+	add.s32 	%r75, %r75, %r12;
+	add.s64 	%rd46, %rd46, 32;
+	add.s32 	%r76, %r76, -1;
+	setp.ne.s32 	%p5, %r76, 0;
+	@%p5 bra 	$L__BB0_7;
+	bra.uni 	$L__BB0_8;
+
+$L__BB0_1:
+	mov.f32 	%f138, 0f00000000;
+	mov.f32 	%f139, %f138;
+	mov.f32 	%f140, %f138;
+	mov.f32 	%f141, %f138;
+	mov.f32 	%f142, %f138;
+	mov.f32 	%f143, %f138;
+	mov.f32 	%f144, %f138;
+	mov.f32 	%f145, %f138;
+
+$L__BB0_8:
+	mul.lo.s32 	%r71, %r1, %r18;
+	cvt.s64.s32 	%rd40, %r71;
+	cvt.s64.s32 	%rd41, %r2;
+	add.s64 	%rd42, %rd40, %rd41;
+	cvta.to.global.u64 	%rd43, %rd9;
+	shl.b64 	%rd44, %rd42, 2;
+	add.s64 	%rd45, %rd43, %rd44;
+	wmma.store.d.sync.aligned.row.m16n16k16.global.f32 	[%rd45], {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138}, %r18;
+	ret;
+
+}
+	// .globl	matmul_transb_mma_backward_b
+.visible .entry matmul_transb_mma_backward_b(
+	.param .u64 matmul_transb_mma_backward_b_param_0,
+	.param .u64 matmul_transb_mma_backward_b_param_1,
+	.param .u64 matmul_transb_mma_backward_b_param_2,
+	.param .u32 matmul_transb_mma_backward_b_param_3,
+	.param .u32 matmul_transb_mma_backward_b_param_4,
+	.param .u32 matmul_transb_mma_backward_b_param_5
+)
+{
+	.reg .pred 	%p<6>;
+	.reg .f32 	%f<146>;
+	.reg .b32 	%r<83>;
+	.reg .b64 	%rd<36>;
+
+
+	ld.param.u64 	%rd5, [matmul_transb_mma_backward_b_param_0];
+	ld.param.u64 	%rd6, [matmul_transb_mma_backward_b_param_1];
+	ld.param.u64 	%rd7, [matmul_transb_mma_backward_b_param_2];
+	ld.param.u32 	%r21, [matmul_transb_mma_backward_b_param_3];
+	ld.param.u32 	%r22, [matmul_transb_mma_backward_b_param_4];
+	ld.param.u32 	%r23, [matmul_transb_mma_backward_b_param_5];
+	mov.u32 	%r24, %ctaid.x;
+	mov.u32 	%r25, %ctaid.y;
+	shl.b32 	%r1, %r25, 4;
+	shl.b32 	%r2, %r24, 4;
+	setp.gt.s32 	%p1, %r21, 0;
+	@%p1 bra 	$L__BB1_2;
+	bra.uni 	$L__BB1_1;
+
+$L__BB1_2:
+	cvt.s64.s32 	%rd1, %r1;
+	cvt.s64.s32 	%rd2, %r2;
+	add.s32 	%r27, %r21, -1;
+	shr.u32 	%r28, %r27, 4;
+	add.s32 	%r3, %r28, 1;
+	and.b32  	%r82, %r3, 3;
+	setp.lt.u32 	%p2, %r27, 48;
+	mov.u32 	%r79, 0;
+	mov.f32 	%f138, 0f00000000;
+	mov.f32 	%f139, %f138;
+	mov.f32 	%f140, %f138;
+	mov.f32 	%f141, %f138;
+	mov.f32 	%f142, %f138;
+	mov.f32 	%f143, %f138;
+	mov.f32 	%f144, %f138;
+	mov.f32 	%f145, %f138;
+	@%p2 bra 	$L__BB1_5;
+
+	sub.s32 	%r78, %r3, %r82;
+	shl.b32 	%r30, %r22, 4;
+	mul.wide.s32 	%rd3, %r30, 2;
+	shl.b32 	%r31, %r23, 4;
+	mul.wide.s32 	%rd4, %r31, 2;
+	mov.u32 	%r79, 0;
+	mov.f32 	%f138, 0f00000000;
+
+$L__BB1_4:
+	mul.lo.s32 	%r32, %r79, %r22;
+	cvt.s64.s32 	%rd8, %r32;
+	add.s64 	%rd9, %rd8, %rd1;
+	shl.b64 	%rd10, %rd9, 1;
+	add.s64 	%rd11, %rd6, %rd10;
+	wmma.load.a.sync.aligned.col.m16n16k16.bf16 	{%r33, %r34, %r35, %r36}, [%rd11], %r22;
+	mul.lo.s32 	%r37, %r79, %r23;
+	cvt.s64.s32 	%rd12, %r37;
+	add.s64 	%rd13, %rd12, %rd2;
+	shl.b64 	%rd14, %rd13, 1;
+	add.s64 	%rd15, %rd5, %rd14;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r38, %r39, %r40, %r41}, [%rd15], %r23;
+	wmma.mma.sync.aligned.col.row.m16n16k16.f32.bf16.bf16.f32 {%f82, %f83, %f84, %f85, %f86, %f87, %f88, %f89}, {%r33, %r34, %r35, %r36}, {%r38, %r39, %r40, %r41}, {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138};
+	add.s64 	%rd16, %rd11, %rd3;
+	wmma.load.a.sync.aligned.col.m16n16k16.bf16 	{%r42, %r43, %r44, %r45}, [%rd16], %r22;
+	add.s64 	%rd17, %rd15, %rd4;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r46, %r47, %r48, %r49}, [%rd17], %r23;
+	wmma.mma.sync.aligned.col.row.m16n16k16.f32.bf16.bf16.f32 {%f90, %f91, %f92, %f93, %f94, %f95, %f96, %f97}, {%r42, %r43, %r44, %r45}, {%r46, %r47, %r48, %r49}, {%f82, %f83, %f84, %f85, %f86, %f87, %f88, %f89};
+	add.s64 	%rd18, %rd16, %rd3;
+	wmma.load.a.sync.aligned.col.m16n16k16.bf16 	{%r50, %r51, %r52, %r53}, [%rd18], %r22;
+	add.s64 	%rd19, %rd17, %rd4;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r54, %r55, %r56, %r57}, [%rd19], %r23;
+	wmma.mma.sync.aligned.col.row.m16n16k16.f32.bf16.bf16.f32 {%f98, %f99, %f100, %f101, %f102, %f103, %f104, %f105}, {%r50, %r51, %r52, %r53}, {%r54, %r55, %r56, %r57}, {%f90, %f91, %f92, %f93, %f94, %f95, %f96, %f97};
+	add.s64 	%rd20, %rd18, %rd3;
+	wmma.load.a.sync.aligned.col.m16n16k16.bf16 	{%r58, %r59, %r60, %r61}, [%rd20], %r22;
+	add.s64 	%rd21, %rd19, %rd4;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r62, %r63, %r64, %r65}, [%rd21], %r23;
+	wmma.mma.sync.aligned.col.row.m16n16k16.f32.bf16.bf16.f32 {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138}, {%r58, %r59, %r60, %r61}, {%r62, %r63, %r64, %r65}, {%f98, %f99, %f100, %f101, %f102, %f103, %f104, %f105};
+	add.s32 	%r79, %r79, 64;
+	add.s32 	%r78, %r78, -4;
+	setp.ne.s32 	%p3, %r78, 0;
+	@%p3 bra 	$L__BB1_4;
+
+$L__BB1_5:
+	setp.eq.s32 	%p4, %r82, 0;
+	@%p4 bra 	$L__BB1_8;
+
+	mul.lo.s32 	%r81, %r79, %r23;
+	shl.b32 	%r12, %r23, 4;
+	mul.lo.s32 	%r80, %r79, %r22;
+	shl.b32 	%r14, %r22, 4;
+
+$L__BB1_7:
+	.pragma "nounroll";
+	cvt.s64.s32 	%rd22, %r80;
+	add.s64 	%rd23, %rd22, %rd1;
+	shl.b64 	%rd24, %rd23, 1;
+	add.s64 	%rd25, %rd6, %rd24;
+	wmma.load.a.sync.aligned.col.m16n16k16.bf16 	{%r66, %r67, %r68, %r69}, [%rd25], %r22;
+	cvt.s64.s32 	%rd26, %r81;
+	add.s64 	%rd27, %rd26, %rd2;
+	shl.b64 	%rd28, %rd27, 1;
+	add.s64 	%rd29, %rd5, %rd28;
+	wmma.load.b.sync.aligned.row.m16n16k16.bf16 	{%r70, %r71, %r72, %r73}, [%rd29], %r23;
+	wmma.mma.sync.aligned.col.row.m16n16k16.f32.bf16.bf16.f32 {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138}, {%r66, %r67, %r68, %r69}, {%r70, %r71, %r72, %r73}, {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138};
+	add.s32 	%r81, %r81, %r12;
+	add.s32 	%r80, %r80, %r14;
+	add.s32 	%r82, %r82, -1;
+	setp.ne.s32 	%p5, %r82, 0;
+	@%p5 bra 	$L__BB1_7;
+	bra.uni 	$L__BB1_8;
+
+$L__BB1_1:
+	mov.f32 	%f138, 0f00000000;
+	mov.f32 	%f139, %f138;
+	mov.f32 	%f140, %f138;
+	mov.f32 	%f141, %f138;
+	mov.f32 	%f142, %f138;
+	mov.f32 	%f143, %f138;
+	mov.f32 	%f144, %f138;
+	mov.f32 	%f145, %f138;
+
+$L__BB1_8:
+	mov.u32 	%r76, %ctaid.y;
+	shl.b32 	%r75, %r76, 4;
+	mul.lo.s32 	%r74, %r75, %r23;
+	cvt.s64.s32 	%rd30, %r74;
+	cvt.s64.s32 	%rd31, %r2;
+	add.s64 	%rd32, %rd30, %rd31;
+	cvta.to.global.u64 	%rd33, %rd7;
+	shl.b64 	%rd34, %rd32, 2;
+	add.s64 	%rd35, %rd33, %rd34;
+	wmma.store.d.sync.aligned.row.m16n16k16.global.f32 	[%rd35], {%f145, %f144, %f143, %f142, %f141, %f140, %f139, %f138}, %r23;
+	ret;
+
+}
+

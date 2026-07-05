@@ -35,7 +35,20 @@ def main() -> None:
     pack_bf16(b).tofile(ROOT / "mma_B_bf16.bin")
     c.tofile(ROOT / "mma_ref.bin")
     (ROOT / "mma_dims.txt").write_text(f"{M} {K} {N}\n")
-    print(f"mma fixture: M={M} K={K} N={N} ref_max={float(np.abs(c).max()):.4f}")
+
+    # backward fixtures: given forward C[M,N]=A@B^T, an upstream grad dC[M,N] and
+    # dA[M,K]=dC@B (backward_a), dB[N,K]=dC^T@A (backward_b), fp32-accumulated.
+    dc = rng.standard_normal((M, N)).astype(np.float32)
+    dc_bf16 = to_bf16(dc)
+    da = (dc_bf16.astype(np.float32) @ b_bf16.astype(np.float32)).astype(np.float32)
+    db = (dc_bf16.astype(np.float32).T @ a_bf16.astype(np.float32)).astype(np.float32)
+    pack_bf16(dc).tofile(ROOT / "mma_dC_bf16.bin")
+    da.tofile(ROOT / "mma_bwd_a_ref.bin")
+    db.tofile(ROOT / "mma_bwd_b_ref.bin")
+    print(
+        f"mma fixture: M={M} K={K} N={N} ref_max={float(np.abs(c).max()):.4f} "
+        f"dA_max={float(np.abs(da).max()):.4f} dB_max={float(np.abs(db).max()):.4f}"
+    )
 
 
 if __name__ == "__main__":
