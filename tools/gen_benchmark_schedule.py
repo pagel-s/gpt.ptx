@@ -1286,6 +1286,11 @@ SCHEDULE_CASES = [
         target_param_data_ratio=8.0,
         device_batch_size=16,
         world_size=8,
+        # feed the real per-microstep backward gradients (like the accum4
+        # profile) rather than the 0.5x-scaled fixture placeholder, so the
+        # reduction consumes the runtime's microstep_<m>_rank_<r> images and
+        # no base gradient image is required.
+        real_gradient_contributions=True,
     ),
 ]
 
