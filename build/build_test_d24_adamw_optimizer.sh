@@ -5,6 +5,15 @@ BENCHMARK_PREFIX="${BENCHMARK_PREFIX:-nanochat_d24_speedrun}"
 D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
 D24_ADAMW_CARRY_STATE="${D24_ADAMW_CARRY_STATE:-0}"
 D24_ADAMW_STEP="${D24_ADAMW_STEP:-1}"
+D24_ADAMW_RESIDENT_STEPS="${D24_ADAMW_RESIDENT_STEPS:-1}"
+RESIDENT_DEFINES=()
+if [ "${D24_ADAMW_RESIDENT_STEPS}" -gt 1 ] 2>/dev/null; then
+  RESIDENT_DEFINES+=("-DADAMW_RESIDENT_STEPS=${D24_ADAMW_RESIDENT_STEPS}")
+  # the resident binary applies N steps internally; the per-step Python checker
+  # models a single step, so its correctness is asserted by the sibling
+  # resident-vs-sequential byte-diff harness instead.
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
 ADAMW_CHECKPOINT_PATH="tests/benchmark_schedule/d24_adamw_optimizer_checkpoint_f32.bin"
 ADAMW_NEXT_CHECKPOINT_PATH="tests/benchmark_schedule/d24_adamw_optimizer_checkpoint_next_f32.bin"
 OPTIMIZER_SCHEDULE_BIN_PATH="tests/benchmark_schedule/${BENCHMARK_PREFIX}_optimizer_schedule_f32.bin"
@@ -136,6 +145,7 @@ nasm -Iasm/ -f elf64 \
   "-DADAMW_SEED_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_adamw_seed_grad_f32.bin\"" \
   "-DADAMW_SEED_ZERO_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_adamw_seed_zero_f32.bin\"" \
   "${ADAMW_CARRY_DEFINES[@]}" \
+  "${RESIDENT_DEFINES[@]}" \
   tests/test_d24_adamw_optimizer.asm -o build/test_d24_adamw_optimizer.o
 ld build/sys.o build/cuda.o build/test_d24_adamw_optimizer.o -lcuda \
   -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_d24_adamw_optimizer
