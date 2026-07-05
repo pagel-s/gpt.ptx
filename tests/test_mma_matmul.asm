@@ -21,9 +21,11 @@ section .data
     ptx_src incbin "ptx/kernels.ptx"
     db 0
     mma_name db "matmul_transb_mma", 0
+    strip_name db "matmul_transb_mma_strip", 0
     a_in incbin "tests/golden/mma_A_bf16.bin"
     b_in incbin "tests/golden/mma_B_bf16.bin"
     out_file db "tests/golden/mma_gpu.bin", 0
+    strip_out_file db "tests/golden/mma_strip_gpu.bin", 0
 
 section .bss
     cu_device resq 1
@@ -115,6 +117,54 @@ _start:
     mov rdx, C_BYTES
     call cuda_memcpy_dtoh
     mov rdi, out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_out]
+    mov rdx, C_BYTES
+    call sys_write
+    mov rdi, [fd]
+    call sys_close
+
+    ; --- strip kernel: same inputs, 16x64 output tiles, verify separately ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [strip_name]
+    call cuda_module_get_function
+    lea rax, [d_a]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_b]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_c]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [dim_m]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [dim_k]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [dim_n]
+    mov [kernel_args + 5 * 8], rax
+    mov rdi, [cu_func]
+    mov rsi, (MMA_N + 63) / 64       ; grid.x = N/64 (4 col-tiles per warp)
+    mov rdx, (MMA_M + 15) / 16       ; grid.y = M tiles
+    mov rcx, 1
+    mov r8, 32                       ; one warp
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [h_out]
+    mov rsi, [d_c]
+    mov rdx, C_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, strip_out_file
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
     call sys_open

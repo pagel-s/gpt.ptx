@@ -7426,3 +7426,131 @@ $L_mma_store:
 $L_mma_ret:
     ret;
 }
+
+// 2j4. A-stationary register-blocked wmma bf16 matmul: each warp computes a
+// 16 x 64 output tile (4 column sub-tiles) from one A row-tile, loading the A
+// fragment once per K-step and reusing it across 4 B fragments -> ~4x less A
+// global traffic than matmul_transb_mma. C[M,N]=A[M,K]@B[N,K]^T, fp32 accum.
+// Launch: block=(32,1,1), grid=(ceil(N/64), ceil(M/16)). Per-column-tile
+// bounds guards handle N not divisible by 64; M must be a multiple of 16.
+.visible .entry matmul_transb_mma_strip(
+    .param .u64 A,
+    .param .u64 B,
+    .param .u64 C_out,
+    .param .u32 M,
+    .param .u32 K,
+    .param .u32 N_mat
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<40>;
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [B];
+    ld.param.u64 %rd3, [C_out];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [K];
+    ld.param.u32 %r3, [N_mat];
+
+    mov.u32 %r4, %ctaid.y;
+    shl.b32 %r5, %r4, 4;         // row_tile = ctaid.y*16
+    setp.ge.s32 %p1, %r5, %r1;
+    @%p1 bra $L_strip_ret;
+    mov.u32 %r6, %ctaid.x;
+    shl.b32 %r7, %r6, 6;         // col_base = ctaid.x*64
+
+    mul.lo.s32 %r8, %r5, %r2;    // A walking ptr = A + row_tile*K*2
+    mul.wide.s32 %rd4, %r8, 2;
+    add.s64 %rd5, %rd1, %rd4;
+
+    setp.lt.s32 %p2, %r7, %r3;   // col0 valid
+    mul.lo.s32 %r9, %r7, %r2;
+    mul.wide.s32 %rd6, %r9, 2;
+    add.s64 %rd10, %rd2, %rd6;   // B0 walking
+
+    add.s32 %r10, %r7, 16;       // col1
+    setp.lt.s32 %p3, %r10, %r3;
+    mul.lo.s32 %r11, %r10, %r2;
+    mul.wide.s32 %rd7, %r11, 2;
+    add.s64 %rd11, %rd2, %rd7;
+
+    add.s32 %r12, %r7, 32;       // col2
+    setp.lt.s32 %p4, %r12, %r3;
+    mul.lo.s32 %r13, %r12, %r2;
+    mul.wide.s32 %rd8, %r13, 2;
+    add.s64 %rd12, %rd2, %rd8;
+
+    add.s32 %r14, %r7, 48;       // col3
+    setp.lt.s32 %p5, %r14, %r3;
+    mul.lo.s32 %r15, %r14, %r2;
+    mul.wide.s32 %rd9, %r15, 2;
+    add.s64 %rd13, %rd2, %rd9;
+
+    mov.f32 %f1,0f00000000;  mov.f32 %f2,0f00000000;  mov.f32 %f3,0f00000000;  mov.f32 %f4,0f00000000;
+    mov.f32 %f5,0f00000000;  mov.f32 %f6,0f00000000;  mov.f32 %f7,0f00000000;  mov.f32 %f8,0f00000000;
+    mov.f32 %f9,0f00000000;  mov.f32 %f10,0f00000000; mov.f32 %f11,0f00000000; mov.f32 %f12,0f00000000;
+    mov.f32 %f13,0f00000000; mov.f32 %f14,0f00000000; mov.f32 %f15,0f00000000; mov.f32 %f16,0f00000000;
+    mov.f32 %f17,0f00000000; mov.f32 %f18,0f00000000; mov.f32 %f19,0f00000000; mov.f32 %f20,0f00000000;
+    mov.f32 %f21,0f00000000; mov.f32 %f22,0f00000000; mov.f32 %f23,0f00000000; mov.f32 %f24,0f00000000;
+    mov.f32 %f25,0f00000000; mov.f32 %f26,0f00000000; mov.f32 %f27,0f00000000; mov.f32 %f28,0f00000000;
+    mov.f32 %f29,0f00000000; mov.f32 %f30,0f00000000; mov.f32 %f31,0f00000000; mov.f32 %f32,0f00000000;
+
+    mov.u32 %r20, 0;            // k
+$L_strip_k:
+    setp.ge.s32 %p6, %r20, %r2;
+    @%p6 bra $L_strip_store;
+    wmma.load.a.sync.aligned.row.m16n16k16.bf16 {%r24,%r25,%r26,%r27}, [%rd5], %r2;
+    @!%p2 bra $L_strip_k1;
+    wmma.load.b.sync.aligned.col.m16n16k16.bf16 {%r28,%r29,%r30,%r31}, [%rd10], %r2;
+    wmma.mma.sync.aligned.row.col.m16n16k16.f32.bf16.bf16.f32 {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8}, {%r24,%r25,%r26,%r27}, {%r28,%r29,%r30,%r31}, {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8};
+$L_strip_k1:
+    @!%p3 bra $L_strip_k2;
+    wmma.load.b.sync.aligned.col.m16n16k16.bf16 {%r28,%r29,%r30,%r31}, [%rd11], %r2;
+    wmma.mma.sync.aligned.row.col.m16n16k16.f32.bf16.bf16.f32 {%f9,%f10,%f11,%f12,%f13,%f14,%f15,%f16}, {%r24,%r25,%r26,%r27}, {%r28,%r29,%r30,%r31}, {%f9,%f10,%f11,%f12,%f13,%f14,%f15,%f16};
+$L_strip_k2:
+    @!%p4 bra $L_strip_k3;
+    wmma.load.b.sync.aligned.col.m16n16k16.bf16 {%r28,%r29,%r30,%r31}, [%rd12], %r2;
+    wmma.mma.sync.aligned.row.col.m16n16k16.f32.bf16.bf16.f32 {%f17,%f18,%f19,%f20,%f21,%f22,%f23,%f24}, {%r24,%r25,%r26,%r27}, {%r28,%r29,%r30,%r31}, {%f17,%f18,%f19,%f20,%f21,%f22,%f23,%f24};
+$L_strip_k3:
+    @!%p5 bra $L_strip_kadv;
+    wmma.load.b.sync.aligned.col.m16n16k16.bf16 {%r28,%r29,%r30,%r31}, [%rd13], %r2;
+    wmma.mma.sync.aligned.row.col.m16n16k16.f32.bf16.bf16.f32 {%f25,%f26,%f27,%f28,%f29,%f30,%f31,%f32}, {%r24,%r25,%r26,%r27}, {%r28,%r29,%r30,%r31}, {%f25,%f26,%f27,%f28,%f29,%f30,%f31,%f32};
+$L_strip_kadv:
+    add.s64 %rd5, %rd5, 32;
+    add.s64 %rd10, %rd10, 32;
+    add.s64 %rd11, %rd11, 32;
+    add.s64 %rd12, %rd12, 32;
+    add.s64 %rd13, %rd13, 32;
+    add.s32 %r20, %r20, 16;
+    bra $L_strip_k;
+
+$L_strip_store:
+    mul.lo.s32 %r21, %r5, %r3;   // row_tile*N
+    @!%p2 bra $L_strip_s1;
+    add.s32 %r22, %r21, %r7;
+    mul.wide.s32 %rd14, %r22, 4;
+    add.s64 %rd15, %rd3, %rd14;
+    wmma.store.d.sync.aligned.row.m16n16k16.global.f32 [%rd15], {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8}, %r3;
+$L_strip_s1:
+    @!%p3 bra $L_strip_s2;
+    add.s32 %r22, %r21, %r10;
+    mul.wide.s32 %rd14, %r22, 4;
+    add.s64 %rd15, %rd3, %rd14;
+    wmma.store.d.sync.aligned.row.m16n16k16.global.f32 [%rd15], {%f9,%f10,%f11,%f12,%f13,%f14,%f15,%f16}, %r3;
+$L_strip_s2:
+    @!%p4 bra $L_strip_s3;
+    add.s32 %r22, %r21, %r12;
+    mul.wide.s32 %rd14, %r22, 4;
+    add.s64 %rd15, %rd3, %rd14;
+    wmma.store.d.sync.aligned.row.m16n16k16.global.f32 [%rd15], {%f17,%f18,%f19,%f20,%f21,%f22,%f23,%f24}, %r3;
+$L_strip_s3:
+    @!%p5 bra $L_strip_ret;
+    add.s32 %r22, %r21, %r14;
+    mul.wide.s32 %rd14, %r22, 4;
+    add.s64 %rd15, %rd3, %rd14;
+    wmma.store.d.sync.aligned.row.m16n16k16.global.f32 [%rd15], {%f25,%f26,%f27,%f28,%f29,%f30,%f31,%f32}, %r3;
+$L_strip_ret:
+    ret;
+}

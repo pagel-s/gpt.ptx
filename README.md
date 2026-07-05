@@ -30,8 +30,11 @@ hardware.
   held-out validation pass averaged over multiple val windows.
 - **Generation** — in-runtime top-k / temperature sampling and an **incremental
   KV-cache decode** path (prefill once, one single-row forward per new token).
-- **Tensor cores** — a `wmma` bf16 matmul kernel (fp32 accumulation) ~9.5×
-  faster than the scalar tiled kernel, wired into the bf16 forward path.
+- **Tensor cores** — `wmma` bf16 matmul kernels (fp32 accumulation): a
+  one-warp-per-tile kernel ~9.5× over the scalar tiled kernel, and an
+  A-stationary register-blocked variant ~12.9× over scalar (each warp reuses
+  one A fragment across four output column-tiles). Wired into the bf16 LM-head
+  forward.
 - **Data** — a runtime-owned dataloader with a global cursor that rotates across
   **multiple token shards**, straddling shard boundaries.
 - **Lean mode** — skips verification-only probe writes for faster training

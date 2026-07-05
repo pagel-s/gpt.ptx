@@ -27,12 +27,15 @@ section .data
     name_f32 db "matmul_transb", 0
     name_bf16 db "matmul_transb_bf16", 0
     name_mma db "matmul_transb_mma", 0
+    name_strip db "matmul_transb_mma_strip", 0
     msg_f32 db "f32_tiled_ns="
     msg_f32_len equ $ - msg_f32
     msg_bf16 db "bf16_scalar_ns="
     msg_bf16_len equ $ - msg_bf16
     msg_mma db "bf16_mma_ns="
     msg_mma_len equ $ - msg_mma
+    msg_strip db "bf16_mma_strip_ns="
+    msg_strip_len equ $ - msg_strip
 
 section .bss
     cu_device resq 1
@@ -132,6 +135,20 @@ _start:
     call bench_kernel
     lea rdi, [msg_mma]
     mov rsi, msg_mma_len
+    call print_elapsed
+
+    ; --- bf16 tensor-core A-stationary strip: warp per 16x64 tile ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [name_strip]
+    call cuda_module_get_function
+    mov r14, (BM_N + 63) / 64
+    mov r15, (BM_M + 15) / 16
+    mov r13, 32
+    mov r12, 1
+    call bench_kernel
+    lea rdi, [msg_strip]
+    mov rsi, msg_strip_len
     call print_elapsed
 
     mov rdi, 0
