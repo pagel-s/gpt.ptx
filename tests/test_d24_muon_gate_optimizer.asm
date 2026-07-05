@@ -52,6 +52,7 @@ extern sys_print
 %define SCHEDULE_FIELDS 7
 %define SCHEDULE_GROUPS 10
 %define SCHEDULE_GROUP_BYTES (SCHEDULE_FIELDS * 4)
+%define SCHEDULE_STEP_BYTES (SCHEDULE_GROUPS * SCHEDULE_GROUP_BYTES)
 %ifndef GROUP_ID
 %define GROUP_ID 6
 %endif
@@ -115,7 +116,18 @@ section .data
     large_momentum_out_file db "tests/benchmark_schedule/d24_muon_large_momentum_gpu_f32.bin", 0
     large_second_out_file db "tests/benchmark_schedule/d24_muon_large_second_gpu_f32.bin", 0
     large_update_out_file db "tests/benchmark_schedule/d24_muon_large_update_gpu_f32.bin", 0
+    muon_step_file db "tests/benchmark_schedule/d24_muon_step_i64.bin", 0
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    ; multi-step carry: read prior param+momentum+second from this checkpoint
+    ; instead of the frontier source / zeros, so momentum accumulates across
+    ; steps (the base path zeros momentum every step -> single-step-from-zero).
+    carried_checkpoint_in_file db MUON_CARRIED_CHECKPOINT_BIN, 0
+%endif
+%ifdef MUON_CHECKPOINT_OUT_BIN
+    checkpoint_out_file db MUON_CHECKPOINT_OUT_BIN, 0
+%else
     checkpoint_out_file db "tests/benchmark_schedule/d24_muon_gate_optimizer_checkpoint_f32.bin", 0
+%endif
 
 section .bss
     cu_device resd 1
@@ -139,6 +151,15 @@ section .bss
     gradient_fd resq 1
     output_fd resq 1
     checkpoint_fd resq 1
+    muon_step_value resq 1
+    schedule_step_base resq 1
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    checkpoint_in_fd resq 1
+    h_moment resb GATE_BYTES
+    h_second_carry resb FACTOR_BYTES
+    h_large_moment resb MAX_BYTES
+    h_large_second_carry resb MAX_FACTOR_BYTES
+%endif
     current_row resq 1
     current_value_bytes resq 1
     current_factor_bytes resq 1
@@ -294,13 +315,52 @@ _start:
     jl fail
     mov [checkpoint_fd], rax
 
-    mov eax, [optimizer_schedule_in + GROUP_ID * SCHEDULE_GROUP_BYTES + 0]
+    ; select the optimizer schedule step (missing step file => step 1 => base 0,
+    ; byte-identical to the original single-step behaviour)
+    mov rdi, muon_step_file
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    test rax, rax
+    js .muon_step_default
+    mov r15, rax
+    mov rdi, rax
+    lea rsi, [muon_step_value]
+    mov rdx, 8
+    xor rcx, rcx
+    call sys_pread
+    cmp rax, 8
+    jne fail
+    mov rdi, r15
+    call sys_close
+    cmp qword [muon_step_value], 1
+    jl fail
+    jmp .muon_step_ready
+.muon_step_default:
+    mov qword [muon_step_value], 1
+.muon_step_ready:
+    mov rax, [muon_step_value]
+    dec rax
+    imul rax, SCHEDULE_STEP_BYTES
+    mov [schedule_step_base], rax
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    mov rdi, carried_checkpoint_in_file
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [checkpoint_in_fd], rax
+%endif
+
+    mov rbx, [schedule_step_base]
+    mov eax, [optimizer_schedule_in + rbx + GROUP_ID * SCHEDULE_GROUP_BYTES + 0]
     mov [muon_lr_bits], rax
-    mov eax, [optimizer_schedule_in + GROUP_ID * SCHEDULE_GROUP_BYTES + 4]
+    mov eax, [optimizer_schedule_in + rbx + GROUP_ID * SCHEDULE_GROUP_BYTES + 4]
     mov [muon_momentum_bits], rax
-    mov eax, [optimizer_schedule_in + GROUP_ID * SCHEDULE_GROUP_BYTES + 8]
+    mov eax, [optimizer_schedule_in + rbx + GROUP_ID * SCHEDULE_GROUP_BYTES + 8]
     mov [muon_beta2_bits], rax
-    mov eax, [optimizer_schedule_in + GROUP_ID * SCHEDULE_GROUP_BYTES + 16]
+    mov eax, [optimizer_schedule_in + rbx + GROUP_ID * SCHEDULE_GROUP_BYTES + 16]
     mov [muon_weight_decay_bits], rax
 
     mov qword [current_row], 0
@@ -327,11 +387,20 @@ _start:
     cmp qword [gate_plan_in + r14 + PLAN_VARIANCE_TALL * 8], GATE_VARIANCE_TALL
     jne fail
 
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    ; carry: param comes from the prior checkpoint (stored at GRADIENT_OFFSET)
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_param]
+    mov rdx, GATE_BYTES
+    mov rcx, [gate_plan_in + r14 + PLAN_GRADIENT_OFFSET * 8]
+    call sys_pread
+%else
     mov rdi, [source_fd]
     lea rsi, [h_param]
     mov rdx, GATE_BYTES
     mov rcx, [gate_plan_in + r14 + PLAN_SOURCE_OFFSET * 8]
     call sys_pread
+%endif
     cmp rax, GATE_BYTES
     jne fail
     mov r15, [current_row]
@@ -353,6 +422,31 @@ _start:
     lea rsi, [h_grad]
     mov rdx, GATE_BYTES
     call cuda_memcpy_htod
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    ; carry: momentum + factored second from the prior checkpoint
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_moment]
+    mov rdx, GATE_BYTES
+    mov rcx, [gate_plan_in + r14 + PLAN_MOMENTUM_OFFSET * 8]
+    call sys_pread
+    cmp rax, GATE_BYTES
+    jne fail
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_second_carry]
+    mov rdx, FACTOR_BYTES
+    mov rcx, [gate_plan_in + r14 + PLAN_SECOND_OFFSET * 8]
+    call sys_pread
+    cmp rax, FACTOR_BYTES
+    jne fail
+    mov rdi, [d_ptrs + 16]
+    lea rsi, [h_moment]
+    mov rdx, GATE_BYTES
+    call cuda_memcpy_htod
+    mov rdi, [d_ptrs + 24]
+    lea rsi, [h_second_carry]
+    mov rdx, FACTOR_BYTES
+    call cuda_memcpy_htod
+%else
     mov rdi, [d_ptrs + 16]
     lea rsi, [h_zero]
     mov rdx, GATE_BYTES
@@ -361,6 +455,7 @@ _start:
     lea rsi, [h_zero]
     mov rdx, FACTOR_BYTES
     call cuda_memcpy_htod
+%endif
 
     MUON_RUN_STEP GATE_DIM0, GATE_DIM1, GATE_POLAR_TALL, GATE_VARIANCE_TALL
 
@@ -471,11 +566,19 @@ _start:
     jne fail
     cmp qword [matrix_plan_in + PLAN_VARIANCE_TALL * 8], 1
     jne fail
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_large_param]
+    mov rdx, LARGE_BYTES
+    mov rcx, [matrix_plan_in + PLAN_GRADIENT_OFFSET * 8]
+    call sys_pread
+%else
     mov rdi, [source_fd]
     lea rsi, [h_large_param]
     mov rdx, LARGE_BYTES
     mov rcx, [matrix_plan_in + PLAN_SOURCE_OFFSET * 8]
     call sys_pread
+%endif
     cmp rax, LARGE_BYTES
     jne fail
     mov rdi, [gradient_fd]
@@ -493,6 +596,30 @@ _start:
     lea rsi, [h_large_grad]
     mov rdx, LARGE_BYTES
     call cuda_memcpy_htod
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_large_moment]
+    mov rdx, LARGE_BYTES
+    mov rcx, [matrix_plan_in + PLAN_MOMENTUM_OFFSET * 8]
+    call sys_pread
+    cmp rax, LARGE_BYTES
+    jne fail
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_large_second_carry]
+    mov rdx, LARGE_FACTOR_BYTES
+    mov rcx, [matrix_plan_in + PLAN_SECOND_OFFSET * 8]
+    call sys_pread
+    cmp rax, LARGE_FACTOR_BYTES
+    jne fail
+    mov rdi, [d_ptrs + 16]
+    lea rsi, [h_large_moment]
+    mov rdx, LARGE_BYTES
+    call cuda_memcpy_htod
+    mov rdi, [d_ptrs + 24]
+    lea rsi, [h_large_second_carry]
+    mov rdx, LARGE_FACTOR_BYTES
+    call cuda_memcpy_htod
+%else
     mov rdi, [d_ptrs + 16]
     lea rsi, [h_large_zero]
     mov rdx, LARGE_BYTES
@@ -501,6 +628,7 @@ _start:
     lea rsi, [h_large_zero]
     mov rdx, LARGE_FACTOR_BYTES
     call cuda_memcpy_htod
+%endif
 
     MUON_RUN_STEP LARGE_DIM, LARGE_DIM, 0, 1
 
@@ -568,6 +696,7 @@ _start:
     cmp rax, SCHEDULE_GROUPS
     jae fail
     imul rax, SCHEDULE_GROUP_BYTES
+    add rax, [schedule_step_base]
     mov edx, [optimizer_schedule_in + rax + 0]
     mov [muon_lr_bits], rdx
     mov edx, [optimizer_schedule_in + rax + 4]
@@ -577,11 +706,19 @@ _start:
     mov edx, [optimizer_schedule_in + rax + 16]
     mov [muon_weight_decay_bits], rdx
 
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_large_param]
+    mov rdx, [current_value_bytes]
+    mov rcx, [matrix_plan_in + r14 + PLAN_GRADIENT_OFFSET * 8]
+    call sys_pread
+%else
     mov rdi, [source_fd]
     lea rsi, [h_large_param]
     mov rdx, [current_value_bytes]
     mov rcx, [matrix_plan_in + r14 + PLAN_SOURCE_OFFSET * 8]
     call sys_pread
+%endif
     cmp rax, [current_value_bytes]
     jne fail
     mov r15, [current_row]
@@ -603,6 +740,30 @@ _start:
     lea rsi, [h_large_grad]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_htod
+%ifdef MUON_CARRIED_CHECKPOINT_BIN
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_large_moment]
+    mov rdx, [current_value_bytes]
+    mov rcx, [matrix_plan_in + r14 + PLAN_MOMENTUM_OFFSET * 8]
+    call sys_pread
+    cmp rax, [current_value_bytes]
+    jne fail
+    mov rdi, [checkpoint_in_fd]
+    lea rsi, [h_large_second_carry]
+    mov rdx, [current_factor_bytes]
+    mov rcx, [matrix_plan_in + r14 + PLAN_SECOND_OFFSET * 8]
+    call sys_pread
+    cmp rax, [current_factor_bytes]
+    jne fail
+    mov rdi, [d_ptrs + 16]
+    lea rsi, [h_large_moment]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_ptrs + 24]
+    lea rsi, [h_large_second_carry]
+    mov rdx, [current_factor_bytes]
+    call cuda_memcpy_htod
+%else
     mov rdi, [d_ptrs + 16]
     lea rsi, [h_large_zero]
     mov rdx, [current_value_bytes]
@@ -611,6 +772,7 @@ _start:
     lea rsi, [h_large_zero]
     mov rdx, [current_factor_bytes]
     call cuda_memcpy_htod
+%endif
 
     mov r15, [current_row]
     mov r14, r15

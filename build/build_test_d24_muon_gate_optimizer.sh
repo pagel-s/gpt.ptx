@@ -4,6 +4,28 @@ set -e
 BENCHMARK_PREFIX="${BENCHMARK_PREFIX:-nanochat_d24_speedrun}"
 D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX:-}"
 D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
+D24_MUON_CARRY_STATE="${D24_MUON_CARRY_STATE:-0}"
+D24_MUON_STEP="${D24_MUON_STEP:-1}"
+MUON_CHECKPOINT_PATH="tests/benchmark_schedule/d24_muon_gate_optimizer_checkpoint_f32.bin"
+MUON_NEXT_CHECKPOINT_PATH="tests/benchmark_schedule/d24_muon_gate_optimizer_checkpoint_next_f32.bin"
+MUON_CARRY_DEFINES=()
+if [ "${D24_MUON_CARRY_STATE}" = "1" ]; then
+  if [ ! -f "${MUON_CHECKPOINT_PATH}" ]; then
+    echo "cannot carry Muon state; missing ${MUON_CHECKPOINT_PATH}" >&2
+    exit 1
+  fi
+  MUON_CARRY_DEFINES+=("-DMUON_CARRIED_CHECKPOINT_BIN=\"${MUON_CHECKPOINT_PATH}\"")
+  MUON_CARRY_DEFINES+=("-DMUON_CHECKPOINT_OUT_BIN=\"${MUON_NEXT_CHECKPOINT_PATH}\"")
+  # the Python Muon checkers model a single step from the frontier source; a
+  # carried multi-step run is verified by the sibling carry harness instead.
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
+# the runtime selects the schedule step from the full table via this step file
+./.venv/bin/python - "${D24_MUON_STEP}" <<'PY'
+import struct, sys
+from pathlib import Path
+Path("tests/benchmark_schedule/d24_muon_step_i64.bin").write_bytes(struct.pack("<q", int(sys.argv[1])))
+PY
 FRONTIER_PARAMETER_SOURCE="tests/benchmark_schedule/${BENCHMARK_PREFIX}_frontier_parameter_source_f32.bin"
 if [ -n "${D24_FRONTIER_SOURCE_SUFFIX}" ]; then
   FRONTIER_PARAMETER_SOURCE="tests/benchmark_schedule/${BENCHMARK_PREFIX}_frontier_parameter_source_${D24_FRONTIER_SOURCE_SUFFIX}_f32.bin"
@@ -81,6 +103,7 @@ nasm -Iasm/ -f elf64 \
   "-DMUON_MATRIX_PLAN_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_muon_matrix_plan_i64.bin\"" \
   "-DOPTIMIZER_SCHEDULE_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_optimizer_schedule_f32.bin\"" \
   "-DPARAMETER_SOURCE_BIN=\"${FRONTIER_PARAMETER_SOURCE}\"" \
+  "${MUON_CARRY_DEFINES[@]}" \
   tests/test_d24_muon_gate_optimizer.asm -o build/test_d24_muon_gate_optimizer.o
 ld build/sys.o build/cuda.o build/test_d24_muon_gate_optimizer.o -lcuda \
   -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_d24_muon_gate_optimizer
@@ -99,8 +122,12 @@ rm -f \
   tests/benchmark_schedule/d24_muon_large_param_gpu_f32.bin \
   tests/benchmark_schedule/d24_muon_large_momentum_gpu_f32.bin \
   tests/benchmark_schedule/d24_muon_large_second_gpu_f32.bin \
-  tests/benchmark_schedule/d24_muon_large_update_gpu_f32.bin \
-  tests/benchmark_schedule/d24_muon_gate_optimizer_checkpoint_f32.bin
+  tests/benchmark_schedule/d24_muon_large_update_gpu_f32.bin
+if [ "${D24_MUON_CARRY_STATE}" = "1" ]; then
+  rm -f "${MUON_NEXT_CHECKPOINT_PATH}"
+else
+  rm -f "${MUON_CHECKPOINT_PATH}"
+fi
 ./build/test_d24_muon_gate_optimizer
 
 if [ "${D24_SKIP_REFERENCE_CHECKS}" = "1" ]; then
@@ -114,4 +141,9 @@ else
 
   echo "Checking all ${BENCHMARK_PREFIX} Muon matrix rows and wide/tall CUDA references..."
   BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX}" ./.venv/bin/python tools/check_d24_muon_all_optimizer.py
+fi
+
+if [ "${D24_MUON_CARRY_STATE}" = "1" ]; then
+  mv "${MUON_NEXT_CHECKPOINT_PATH}" "${MUON_CHECKPOINT_PATH}"
+  echo "${BENCHMARK_PREFIX} carried Muon checkpoint promoted: ${MUON_CHECKPOINT_PATH}"
 fi
