@@ -872,6 +872,28 @@ extern sys_print
 %error "D24_FORWARD_BF16 requires token rows a multiple of 16 (wmma tile)"
 %endif
 %endif
+; Tensor-core bf16 for the FRONTIER (streamed, tolerance-checked) Q/K/V forward
+; projection. Gated on this flag AND forward_projection_frontier_mode at runtime,
+; so base mode (bit-exact XOR gate) is never touched. Needs token rows and model
+; dim multiples of 16 (wmma tile) -> seq768/seq1024 only.
+%ifndef D24_FRONTIER_BF16
+%define D24_FRONTIER_BF16 0
+%endif
+%if D24_FRONTIER_BF16
+%if (D24_BOUNDED_TOKEN_ROWS % 16) != 0
+%error "D24_FRONTIER_BF16 requires token rows a multiple of 16 (wmma tile)"
+%endif
+%if (D24_HIDDEN_DIM % 16) != 0
+%error "D24_FRONTIER_BF16 requires model dim a multiple of 16 (wmma tile)"
+%endif
+%endif
+; Shared bf16 scratch is sized for the LARGEST frontier GEMM operand: the MLP
+; (fc/proj) use a 4x-expanded hidden dim, so weight <= 4*dim*dim and activation
+; <= token_rows*4*dim. Q/K/V and attn-output use a subset of these buffers.
+; (nanochat ReLU^2 MLP expansion factor is 4.)
+%define FRONTIER_BF16_MLP_MULT 4
+%define FRONTIER_BF16_WEIGHT_BYTES (FRONTIER_BF16_MLP_MULT * D24_HIDDEN_DIM * D24_HIDDEN_DIM * 2)
+%define FRONTIER_BF16_ACT_BYTES (D24_BOUNDED_TOKEN_ROWS * FRONTIER_BF16_MLP_MULT * D24_HIDDEN_DIM * 2)
 %define D24_POS_VALUES (D24_SEQ_LEN * D24_HIDDEN_DIM)
 %define D24_POS_BYTES (D24_POS_VALUES * 4)
 %define D24_EMBED_BLOCK_X 16
@@ -1437,8 +1459,9 @@ section .data
     microbatch_train_file db "tests/benchmark_schedule/d24_microbatch_train_corpus_i32.bin", 0
     frontier_backward_parameter_gradient_file db "tests/benchmark_schedule/d24_frontier_backward_parameter_grads_f32.bin", 0
     backward_grad_micro_path db "tests/benchmark_schedule/d24_frontier_backward_parameter_grads_microstep_"
-    backward_grad_micro_digit db "0"
-    db "_rank_0_f32.bin", 0
+    backward_grad_micro_path_len equ $ - backward_grad_micro_path
+    backward_grad_micro_suffix db "_rank_0_f32.bin", 0
+    backward_grad_micro_suffix_len equ $ - backward_grad_micro_suffix
     train_ce_mean_output_file db "tests/benchmark_schedule/d24_train_ce_loss_mean.bin", 0
     lean_marker_file db "tests/benchmark_schedule/d24_lean_mode.marker", 0
     backward_x0_mean_output_file db "tests/benchmark_schedule/d24_frontier_backward_x0_mean_f32.bin", 0
@@ -1566,6 +1589,7 @@ section .bss
     val_ce_sum resd 1
     microbatch_active_row resq 1
     train_microstep resq 1
+    backward_grad_micro_buf resb 160
     train_microstep_count resq 1
     accum_replay resb 1
     accum_summary_saved resb 1
@@ -1678,6 +1702,10 @@ section .bss
     d_lm_head_logits resq 1
     d_lm_head_weight_bf16 resq 1
     d_lm_head_res2_bf16 resq 1
+    d_frontier_proj_weight_bf16 resq 1
+    d_frontier_proj_ln1_bf16 resq 1
+    frontier_proj_weight_count resq 1
+    frontier_proj_ln1_count resq 1
     d_lm_head_dlogits resq 1
     d_lm_head_dres2 resq 1
     d_lm_head_grad resq 1
@@ -2282,6 +2310,127 @@ global _start
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
 
+%if D24_FRONTIER_BF16
+    ; frontier (mode 1) only: run the projection on tensor cores in bf16. Base
+    ; mode (mode 0) falls through to the f32 path below, keeping its bit-exact
+    ; XOR gate intact.
+    cmp qword [forward_projection_frontier_mode], 0
+    je %%proj_f32_launch
+    ; lazily allocate the shared bf16 weight+activation scratch (once)
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    jne %%proj_bf16_bufs_ready
+    lea rdi, [d_frontier_proj_weight_bf16]
+    mov rsi, FRONTIER_BF16_WEIGHT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    je fail
+    lea rdi, [d_frontier_proj_ln1_bf16]
+    mov rsi, FRONTIER_BF16_ACT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_ln1_bf16], 0
+    je fail
+%%proj_bf16_bufs_ready:
+    ; counts: weight = row_stride^2, ln1 = token_rows * row_stride
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov rbx, rax
+    imul rbx, rax
+    mov [frontier_proj_weight_count], rbx
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [frontier_proj_ln1_count], rax
+    ; round the weight (d_ptrs+r10, resident in frontier mode) to bf16
+    mov r10, [layer_forward_plan_in + r13 + %1 * 8]
+    lea rax, [d_ptrs + r10]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_weight_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_weight_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    ; round ln1 (d_ptrs+LN1_SLOT) to bf16
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN1_SLOT * 8]
+    lea rax, [d_ptrs + r11]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_ln1_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_ln1_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    ; matmul_transb_mma(ln1_bf16 [M,K] , weight_bf16 [N,K] , out [M,N])
+    ; M=token_rows, K=N=row_stride
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r14, [layer_forward_plan_in + r13 + %3 * 8]
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_ptrs + r14]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [kernel_args + 4 * 8], rax
+    mov [kernel_args + 5 * 8], rax
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    add rsi, 15
+    shr rsi, 4
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 15
+    shr rdx, 4
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 1
+    mov rdi, [cu_func_matmul_transb_mma]
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp %%proj_matmul_done
+%%proj_f32_launch:
+%endif
     mov rdi, [cu_func_matmul_transb]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -2299,6 +2448,7 @@ global _start
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%%proj_matmul_done:
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -2854,6 +3004,123 @@ global _start
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
 
+%if D24_FRONTIER_BF16
+    ; frontier attention-output projection on tensor cores in bf16 (same shape
+    ; as Q/K/V: M=token_rows, K=N=row_stride). Base mode falls through to f32.
+    cmp qword [forward_projection_frontier_mode], 0
+    je %%attnout_f32_launch
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    jne %%attnout_bf16_bufs_ready
+    lea rdi, [d_frontier_proj_weight_bf16]
+    mov rsi, FRONTIER_BF16_WEIGHT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    je fail
+    lea rdi, [d_frontier_proj_ln1_bf16]
+    mov rsi, FRONTIER_BF16_ACT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_ln1_bf16], 0
+    je fail
+%%attnout_bf16_bufs_ready:
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov rbx, rax
+    imul rbx, rax
+    mov [frontier_proj_weight_count], rbx
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [frontier_proj_ln1_count], rax
+    ; round the output-proj weight (d_ptrs+PROJ_PARAM_SLOT, resident) to bf16
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJ_PARAM_SLOT * 8]
+    lea rax, [d_ptrs + r11]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_weight_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_weight_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    ; round the attention activation (d_ptrs+ATTN_OUTPUT_SLOT) to bf16
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
+    lea rax, [d_ptrs + r10]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_ln1_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_ln1_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    ; matmul_transb_mma(attn_bf16, weight_bf16, out) M=token_rows K=N=row_stride
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_PROJECTION_SLOT * 8]
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_ptrs + r14]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [kernel_args + 4 * 8], rax
+    mov [kernel_args + 5 * 8], rax
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    add rsi, 15
+    shr rsi, 4
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 15
+    shr rdx, 4
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 1
+    mov rdi, [cu_func_matmul_transb_mma]
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp %%attnout_matmul_done
+%%attnout_f32_launch:
+%endif
     mov rdi, [cu_func_matmul_transb]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_MATMUL_GRID_X * 8]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -2871,6 +3138,7 @@ global _start
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%%attnout_matmul_done:
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -3086,6 +3354,119 @@ global _start
     mov [kernel_args + 4 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    ; frontier MLP fc on tensor cores in bf16: M=token_rows K=row_stride N=MLP_DIM
+    cmp qword [forward_projection_frontier_mode], 0
+    je %%fc_f32_launch
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    jne %%fc_bf16_bufs_ready
+    lea rdi, [d_frontier_proj_weight_bf16]
+    mov rsi, FRONTIER_BF16_WEIGHT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    je fail
+    lea rdi, [d_frontier_proj_ln1_bf16]
+    mov rsi, FRONTIER_BF16_ACT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_ln1_bf16], 0
+    je fail
+%%fc_bf16_bufs_ready:
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [frontier_proj_weight_count], rax
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [frontier_proj_ln1_count], rax
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_PARAM_SLOT * 8]
+    lea rax, [d_ptrs + r11]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_weight_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_weight_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
+    lea rax, [d_ptrs + r10]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_ln1_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_ln1_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_ptrs + r14]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
+    mov [kernel_args + 5 * 8], rax
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
+    add rsi, 15
+    shr rsi, 4
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 15
+    shr rdx, 4
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 1
+    mov rdi, [cu_func_matmul_transb_mma]
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp %%fc_matmul_done
+%%fc_f32_launch:
+%endif
     mov rdi, [cu_func_matmul_transb]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -3103,6 +3484,7 @@ global _start
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%%fc_matmul_done:
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -3201,6 +3583,119 @@ global _start
     mov [kernel_args + 4 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    ; frontier MLP proj on tensor cores in bf16: M=token_rows K=MLP_DIM N=row_stride
+    cmp qword [forward_projection_frontier_mode], 0
+    je %%mlpproj_f32_launch
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    jne %%mlpproj_bf16_bufs_ready
+    lea rdi, [d_frontier_proj_weight_bf16]
+    mov rsi, FRONTIER_BF16_WEIGHT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_weight_bf16], 0
+    je fail
+    lea rdi, [d_frontier_proj_ln1_bf16]
+    mov rsi, FRONTIER_BF16_ACT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_proj_ln1_bf16], 0
+    je fail
+%%mlpproj_bf16_bufs_ready:
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
+    mov [frontier_proj_weight_count], rax
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
+    mov [frontier_proj_ln1_count], rax
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_PARAM_SLOT * 8]
+    lea rax, [d_ptrs + r11]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_weight_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_weight_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
+    lea rax, [d_ptrs + r10]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_proj_ln1_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_proj_ln1_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
+    lea rax, [d_frontier_proj_ln1_bf16]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_proj_weight_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_ptrs + r14]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [kernel_args + 5 * 8], rax
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    add rsi, 15
+    shr rsi, 4
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 15
+    shr rdx, 4
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 1
+    mov rdi, [cu_func_matmul_transb_mma]
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp %%mlpproj_matmul_done
+%%mlpproj_f32_launch:
+%endif
     mov rdi, [cu_func_matmul_transb]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_MATMUL_GRID_X * 8]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -3218,6 +3713,7 @@ global _start
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%%mlpproj_matmul_done:
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -4728,8 +5224,8 @@ generation_reforward:
 .microstep_count_done:
     test rbx, rbx
     jz fail
-    cmp rbx, 10
-    jae fail ; single-digit microstep image names cap accumulation at 9
+    ; microstep image names are built with a full itoa (build_microstep_path),
+    ; so accumulation is no longer capped at single-digit counts
     mov [train_microstep_count], rbx
 .active_row_ready:
     mov r13, [microbatch_active_row]
@@ -10861,9 +11357,8 @@ generation_reforward:
     mov rax, [microbatch_active_row]
     imul rax, MICRO_BATCH_ROW_BYTES
     mov rax, [microbatch_plan_in + rax + MICRO_MICROSTEP * 8]
-    add al, '0'
-    mov [backward_grad_micro_digit], al
-    mov rdi, backward_grad_micro_path
+    call build_microstep_path
+    lea rdi, [backward_grad_micro_buf]
 .grad_image_path_ready:
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
@@ -13715,6 +14210,37 @@ fail:
     call sys_print
     mov rdi, 1
     call sys_exit
+
+; Build the per-microstep gradient image path for the microstep index in rax
+; into backward_grad_micro_buf (null-terminated), using a full unpadded decimal
+; itoa so any microstep count is supported (matches the checker's f"{m}").
+; Clobbers rax,rbx,rcx,rdx,rsi,rdi.
+build_microstep_path:
+    cld
+    lea rsi, [backward_grad_micro_path]
+    lea rdi, [backward_grad_micro_buf]
+    mov rcx, backward_grad_micro_path_len
+    rep movsb
+    mov rbx, 10
+    xor rcx, rcx
+.bmp_div:
+    xor rdx, rdx
+    div rbx
+    add dl, '0'
+    push rdx
+    inc rcx
+    test rax, rax
+    jnz .bmp_div
+.bmp_emit:
+    pop rdx
+    mov [rdi], dl
+    inc rdi
+    dec rcx
+    jnz .bmp_emit
+    lea rsi, [backward_grad_micro_suffix]
+    mov rcx, backward_grad_micro_suffix_len
+    rep movsb
+    ret
 
 ; rdi = path, rsi = destination, rdx = exact expected byte count.
 ; Reads the whole file and fails on missing file, short file, or extra bytes.

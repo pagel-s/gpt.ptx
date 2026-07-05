@@ -76,6 +76,9 @@ FRONTIER_SEED_FROM_MICROBATCH = os.environ.get(
 ) not in {"", "0", "false", "False"}
 FRONTIER_SOURCE_SUFFIX = os.environ.get("D24_FRONTIER_SOURCE_SUFFIX", "").strip()
 FORWARD_BF16 = os.environ.get("D24_FORWARD_BF16", "0") not in {"", "0", "false", "False"}
+# frontier Q/K/V forward projection runs on tensor cores in bf16; the reference
+# rounds the same operands and the frontier close() tolerance is loosened.
+FRONTIER_BF16 = os.environ.get("D24_FRONTIER_BF16", "0") not in {"", "0", "false", "False"}
 
 
 def round_bf16(values):
@@ -342,7 +345,17 @@ def check_chained_frontier(
             raise SystemExit(f"{name} shape mismatch: {result.shape}")
         return result.reshape(shape)
 
-    def close(name, observed, expected, rtol=5e-4, atol=5e-4):
+    # bf16 tensor-core projection shifts the whole frontier chain (and every
+    # quantity recomputed from it) by low bits; when active, floor ALL frontier
+    # tolerances at the bf16 level (matches the LM-head bf16 tolerance) so both
+    # the default and the explicit-tolerance checks admit bf16 precision. Only
+    # engaged under FRONTIER_BF16 — the f32 gate keeps its strict tolerances.
+    _def_rtol, _def_atol = (5e-3, 5e-2) if FRONTIER_BF16 else (5e-4, 5e-4)
+
+    def close(name, observed, expected, rtol=_def_rtol, atol=_def_atol):
+        if FRONTIER_BF16:
+            rtol = max(rtol, 5e-3)
+            atol = max(atol, 5e-2)
         if not np.allclose(observed, expected, rtol=rtol, atol=atol):
             raise SystemExit(
                 f"{name} mismatch: "
@@ -500,14 +513,28 @@ def check_chained_frontier(
             initial_norm = ln1.copy()
 
         if streamed_weights is None:
-            q = (ln1 * q_diag[None, :]).astype(np.float32)
-            k = (ln1 * k_diag[None, :]).astype(np.float32)
-            v_projected = (ln1 * v_diag[None, :]).astype(np.float32)
+            if FRONTIER_BF16:
+                # mma path: C[i,j] = round_bf16(ln1[i,j]) * round_bf16(diag[j])
+                # (diagonal weight -> single-term product, no accumulation)
+                ln1_b = round_bf16(ln1)
+                q = (ln1_b * round_bf16(q_diag)[None, :]).astype(np.float32)
+                k = (ln1_b * round_bf16(k_diag)[None, :]).astype(np.float32)
+                v_projected = (ln1_b * round_bf16(v_diag)[None, :]).astype(np.float32)
+            else:
+                q = (ln1 * q_diag[None, :]).astype(np.float32)
+                k = (ln1 * k_diag[None, :]).astype(np.float32)
+                v_projected = (ln1 * v_diag[None, :]).astype(np.float32)
         else:
             layer_idx = int(row[2])
-            q = (ln1 @ streamed_weights[(layer_idx, 0)].T).astype(np.float32)
-            k = (ln1 @ streamed_weights[(layer_idx, 1)].T).astype(np.float32)
-            v_projected = (ln1 @ streamed_weights[(layer_idx, 2)].T).astype(np.float32)
+            if FRONTIER_BF16:
+                ln1_b = round_bf16(ln1)
+                q = (ln1_b @ round_bf16(streamed_weights[(layer_idx, 0)]).T).astype(np.float32)
+                k = (ln1_b @ round_bf16(streamed_weights[(layer_idx, 1)]).T).astype(np.float32)
+                v_projected = (ln1_b @ round_bf16(streamed_weights[(layer_idx, 2)]).T).astype(np.float32)
+            else:
+                q = (ln1 @ streamed_weights[(layer_idx, 0)].T).astype(np.float32)
+                k = (ln1 @ streamed_weights[(layer_idx, 1)].T).astype(np.float32)
+                v_projected = (ln1 @ streamed_weights[(layer_idx, 2)].T).astype(np.float32)
 
         def rotary(projected):
             shaped = projected.reshape(token_rows, heads, head_dim)
@@ -569,34 +596,64 @@ def check_chained_frontier(
             "hts,shd->thd", probs, v, dtype=np.float32
         )
         if streamed_weights is None:
-            projection = (
-                attention.reshape(token_rows, dim) * output_diag[None, :]
-            ).astype(np.float32)
+            if FRONTIER_BF16:
+                projection = (
+                    round_bf16(attention.reshape(token_rows, dim))
+                    * round_bf16(output_diag)[None, :]
+                ).astype(np.float32)
+            else:
+                projection = (
+                    attention.reshape(token_rows, dim) * output_diag[None, :]
+                ).astype(np.float32)
         else:
-            projection = (
-                attention.reshape(token_rows, dim)
-                @ streamed_weights[(int(row[2]), 3)].T
-            ).astype(np.float32)
+            if FRONTIER_BF16:
+                projection = (
+                    round_bf16(attention.reshape(token_rows, dim))
+                    @ round_bf16(streamed_weights[(int(row[2]), 3)]).T
+                ).astype(np.float32)
+            else:
+                projection = (
+                    attention.reshape(token_rows, dim)
+                    @ streamed_weights[(int(row[2]), 3)].T
+                ).astype(np.float32)
         res1 = (current + projection).astype(np.float32)
         ln2 = res1 / np.sqrt(
             np.mean(res1 * res1, axis=1, keepdims=True) + f32_bits(row[95])
         )
         if streamed_weights is None:
-            fc = (
-                ln2[:, fc_sources] * fc_coefficients[None, :]
-            ).astype(np.float32)
+            if FRONTIER_BF16:
+                fc = (
+                    round_bf16(ln2)[:, fc_sources] * round_bf16(fc_coefficients)[None, :]
+                ).astype(np.float32)
+            else:
+                fc = (
+                    ln2[:, fc_sources] * fc_coefficients[None, :]
+                ).astype(np.float32)
         else:
-            fc = (ln2 @ streamed_weights[(int(row[2]), 4)].T).astype(np.float32)
+            if FRONTIER_BF16:
+                fc = (round_bf16(ln2) @ round_bf16(streamed_weights[(int(row[2]), 4)]).T).astype(np.float32)
+            else:
+                fc = (ln2 @ streamed_weights[(int(row[2]), 4)].T).astype(np.float32)
         activation = np.maximum(fc, np.float32(0.0))
         activation = (activation * activation).astype(np.float32)
         if streamed_weights is None:
-            mlp_projection = (
-                activation[:, proj_sources] * proj_coefficients[None, :]
-            ).astype(np.float32)
+            if FRONTIER_BF16:
+                mlp_projection = (
+                    round_bf16(activation)[:, proj_sources] * round_bf16(proj_coefficients)[None, :]
+                ).astype(np.float32)
+            else:
+                mlp_projection = (
+                    activation[:, proj_sources] * proj_coefficients[None, :]
+                ).astype(np.float32)
         else:
-            mlp_projection = (
-                activation @ streamed_weights[(int(row[2]), 5)].T
-            ).astype(np.float32)
+            if FRONTIER_BF16:
+                mlp_projection = (
+                    round_bf16(activation) @ round_bf16(streamed_weights[(int(row[2]), 5)]).T
+                ).astype(np.float32)
+            else:
+                mlp_projection = (
+                    activation @ streamed_weights[(int(row[2]), 5)].T
+                ).astype(np.float32)
         res2 = (res1 + mlp_projection).astype(np.float32)
         snapshot = {
             "hidden": current.copy(),
