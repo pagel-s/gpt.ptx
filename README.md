@@ -112,7 +112,9 @@ across steps to remove the per-step checkpoint round-trip.
 
 ## A note on this machine
 
-Developed on WSL2, where GPU compute works but GPU debug tooling
-(`compute-sanitizer` memcheck) does not — so some tensor-core integration work
-is staged for a bare-metal / container Linux GPU box where kernel faults are
-directly observable.
+Developed on WSL2. GPU compute works; `cuda-gdb` exception-catching works once
+the NVIDIA GPU debug interface is enabled from the Windows host
+(`HKLM\SOFTWARE\NVIDIA Corporation\GPUDebugger\EnableInterface = 1`, via the
+CUDA Toolkit's `EnableDebuggerInterface.bat`). `compute-sanitizer` memcheck is
+still unsupported under WSL2, so faults are diagnosed with cuda-gdb rather than
+memcheck.
