@@ -1462,7 +1462,9 @@ section .data
     frontier_backward_parameter_gradient_file db "tests/benchmark_schedule/d24_frontier_backward_parameter_grads_f32.bin", 0
     backward_grad_micro_path db "tests/benchmark_schedule/d24_frontier_backward_parameter_grads_microstep_"
     backward_grad_micro_path_len equ $ - backward_grad_micro_path
-    backward_grad_micro_suffix db "_rank_0_f32.bin", 0
+    backward_grad_micro_mid db "_rank_"
+    backward_grad_micro_mid_len equ $ - backward_grad_micro_mid
+    backward_grad_micro_suffix db "_f32.bin", 0
     backward_grad_micro_suffix_len equ $ - backward_grad_micro_suffix
     train_ce_mean_output_file db "tests/benchmark_schedule/d24_train_ce_loss_mean.bin", 0
     lean_marker_file db "tests/benchmark_schedule/d24_lean_mode.marker", 0
@@ -11546,6 +11548,7 @@ generation_reforward:
     je .grad_image_path_ready
     mov rax, [microbatch_active_row]
     imul rax, MICRO_BATCH_ROW_BYTES
+    mov r8, [microbatch_plan_in + rax + MICRO_RANK * 8]
     mov rax, [microbatch_plan_in + rax + MICRO_MICROSTEP * 8]
     call build_microstep_path
     lea rdi, [backward_grad_micro_buf]
@@ -14947,28 +14950,42 @@ fail:
 ; into backward_grad_micro_buf (null-terminated), using a full unpadded decimal
 ; itoa so any microstep count is supported (matches the checker's f"{m}").
 ; Clobbers rax,rbx,rcx,rdx,rsi,rdi.
-build_microstep_path:
-    cld
-    lea rsi, [backward_grad_micro_path]
-    lea rdi, [backward_grad_micro_buf]
-    mov rcx, backward_grad_micro_path_len
-    rep movsb
+; write rax as unpadded decimal at [rdi], advancing rdi. clobbers rax,rbx,rcx,rdx.
+itoa_dec:
     mov rbx, 10
     xor rcx, rcx
-.bmp_div:
+.id_div:
     xor rdx, rdx
     div rbx
     add dl, '0'
     push rdx
     inc rcx
     test rax, rax
-    jnz .bmp_div
-.bmp_emit:
+    jnz .id_div
+.id_emit:
     pop rdx
     mov [rdi], dl
     inc rdi
     dec rcx
-    jnz .bmp_emit
+    jnz .id_emit
+    ret
+
+; build the per-microstep gradient image path for microstep index rax and rank
+; r8 into backward_grad_micro_buf (…microstep_<m>_rank_<r>_f32.bin), so a single
+; process simulating world_size ranks emits rank-distinguished images matching
+; the checker's f"microstep_{m}_rank_{r}". clobbers rax,rbx,rcx,rdx,rsi,rdi.
+build_microstep_path:
+    cld
+    lea rsi, [backward_grad_micro_path]
+    lea rdi, [backward_grad_micro_buf]
+    mov rcx, backward_grad_micro_path_len
+    rep movsb
+    call itoa_dec                     ; microstep (rax)
+    lea rsi, [backward_grad_micro_mid]
+    mov rcx, backward_grad_micro_mid_len
+    rep movsb
+    mov rax, r8
+    call itoa_dec                     ; rank (r8)
     lea rsi, [backward_grad_micro_suffix]
     mov rcx, backward_grad_micro_suffix_len
     rep movsb
