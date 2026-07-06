@@ -45,8 +45,32 @@ Fuse the optimizers into the RUNTIME process so one process does, per step:
 forward → backward → in-runtime reduce (S1) → resident AdamW update → resident
 Muon update, with params + optimizer state resident on the GPU across K steps and
 no disk between stages. VERIFY: the K-step result matches the staged file pipeline
-(byte/tolerance). Largest build in the campaign — land verified sub-slices if a
-single pass is too big.
+(byte/tolerance). Largest build in the campaign — land verified sub-slices.
+
+**Scope findings (2026-07-06):** unlike S2 (independent phases, separate
+contexts, disk-carried inputs), S3 needs a SHARED CUDA context + on-device
+gradient-pointer handoff — no disk between reduce and the optimizer.
+- **Muon is the clean first handoff.** The runtime's S1 emits
+  `d24_frontier_reduced_parameter_grads` and Muon consumes that SAME layout
+  (`test_d24_muon_gate_optimizer.asm:117`). Muon streams each matrix-row
+  gradient slice to device slot 8 via a per-row disk seek (PLAN_GRADIENT_OFFSET)
+  + `htod` (~L686-707, and the resident per-step stream). Fusion = skip that
+  disk-read and point the gradient devptr at `runtime_reduced_devptr + offset`.
+- **AdamW is harder** — it consumes `d24_adamw_reduced_parameter_grads` (its own
+  param order, `test_d24_adamw_optimizer.asm:211`), a DIFFERENT layout from the
+  runtime's frontier-reduced. Needs an on-device re-layout (frontier→adamw)
+  before the AdamW update. Defer to a later slice.
+- **Mechanism (reuse the .o's, jmp-chain like S2):** runtime (under a new
+  `-DFUSE_MUON`) keeps its context alive (skip `cuda_ctx_destroy` ~L15196),
+  stores the S1 reduced-grad devptr in a shared global, and `jmp`s to a Muon
+  fused-entry instead of exiting. Muon (under the same flag) skips
+  `cuda_init`/module-load (reuse the runtime's context + module — kernels.ptx
+  already holds the Muon kernels), reads its matrix-slice grads from the shared
+  devptr instead of disk, runs the resident update, writes the checkpoint.
+- **Slice 1 (de-risk the handoff, 1 step):** verify the fused Muon checkpoint ==
+  standalone Muon on the disk `d24_frontier_reduced` gradient. **Slice 2:** the
+  full K-step loop (feed updated params back into the forward). **Slice 3:**
+  AdamW with the on-device re-layout.
 
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
