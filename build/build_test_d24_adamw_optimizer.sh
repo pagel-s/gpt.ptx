@@ -23,6 +23,14 @@ if [ "${FUSE_ADAMW}" = "1" ]; then
   COMBINED_DEFINES+=("-DFUSE_ADAMW")
   D24_SKIP_REFERENCE_CHECKS=1
 fi
+FUSE_ADAMW_CHAIN_BUILD="${FUSE_ADAMW_CHAIN_BUILD:-0}"
+if [ "${FUSE_ADAMW_CHAIN_BUILD}" = "1" ]; then
+  # produce the AdamW .o only, chained into the fused runtime: adamw_fused_entry
+  # reuses the runtime's context+module and jmp's to muon_fused_entry when done.
+  # Implies on-device grad (FUSE_ADAMW). The fuse-runtime harness links it.
+  COMBINED_DEFINES+=("-DFUSE_ADAMW_CHAIN" "-DFUSE_ADAMW")
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
 if [ "${D24_ADAMW_RESIDENT_STEPS}" -gt 1 ] 2>/dev/null; then
   RESIDENT_DEFINES+=("-DADAMW_RESIDENT_STEPS=${D24_ADAMW_RESIDENT_STEPS}")
   # the resident binary applies N steps internally; the per-step Python checker
@@ -166,6 +174,10 @@ nasm -Iasm/ -f elf64 \
   tests/test_d24_adamw_optimizer.asm -o build/test_d24_adamw_optimizer.o
 if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
   echo "Produced build/test_d24_adamw_optimizer.o for combined link (COMBINED_OPTIMIZER)."
+  exit 0
+fi
+if [ "${FUSE_ADAMW_CHAIN_BUILD}" = "1" ]; then
+  echo "Produced build/test_d24_adamw_optimizer.o for fuse-runtime chain (FUSE_ADAMW_CHAIN)."
   exit 0
 fi
 ld build/sys.o build/cuda.o build/test_d24_adamw_optimizer.o -lcuda \

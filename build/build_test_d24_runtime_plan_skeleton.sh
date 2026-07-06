@@ -19,10 +19,17 @@ BF16_SUFFIX="${BF16_SUFFIX}${REDUCE_SUFFIX}"
 # reduced gradient + context resident and jmp's to muon_fused_entry instead of
 # tearing down. The fuse harness links it with the FUSE_MUON muon .o.
 FUSE_MUON_BUILD="${FUSE_MUON_BUILD:-0}"
+FUSE_ADAMW_CHAIN="${FUSE_ADAMW_CHAIN:-0}"
 FUSE_DEFINES=()
 if [ "${FUSE_MUON_BUILD}" = "1" ]; then
   FUSE_DEFINES+=("-DFUSE_MUON")
   BF16_SUFFIX="${BF16_SUFFIX}_fusemuon"
+  if [ "${FUSE_ADAMW_CHAIN}" = "1" ]; then
+    # route the post-reduce handoff to the resident AdamW phase first (it then
+    # jmp's to the Muon phase); both reuse this process's context.
+    FUSE_DEFINES+=("-DFUSE_ADAMW")
+    BF16_SUFFIX="${BF16_SUFFIX}_adamw"
+  fi
 fi
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
 D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX:-}"

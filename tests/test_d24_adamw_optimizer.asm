@@ -269,9 +269,18 @@ section .bss
     h_summary resq (ADAMW_CHUNK_ROWS * SUMMARY_FIELDS)
 
 section .text
+%ifdef FUSE_ADAMW_CHAIN
+; chained into the fused runtime process: reuse its context/module and, when done,
+; jmp to the resident Muon phase (which also reuses the shared context).
+global adamw_fused_entry
+extern fuse_ctx
+extern fuse_module
+extern muon_fused_entry
+%else
 global _start
 %ifdef COMBINED_OPTIMIZER
 extern muon_optimizer_entry
+%endif
 %endif
 
 %macro WRITE_OUTPUT 3
@@ -343,7 +352,11 @@ extern muon_optimizer_entry
     mov [kernel_args + %1], rax
 %endmacro
 
+%ifdef FUSE_ADAMW_CHAIN
+adamw_fused_entry:
+%else
 _start:
+%endif
     mov qword [fail_code], 1
     ; runtime optimizer-schedule step selection (missing step file = step 1)
     mov rdi, adamw_step_file
@@ -387,6 +400,14 @@ _start:
     mov rdi, r15
     call sys_close
 
+%ifdef FUSE_ADAMW_CHAIN
+    ; reuse the runtime's live CUDA context + module (kernels.ptx holds the AdamW
+    ; kernels too); don't create/destroy — the Muon phase runs after us on it.
+    mov rax, [fuse_ctx]
+    mov [cu_ctx], rax
+    mov rax, [fuse_module]
+    mov [cu_module], rax
+%else
     xor rdi, rdi
     call cuda_init
     lea rdi, [cu_device]
@@ -399,6 +420,7 @@ _start:
     lea rdi, [cu_module]
     lea rsi, [ptx_src]
     call cuda_module_load_data
+%endif
     lea rdi, [f_adamw]
     mov rsi, [cu_module]
     lea rdx, [adamw_name]
@@ -1200,13 +1222,18 @@ _start:
     call cuda_mem_free
     mov rdi, [d_ptrs + 24]
     call cuda_mem_free
+%ifndef FUSE_ADAMW_CHAIN
     mov rdi, [cu_ctx]
     call cuda_ctx_destroy
+%endif
 
     mov rdi, msg_ok
     mov rsi, msg_ok_len
     call sys_print
-%ifdef COMBINED_OPTIMIZER
+%ifdef FUSE_ADAMW_CHAIN
+    ; AdamW phase done; context stays alive for the resident Muon phase
+    jmp muon_fused_entry
+%elifdef COMBINED_OPTIMIZER
     ; AdamW phase done + context destroyed; fall through to the resident Muon phase
     jmp muon_optimizer_entry
 %else

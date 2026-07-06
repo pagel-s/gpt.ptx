@@ -1903,7 +1903,11 @@ section .bss
 section .text
 global _start
 %ifdef FUSE_MUON
+%ifdef FUSE_ADAMW
+extern adamw_fused_entry
+%else
 extern muon_fused_entry
+%endif
 %endif
 
 ; WRITE_OUTPUT_KEEP: emit even in lean mode (gradient means, CE losses); the
@@ -15095,7 +15099,13 @@ backward_block_complete:
     mov [fuse_ctx], rax
     mov rax, [cu_module]
     mov [fuse_module], rax
+%ifdef FUSE_ADAMW
+    ; chain: resident AdamW first (reuses this context; assembles its own grad on
+    ; device), then it jmp's to the resident Muon phase which consumes d_reduced.
+    jmp adamw_fused_entry
+%else
     jmp muon_fused_entry
+%endif
 %endif
     FREE_DEVICE_PTR d_reduced
     FREE_DEVICE_PTR d_reduced_anchor
