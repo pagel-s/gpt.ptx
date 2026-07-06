@@ -169,8 +169,24 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
      the loop should regenerate them on-device (dtoh/dtod from d_state_adamw) to
      avoid a ~2.8GB/step disk round-trip, and the forward rereads them (like 3a-i).
   3. **Forward stages params from d_frontier_source (on-device)** instead of the
-     disk frontier source file — the crux/highest-risk change to the runtime's
-     param staging (frontier_parameter_stream: SOURCE_BYTE_OFFSET staging).
+     disk frontier source file. RECON (2026-07-06) — much more tractable than a
+     "restructure": the matrix params (the 156 frontier-stream rows) are staged by
+     ONE macro `STREAM_FRONTIER_PARAMETER` (runtime ~L2086): it `sys_pread`s from
+     `frontier_stream_fd` at SOURCE_BYTE_OFFSET into `frontier_stream_host` then
+     `cuda_memcpy_htod` to `d_ptrs[logical_slot]`. Under FUSE_KLOOP this becomes a
+     single `cuMemcpyDtoD` from `d_frontier_source[CHECKPOINT_BYTE_OFFSET]` ->
+     `d_ptrs[logical_slot]` (d_frontier_source is 2.9GB CHECKPOINT layout). Init:
+     alloc d_frontier_source, load the original 113MB source to device, and do the
+     promote's PASS-1 stream-copy (source[src_off]->dfs[ckpt_off]) ONCE so the
+     forward always reads from checkpoint offsets — component 2's pass 1 reused
+     verbatim. **This half (3a, matrices) is INDEPENDENTLY VERIFIABLE at K=1:**
+     staging from the resident source (== original content) must give byte-identical
+     gradients/checkpoints to the disk-fed forward. 3b (the AdamW params —
+     embeddings/wte, lm_head, resid/x0 lambdas, per-layer value-stream — come from
+     INCBIN'd seed buffers, NOT the frontier source) needs those seeds rereaded each
+     step from the promote's regenerated seed files (exactly the 3a-i reload trick,
+     applied to ~6 seed types). Other `frontier_stream_fd` reads at ~L15220/L16432
+     (backward/value-stream) also need the dtod swap.
   4. **Outer-loop control**: jmp from promote back to the forward; K counter in
      bss; single-context throughout (all reuse fuse_ctx). K=1 must be
      byte-identical to today's single fused step (loop-scaffold regression gate).
