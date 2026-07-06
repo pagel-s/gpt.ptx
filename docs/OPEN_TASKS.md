@@ -40,8 +40,9 @@ Goal: one process holds params + optimizer state on the GPU across K steps with
 no disk between stages (checkpoint every K). S1 + S2 done. S3 Slice 1 (Muon
 on-device handoff, isolated) and Slice 2 (real runtime->Muon single process) are
 done + verified on maddog; the disk round-trip between backward and the Muon
-optimizer is eliminated. Remaining S3 work: the K-step resident loop + fusing
-AdamW (below).
+optimizer is eliminated. Slice 3b (both optimizers fused into the runtime:
+fwd->bwd->reduce->AdamW->Muon in one process) is also done + verified. Remaining
+S3 work: Slice 3a — the K-step resident loop (below).
 
 ### S3 — full single-process fusion
 Fuse the optimizers into the RUNTIME process so one process does, per step:
@@ -93,10 +94,32 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
   mode (reuses manifests, skips schedule regen). The runtime still emits
   `d24_frontier_reduced` so the standalone golden can read it; fused-runtime Muon
   checkpoint byte-identical to standalone resident Muon over that gradient.
-- **Slice 3 (remaining):** (a) the full K-step loop — feed the updated params
-  back into the forward and stay resident across steps (currently one fused step
-  per process); (b) AdamW fused too, needing an on-device frontier->adamw grad
-  re-layout (AdamW consumes `d24_adamw_reduced`, a different layout).
+- **Slice 3b — DONE + verified on maddog (K=2).** BOTH optimizers fused into the
+  runtime: fwd -> bwd -> reduce -> resident AdamW -> resident Muon, one context.
+  - **3b-i** (`build/build_test_d24_fuse_adamw.sh`): on-device AdamW gradient.
+    Under `-DFUSE_ADAMW` the resident AdamW assembles its reduced gradient into a
+    resident device buffer (`d_adamw_grad`, ZEROED after alloc so hole regions
+    match the fresh/ftruncated disk file — a cuMemAlloc-isn't-zeroed gotcha) and
+    the K-step loop reads each chunk's grad slice via `cuMemcpyDtoD` (no
+    `d24_adamw_reduced` disk round-trip). Byte-identical to disk-fed resident.
+  - **3b-ii** (`build/build_test_d24_fuse_runtime_full.sh`): the runtime chains
+    AdamW then Muon. `-DFUSE_ADAMW_CHAIN` makes AdamW's entry `adamw_fused_entry`
+    (reuses `fuse_ctx`/`fuse_module`, no create/destroy) and its exit `jmp`
+    `muon_fused_entry`; the runtime (`-DFUSE_MUON -DFUSE_ADAMW`) routes its
+    post-reduce handoff to `adamw_fused_entry`. Three `.o`s linked (only global
+    `_start` is the runtime's). Both checkpoints byte-identical to standalone
+    residents. NOTE: fused AdamW still consumes its COMPILE-TIME incbin'd grad
+    (same as standalone) — proves the plumbing; fresh per-step AdamW grads are a
+    3a concern. Added `cuda_memcpy_dtod` to asm/cuda.asm+cuda.inc.
+
+- **Slice 3a (remaining) — the K-step resident loop.** Feed updated params back
+  into the forward and stay resident across K steps (currently one fused step per
+  process); checkpoint every K. Biggest architectural change — the runtime is
+  single-pass today. Also needs the runtime to hand AdamW its FRESH per-step
+  gradients on-device (an "S1 for AdamW": accumulate the 4 AdamW grad components
+  — x0/transition/value-stream/lm-head — on-device in the adamw-chunk layout,
+  replacing AdamW's compile-time incbin'd sources), since the loop recomputes
+  grads each step. Muon already gets fresh grads (d_reduced).
 
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
