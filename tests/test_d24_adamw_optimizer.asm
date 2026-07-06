@@ -253,6 +253,12 @@ section .bss
     max_gradient_end resq 1
     max_checkpoint_end resq 1
     d_state resq 1
+%ifdef FUSE_ADAMW
+    ; Phase 3 S3 (3b): resident on-device buffer holding the assembled reduced
+    ; gradient, so the resident optimizer reads its grad slices device-to-device
+    ; instead of round-tripping d24_adamw_reduced through disk every step.
+    d_adamw_grad resq 1
+%endif
     slice_ptrs resq 4
     current_output_offset resq 1
     resident_step resq 1
@@ -515,6 +521,19 @@ _start:
     inc r12
     jmp .source_fixture_loop
 .source_fixture_done:
+%ifdef FUSE_ADAMW
+    ; allocate the resident reduced-gradient buffer now that max_gradient_end is
+    ; final; the source loop below device-copies each assembled chunk grad into it.
+    lea rdi, [d_adamw_grad]
+    mov rsi, [max_gradient_end]
+    call cuda_mem_alloc
+    ; zero it so hole regions (chunk slots the source loop leaves unwritten) read
+    ; as 0 — matching the fresh/ftruncated disk file the golden path reads.
+    mov rdi, [d_adamw_grad]
+    xor rsi, rsi
+    mov rdx, [max_gradient_end]
+    call cuda_mem_set_d8
+%endif
     xor r12, r12
 .chunk_source_loop:
     mov qword [fail_code], 31
@@ -828,6 +847,14 @@ _start:
     call sys_pwrite
     cmp rax, [current_sample_bytes]
     jne fail
+%ifdef FUSE_ADAMW
+    ; keep this chunk's assembled reduced grad resident (slot 8 still holds it)
+    mov rdi, [d_adamw_grad]
+    add rdi, [adamw_chunk_plan_in + r15 + CHUNK_GRAD_OFFSET * 8]
+    mov rsi, [d_ptrs + 8]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtod
+%endif
     inc r12
     jmp .chunk_source_loop
 .chunk_source_done:
@@ -1266,6 +1293,15 @@ _start:
     jge .resident_chunk_done
     call resident_extract
     mov qword [fail_code], 43
+%ifdef FUSE_ADAMW
+    ; grad already resident (assembled on-device during the source loop) — copy
+    ; this chunk's slice device-to-device, no disk read.
+    mov rdi, [d_ptrs + 8]
+    mov rsi, [d_adamw_grad]
+    add rsi, [current_grad_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtod
+%else
     mov rdi, [gradient_fd]
     lea rsi, [h_grad]
     mov rdx, [current_sample_bytes]
@@ -1277,6 +1313,7 @@ _start:
     lea rsi, [h_grad]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
+%endif
     ; adamw_update in place on the resident slices
     mov rax, [d_state]
     add rax, [current_param_offset]
@@ -1428,6 +1465,10 @@ _start:
     call sys_close
     mov rdi, [d_state]
     call cuda_mem_free
+%ifdef FUSE_ADAMW
+    mov rdi, [d_adamw_grad]
+    call cuda_mem_free
+%endif
     jmp .rows_done
 
 ; Extract the current chunk's offsets/count/group into the current_* bss slots

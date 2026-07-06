@@ -7,12 +7,20 @@ D24_ADAMW_CARRY_STATE="${D24_ADAMW_CARRY_STATE:-0}"
 D24_ADAMW_STEP="${D24_ADAMW_STEP:-1}"
 D24_ADAMW_RESIDENT_STEPS="${D24_ADAMW_RESIDENT_STEPS:-1}"
 COMBINED_OPTIMIZER_BUILD="${COMBINED_OPTIMIZER_BUILD:-0}"
+FUSE_ADAMW="${FUSE_ADAMW:-0}"
 RESIDENT_DEFINES=()
 COMBINED_DEFINES=()
 if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
   # produce the AdamW .o only (renamed entry, jmp to muon phase); the combined
   # harness links it with the Muon .o. No standalone link/run here.
   COMBINED_DEFINES+=("-DCOMBINED_OPTIMIZER")
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
+if [ "${FUSE_ADAMW}" = "1" ]; then
+  # assemble the reduced gradient into a resident on-device buffer; the resident
+  # optimizer reads its grad slices device-to-device (no d24_adamw_reduced disk
+  # round-trip). Correctness asserted by the sibling fuse-adamw byte-diff harness.
+  COMBINED_DEFINES+=("-DFUSE_ADAMW")
   D24_SKIP_REFERENCE_CHECKS=1
 fi
 if [ "${D24_ADAMW_RESIDENT_STEPS}" -gt 1 ] 2>/dev/null; then
