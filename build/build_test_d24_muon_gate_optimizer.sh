@@ -99,6 +99,7 @@ nasm -Iasm/ -f elf64 \
   -DLARGE_DIM="${LARGE_DIM}" \
   -DMAX_DIM="${MAX_DIM}" \
   -DMATRIX_PLAN_ROWS="${MATRIX_PLAN_ROWS}" \
+  -DMUON_RESIDENT_STEPS="${MUON_RESIDENT_STEPS:-1}" \
   "-DMUON_GATE_PLAN_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_muon_gate_plan_i64.bin\"" \
   "-DMUON_MATRIX_PLAN_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_muon_matrix_plan_i64.bin\"" \
   "-DOPTIMIZER_SCHEDULE_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_optimizer_schedule_f32.bin\"" \

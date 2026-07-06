@@ -56,6 +56,13 @@ extern sys_print
 %ifndef GROUP_ID
 %define GROUP_ID 6
 %endif
+; >1 selects the resident multi-step path: the full param+momentum+factored-
+; second optimizer state (~11GB) is held on the GPU across N steps and written
+; to the checkpoint once at the end (default 1 = the original single-step,
+; per-matrix disk-carried path, byte-unchanged).
+%ifndef MUON_RESIDENT_STEPS
+%define MUON_RESIDENT_STEPS 1
+%endif
 
 %ifndef MUON_GATE_PLAN_BIN
 %define MUON_GATE_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_muon_gate_plan_i64.bin"
@@ -182,6 +189,15 @@ section .bss
     h_large_second_out resb LARGE_FACTOR_BYTES
     h_large_update_out resb LARGE_BYTES
     h_current_factor resb MAX_FACTOR_BYTES
+    ; resident multi-step state (only used when MUON_RESIDENT_STEPS > 1)
+    d_state resq 1
+    resident_step resq 1
+    max_checkpoint_end resq 1
+    current_source_off resq 1
+    current_param_off resq 1
+    current_grad_off resq 1
+    current_momentum_off resq 1
+    current_second_off resq 1
 
 section .text
 global _start
@@ -245,6 +261,92 @@ global _start
     jne fail
     mov rdi, [output_fd]
     call sys_close
+%endmacro
+
+; ---- resident multi-step helpers (expand to nothing unless invoked) ----
+; Load the current matrix row's byte offsets, counts and value/factor byte sizes
+; into bss (survives the register-clobbering cuda calls). No cuda calls itself.
+%macro RES_EXTRACT_MATRIX 0
+    mov r15, [current_row]
+    mov r14, r15
+    imul r14, PLAN_ROW_BYTES
+    cmp [matrix_plan_in + r14 + PLAN_ORDINAL * 8], r15
+    jne fail
+    mov rax, [matrix_plan_in + r14 + PLAN_PARAMETER_COUNT * 8]
+    shl rax, 2
+    cmp rax, MAX_BYTES
+    ja fail
+    mov [current_value_bytes], rax
+    mov rax, [matrix_plan_in + r14 + PLAN_FACTOR_COUNT * 8]
+    shl rax, 2
+    cmp rax, MAX_FACTOR_BYTES
+    ja fail
+    mov [current_factor_bytes], rax
+    mov rax, [matrix_plan_in + r14 + PLAN_SOURCE_OFFSET * 8]
+    mov [current_source_off], rax
+    mov rax, [matrix_plan_in + r14 + PLAN_GRADIENT_OFFSET * 8]
+    mov [current_param_off], rax
+    mov [current_grad_off], rax
+    mov rax, [matrix_plan_in + r14 + PLAN_MOMENTUM_OFFSET * 8]
+    mov [current_momentum_off], rax
+    mov rax, [matrix_plan_in + r14 + PLAN_SECOND_OFFSET * 8]
+    mov [current_second_off], rax
+%endmacro
+
+; Load lr/momentum/beta2/weight-decay bit cells for the current step + the group
+; index passed in rax (mirrors the file-carried matrix loop's schedule read).
+%macro RES_SET_SCALARS 0
+    imul rax, SCHEDULE_GROUP_BYTES
+    add rax, [schedule_step_base]
+    mov edx, [optimizer_schedule_in + rax + 0]
+    mov [muon_lr_bits], rdx
+    mov edx, [optimizer_schedule_in + rax + 4]
+    mov [muon_momentum_bits], rdx
+    mov edx, [optimizer_schedule_in + rax + 8]
+    mov [muon_beta2_bits], rdx
+    mov edx, [optimizer_schedule_in + rax + 16]
+    mov [muon_weight_decay_bits], rdx
+%endmacro
+
+; Copy the current row's resident param/momentum/second slices out to the
+; checkpoint at their (checkpoint == gradient) byte offsets. All state in bss.
+%macro RES_WRITEBACK 0
+    lea rdi, [h_large_param]
+    mov rsi, [d_state]
+    add rsi, [current_param_off]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_large_param]
+    mov rdx, [current_value_bytes]
+    mov rcx, [current_param_off]
+    call sys_pwrite
+    cmp rax, [current_value_bytes]
+    jne fail
+    lea rdi, [h_large_grad]
+    mov rsi, [d_state]
+    add rsi, [current_momentum_off]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_large_grad]
+    mov rdx, [current_value_bytes]
+    mov rcx, [current_momentum_off]
+    call sys_pwrite
+    cmp rax, [current_value_bytes]
+    jne fail
+    lea rdi, [h_current_factor]
+    mov rsi, [d_state]
+    add rsi, [current_second_off]
+    mov rdx, [current_factor_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_current_factor]
+    mov rdx, [current_factor_bytes]
+    mov rcx, [current_second_off]
+    call sys_pwrite
+    cmp rax, [current_factor_bytes]
+    jne fail
 %endmacro
 
 %include "muon.inc"
@@ -343,6 +445,9 @@ _start:
     dec rax
     imul rax, SCHEDULE_STEP_BYTES
     mov [schedule_step_base], rax
+%if MUON_RESIDENT_STEPS > 1
+    jmp .muon_resident_run
+%endif
 %ifdef MUON_CARRIED_CHECKPOINT_BIN
     mov rdi, carried_checkpoint_in_file
     mov rsi, O_RDONLY
@@ -902,6 +1007,276 @@ _start:
     call sys_print
     xor rdi, rdi
     call sys_exit
+
+%if MUON_RESIDENT_STEPS > 1
+; ============================================================================
+; Resident multi-step Muon (Phase 2 Step 2)
+; ----------------------------------------------------------------------------
+; Holds the full param+momentum+factored-second optimizer state (~11GB) on the
+; GPU across MUON_RESIDENT_STEPS optimizer steps and writes the checkpoint once
+; at the end, instead of round-tripping the whole checkpoint through disk every
+; step.
+;
+; The gate plan is a byte-exact subset of the matrix plan: every gate_plan row
+; shares its param/momentum/second offsets, source offset, dims and optimizer
+; group (6) with a gate-shaped matrix_plan row. In the file-carried path the
+; gate loop and the matrix loop therefore compute identical results (from the
+; same step-start state, gradients and schedule) and write identical bytes to
+; the same checkpoint offsets; the matrix loop runs last, so the matrix pass
+; alone fixes the final checkpoint. Driving the matrix plan in place is thus
+; byte-identical to the full gate+matrix pass, and -- unlike replaying both
+; loops on shared resident slices -- avoids double-updating the gate params.
+; So the resident path drives the matrix plan only. The 156 non-gate matrix
+; regions are mutually disjoint, so the single-buffer in-place update is safe.
+;
+; All loop state lives in bss and is reloaded after every cuda call (the cuda
+; wrappers clobber caller-saved registers). d_ptrs slots 0/16/24 (param /
+; momentum / factored-second) are aimed at the resident d_state slices for the
+; current matrix; slot 8 is the streamed per-step gradient; slots 32-120 are
+; the Newton-Schulz / variance scratch allocated once. Verified byte-identical
+; to the same number of sequential carried steps.
+.muon_resident_run:
+    ; ---- size the resident blob: max byte-end over every matrix region ----
+    mov qword [max_checkpoint_end], 0
+    xor r12, r12
+.res_size_loop:
+    cmp r12, MATRIX_PLAN_ROWS
+    jge .res_size_done
+    mov r14, r12
+    imul r14, PLAN_ROW_BYTES
+    mov r10, [matrix_plan_in + r14 + PLAN_PARAMETER_COUNT * 8]
+    shl r10, 2
+    mov r11, [matrix_plan_in + r14 + PLAN_FACTOR_COUNT * 8]
+    shl r11, 2
+    mov rax, [matrix_plan_in + r14 + PLAN_GRADIENT_OFFSET * 8]
+    add rax, r10
+    cmp rax, [max_checkpoint_end]
+    jbe .res_size_mom
+    mov [max_checkpoint_end], rax
+.res_size_mom:
+    mov rax, [matrix_plan_in + r14 + PLAN_MOMENTUM_OFFSET * 8]
+    add rax, r10
+    cmp rax, [max_checkpoint_end]
+    jbe .res_size_sec
+    mov [max_checkpoint_end], rax
+.res_size_sec:
+    mov rax, [matrix_plan_in + r14 + PLAN_SECOND_OFFSET * 8]
+    add rax, r11
+    cmp rax, [max_checkpoint_end]
+    jbe .res_size_next
+    mov [max_checkpoint_end], rax
+.res_size_next:
+    inc r12
+    jmp .res_size_loop
+.res_size_done:
+
+    ; ---- allocate the resident state + the shared Newton-Schulz scratch once
+    lea rdi, [d_state]
+    mov rsi, [max_checkpoint_end]
+    call cuda_mem_alloc
+    ALLOC_EMPTY 8, MAX_BYTES
+    ALLOC_EMPTY 32, MAX_BYTES
+    ALLOC_EMPTY 40, MAX_BYTES
+    ALLOC_EMPTY 48, MAX_FACTOR_BYTES
+    ALLOC_EMPTY 56, 4
+    ALLOC_EMPTY 64, LARGE_BYTES
+    ALLOC_EMPTY 72, LARGE_BYTES
+    ALLOC_EMPTY 80, LARGE_BYTES
+    ALLOC_EMPTY 88, MAX_BYTES
+    ALLOC_EMPTY 96, MAX_FACTOR_BYTES
+    ALLOC_EMPTY 104, MAX_FACTOR_BYTES
+    ALLOC_EMPTY 112, 4
+    ALLOC_EMPTY 120, 4
+
+    ; ---- init: resident param <- frontier source, momentum/second <- zero ----
+    mov qword [current_row], 0
+.res_init_loop:
+    mov r15, [current_row]
+    cmp r15, MATRIX_PLAN_ROWS
+    jge .res_init_done
+    RES_EXTRACT_MATRIX
+    mov rdi, [source_fd]
+    lea rsi, [h_large_param]
+    mov rdx, [current_value_bytes]
+    mov rcx, [current_source_off]
+    call sys_pread
+    cmp rax, [current_value_bytes]
+    jne fail
+    mov rdi, [d_state]
+    add rdi, [current_param_off]
+    lea rsi, [h_large_param]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_state]
+    add rdi, [current_momentum_off]
+    lea rsi, [h_large_zero]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_state]
+    add rdi, [current_second_off]
+    lea rsi, [h_large_zero]
+    mov rdx, [current_factor_bytes]
+    call cuda_memcpy_htod
+    inc qword [current_row]
+    jmp .res_init_loop
+.res_init_done:
+
+    ; ---- K optimizer steps; state stays resident on the GPU across steps ----
+    mov qword [resident_step], 1
+.res_step_loop:
+    mov rax, [resident_step]
+    cmp rax, MUON_RESIDENT_STEPS
+    jg .res_steps_done
+    dec rax
+    imul rax, SCHEDULE_STEP_BYTES
+    mov [schedule_step_base], rax
+    mov qword [current_row], 0
+.res_matrix_loop:
+    mov r15, [current_row]
+    cmp r15, MATRIX_PLAN_ROWS
+    jge .res_matrix_done
+    RES_EXTRACT_MATRIX
+    ; per-matrix optimizer scalars for this step + the matrix's group
+    mov r15, [current_row]
+    mov r14, r15
+    imul r14, PLAN_ROW_BYTES
+    mov rax, [matrix_plan_in + r14 + PLAN_GROUP * 8]
+    cmp rax, SCHEDULE_GROUPS
+    jae fail
+    RES_SET_SCALARS
+    ; stream this matrix's gradient into slot 8
+    mov rdi, [gradient_fd]
+    lea rsi, [h_large_grad]
+    mov rdx, [current_value_bytes]
+    mov rcx, [current_grad_off]
+    call sys_pread
+    cmp rax, [current_value_bytes]
+    jne fail
+    mov rdi, [d_ptrs + 8]
+    lea rsi, [h_large_grad]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_htod
+    ; aim the param / momentum / second slots at the resident state slices
+    mov rax, [d_state]
+    add rax, [current_param_off]
+    mov [d_ptrs + 0], rax
+    mov rax, [d_state]
+    add rax, [current_momentum_off]
+    mov [d_ptrs + 16], rax
+    mov rax, [d_state]
+    add rax, [current_second_off]
+    mov [d_ptrs + 24], rax
+    ; shape dispatch (reload r14; matches the file-carried matrix loop)
+    mov r15, [current_row]
+    mov r14, r15
+    imul r14, PLAN_ROW_BYTES
+    mov rax, [matrix_plan_in + r14 + PLAN_DIM0 * 8]
+    mov rcx, [matrix_plan_in + r14 + PLAN_DIM1 * 8]
+    cmp rax, GATE_DIM0
+    jne .res_not_gate
+    cmp rcx, GATE_DIM1
+    jne fail
+    cmp qword [matrix_plan_in + r14 + PLAN_POLAR_TALL * 8], GATE_POLAR_TALL
+    jne fail
+    cmp qword [matrix_plan_in + r14 + PLAN_VARIANCE_TALL * 8], GATE_VARIANCE_TALL
+    jne fail
+    MUON_RUN_STEP GATE_DIM0, GATE_DIM1, GATE_POLAR_TALL, GATE_VARIANCE_TALL
+    jmp .res_step_next
+.res_not_gate:
+    cmp rax, LARGE_DIM
+    jne .res_tall
+    cmp rcx, LARGE_DIM
+    jne .res_wide
+    cmp qword [matrix_plan_in + r14 + PLAN_POLAR_TALL * 8], 0
+    jne fail
+    cmp qword [matrix_plan_in + r14 + PLAN_VARIANCE_TALL * 8], 1
+    jne fail
+    MUON_RUN_STEP LARGE_DIM, LARGE_DIM, 0, 1
+    jmp .res_step_next
+.res_wide:
+    cmp rcx, MAX_DIM
+    jne fail
+    cmp qword [matrix_plan_in + r14 + PLAN_POLAR_TALL * 8], 0
+    jne fail
+    cmp qword [matrix_plan_in + r14 + PLAN_VARIANCE_TALL * 8], 0
+    jne fail
+    MUON_RUN_STEP LARGE_DIM, MAX_DIM, 0, 0
+    jmp .res_step_next
+.res_tall:
+    cmp rax, MAX_DIM
+    jne fail
+    cmp rcx, LARGE_DIM
+    jne fail
+    cmp qword [matrix_plan_in + r14 + PLAN_POLAR_TALL * 8], 1
+    jne fail
+    cmp qword [matrix_plan_in + r14 + PLAN_VARIANCE_TALL * 8], 1
+    jne fail
+    MUON_RUN_STEP MAX_DIM, LARGE_DIM, 1, 1
+.res_step_next:
+    inc qword [current_row]
+    jmp .res_matrix_loop
+.res_matrix_done:
+    inc qword [resident_step]
+    jmp .res_step_loop
+.res_steps_done:
+
+    ; ---- write the resident state to the checkpoint once ----
+    mov qword [current_row], 0
+.res_wb_loop:
+    mov r15, [current_row]
+    cmp r15, MATRIX_PLAN_ROWS
+    jge .res_wb_done
+    RES_EXTRACT_MATRIX
+    RES_WRITEBACK
+    inc qword [current_row]
+    jmp .res_wb_loop
+.res_wb_done:
+
+    mov rdi, [source_fd]
+    call sys_close
+    mov rdi, [gradient_fd]
+    call sys_close
+    mov rdi, [checkpoint_fd]
+    call sys_close
+
+    mov rdi, [d_ptrs + 8]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 32]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 40]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 48]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 56]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 64]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 72]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 80]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 88]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 96]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 104]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 112]
+    call cuda_mem_free
+    mov rdi, [d_ptrs + 120]
+    call cuda_mem_free
+    mov rdi, [d_state]
+    call cuda_mem_free
+    mov rdi, [cu_module]
+    call cuda_module_unload
+    mov rdi, [cu_ctx]
+    call cuda_ctx_destroy
+    mov rdi, msg_ok
+    mov rsi, msg_ok_len
+    call sys_print
+    xor rdi, rdi
+    call sys_exit
+%endif
 
 fail:
     mov rdi, 1
