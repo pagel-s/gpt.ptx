@@ -67,10 +67,27 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
   `cuda_init`/module-load (reuse the runtime's context + module — kernels.ptx
   already holds the Muon kernels), reads its matrix-slice grads from the shared
   devptr instead of disk, runs the resident update, writes the checkpoint.
-- **Slice 1 (de-risk the handoff, 1 step):** verify the fused Muon checkpoint ==
-  standalone Muon on the disk `d24_frontier_reduced` gradient. **Slice 2:** the
-  full K-step loop (feed updated params back into the forward). **Slice 3:**
-  AdamW with the on-device re-layout.
+- **Slice 1 — DONE + verified on maddog (K=2).** `build/build_test_d24_fuse_muon.sh`
+  + `tests/test_d24_fuse_muon_driver.asm`. Under `-DFUSE_MUON` the resident matrix
+  loop device-copies each gradient slice from `fuse_grad_devptr` (`cuMemcpyDtoD`,
+  new `cuda.asm` wrapper) instead of pread+htod, and `muon_fused_entry` reuses a
+  caller-provided `fuse_ctx`/`fuse_module` instead of `cuda_init`'ing its own. The
+  driver isolates the handoff from the runtime by fulfilling the same contract
+  (make ctx+module, upload the disk frontier-reduced grad to a resident buffer,
+  `jmp muon_fused_entry`). Fused checkpoint byte-identical to standalone resident
+  Muon. Note: the driver streams the ~2.9GB upload in 256MiB chunks (NASM `resb`
+  overflows >2GB); the on-device gradient buffer must be sized to the plan's max
+  grad offset (== the frontier-reduced file size, ~2.9GB), or the DtoD bounds
+  check rejects it (this is what caught the stale 494MB local image).
+- **Slice 2 (NEXT):** wire the REAL runtime in place of the driver — under a new
+  runtime gate, keep the context alive past the S1 reduce (skip
+  `cuda_module_unload`/`cuda_ctx_destroy` ~L15196), store `d_reduced`/`cu_ctx`/
+  `cu_module` into `fuse_ctx`/`fuse_module`/`fuse_grad_devptr`, and `jmp
+  muon_fused_entry`. Link runtime.o + the FUSE_MUON muon.o. Verify the fused-runtime
+  Muon checkpoint == standalone resident Muon on the runtime's emitted
+  `d24_frontier_reduced` (same bytes, now never round-tripped through disk). Then
+  the full K-step loop (feed updated params back into the forward).
+- **Slice 3:** AdamW with the on-device frontier->adamw re-layout.
 
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
