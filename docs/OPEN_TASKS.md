@@ -112,14 +112,50 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
     (same as standalone) — proves the plumbing; fresh per-step AdamW grads are a
     3a concern. Added `cuda_memcpy_dtod` to asm/cuda.asm+cuda.inc.
 
-- **Slice 3a (remaining) — the K-step resident loop.** Feed updated params back
-  into the forward and stay resident across K steps (currently one fused step per
-  process); checkpoint every K. Biggest architectural change — the runtime is
-  single-pass today. Also needs the runtime to hand AdamW its FRESH per-step
-  gradients on-device (an "S1 for AdamW": accumulate the 4 AdamW grad components
-  — x0/transition/value-stream/lm-head — on-device in the adamw-chunk layout,
-  replacing AdamW's compile-time incbin'd sources), since the loop recomputes
-  grads each step. Muon already gets fresh grads (d_reduced).
+- **Slice 3a-i — DONE + verified on maddog (K=2).** Fused AdamW re-reads the
+  runtime's FRESH per-step grad means over its incbin'd `.data` buffers at entry
+  (`reload_fresh_grad`, `-DFUSE_ADAMW_CHAIN`), so the K-loop can retrain each
+  step. Column-major gather unchanged. Verified via `fuse_runtime_full` (commit
+  0754dbf).
+
+- **Slice 3a-ii (remaining) — the K-step resident loop.** THE big piece: the full
+  staged pipeline is FIVE stages — runtime fwd/bwd -> reduce (S1) -> AdamW ->
+  Muon -> **frontier promotion** (`tests/test_d24_frontier_promotion.asm`, a
+  746-line PURE-HOST re-layout, 0 cuda calls, that reads the two optimizer
+  checkpoints and writes the next frontier parameter source by remapping
+  checkpoint_byte_offset -> source_byte_offset per stream row). The K-step loop
+  fuses all five into one resident process. Target architecture:
+  ```
+  init: alloc forward buffers + d_state_adamw + d_state_muon ONCE;
+        load initial frontier source -> d_frontier_source (resident, on-device)
+  for step 1..K:
+      stage the forward's params from d_frontier_source   (today: from disk)
+      forward -> backward -> reduce  (d_reduced + fresh adamw *_mean)
+      AdamW 1 step  (d_state_adamw updated in place, fresh grad via 3a-i reread)
+      Muon  1 step  (d_state_muon updated in place, fresh d_reduced)
+      promote on-device: per stream row, dtod
+              d_state[checkpoint_off] -> d_frontier_source[source_off]
+  writeback: AdamW + Muon checkpoints once (+ final source)
+  ```
+  VERIFY: K-step fused == K staged steps (each staged step = the 5 executables,
+  carrying source+checkpoints through disk; there IS a multi-step driver —
+  `tools/apply_nanochat_frontier_step.py` / `gen_d24_frontier_promotion_manifest.py`).
+  Components + risk order (build+verify each on maddog):
+  1. **Restructure the resident optimizers to alloc-once / 1-step-per-call /
+     deferred-writeback** (today: alloc d_state -> K internal steps -> writeback
+     is one linear block; the loop needs the alloc+init ONCE, one step per outer
+     iteration, writeback only after the last). New gate e.g. `-DFUSE_KLOOP`.
+  2. **On-device promote** (new; ~simple): per frontier-stream row, dtod
+     d_state_{adamw,muon}[checkpoint_off] -> d_frontier_source[source_off].
+     De-riskable in isolation vs `test_d24_frontier_promotion.asm`'s disk output
+     (offset spaces differ: source 0..113MB, checkpoint 201MB..2.88GB — confirmed).
+  3. **Forward stages params from d_frontier_source (on-device)** instead of the
+     disk frontier source file — the crux/highest-risk change to the runtime's
+     param staging (frontier_parameter_stream: SOURCE_BYTE_OFFSET staging).
+  4. **Outer-loop control**: jmp from promote back to the forward; K counter in
+     bss; single-context throughout (all reuse fuse_ctx). K=1 must be
+     byte-identical to today's single fused step (loop-scaffold regression gate).
+  Largest change in the campaign; land verified sub-slices, never a big-bang.
 
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
