@@ -199,9 +199,22 @@ section .data
 %define ADAMW_LM_HEAD_GRAD_BIN "tests/benchmark_schedule/d24_lm_head_weight_grad_sample_f32.bin"
 %endif
     transition_scalar_grad_in incbin ADAMW_TRANSITION_GRAD_BIN
+    transition_scalar_grad_in_size equ $ - transition_scalar_grad_in
     x0_grad_in incbin ADAMW_X0_GRAD_BIN
+    x0_grad_in_size equ $ - x0_grad_in
     value_stream_grad_in incbin ADAMW_VALUE_STREAM_GRAD_BIN
+    value_stream_grad_in_size equ $ - value_stream_grad_in
     lm_head_grad_in incbin ADAMW_LM_HEAD_GRAD_BIN
+    lm_head_grad_in_size equ $ - lm_head_grad_in
+%ifdef FUSE_ADAMW_CHAIN
+    ; fused into the runtime: re-read the runtime's FRESH per-step grad means over
+    ; the (compile-time, stale) incbin'd buffers at entry, so AdamW trains on this
+    ; step's gradients — the incbin content is only a size placeholder then.
+    fresh_x0_grad_path db "tests/benchmark_schedule/d24_frontier_backward_x0_mean_f32.bin", 0
+    fresh_transition_grad_path db "tests/benchmark_schedule/d24_frontier_backward_all_transition_scalars_mean_f32.bin", 0
+    fresh_value_stream_grad_path db "tests/benchmark_schedule/d24_frontier_backward_all_value_stream_samples_mean_f32.bin", 0
+    fresh_lm_head_grad_path db "tests/benchmark_schedule/d24_lm_head_weight_grad_mean_f32.bin", 0
+%endif
 
     param_out_file db "tests/benchmark_schedule/d24_adamw_param_gpu_f32.bin", 0
     first_out_file db "tests/benchmark_schedule/d24_adamw_first_gpu_f32.bin", 0
@@ -407,6 +420,23 @@ _start:
     mov [cu_ctx], rax
     mov rax, [fuse_module]
     mov [cu_module], rax
+    ; pull this step's fresh grad means over the stale incbin'd buffers
+    lea rdi, [fresh_x0_grad_path]
+    lea rsi, [x0_grad_in]
+    mov rdx, x0_grad_in_size
+    call reload_fresh_grad
+    lea rdi, [fresh_transition_grad_path]
+    lea rsi, [transition_scalar_grad_in]
+    mov rdx, transition_scalar_grad_in_size
+    call reload_fresh_grad
+    lea rdi, [fresh_value_stream_grad_path]
+    lea rsi, [value_stream_grad_in]
+    mov rdx, value_stream_grad_in_size
+    call reload_fresh_grad
+    lea rdi, [fresh_lm_head_grad_path]
+    lea rsi, [lm_head_grad_in]
+    mov rdx, lm_head_grad_in_size
+    call reload_fresh_grad
 %else
     xor rdi, rdi
     call cuda_init
@@ -1530,3 +1560,45 @@ resident_extract:
 fail:
     mov rdi, [fail_code]
     call sys_exit
+
+%ifdef FUSE_ADAMW_CHAIN
+; Reload a fresh grad-mean file over its incbin'd .data buffer (rdi=path, rsi=buf,
+; rdx=byte size) so the fused AdamW trains on the runtime's per-step gradients.
+; Host-only (sys_pread into .data); a short read or open failure jumps to fail.
+reload_fresh_grad:
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r13, rsi
+    mov r14, rdx
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    test rax, rax
+    js fail
+    mov r15, rax
+    xor r12, r12
+.rl_loop:
+    cmp r12, r14
+    jae .rl_done
+    mov rdi, r15
+    mov rsi, r13
+    add rsi, r12
+    mov rdx, r14
+    sub rdx, r12
+    mov rcx, r12
+    call sys_pread
+    test rax, rax
+    jle fail
+    add r12, rax
+    jmp .rl_loop
+.rl_done:
+    mov rdi, r15
+    call sys_close
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+%endif
