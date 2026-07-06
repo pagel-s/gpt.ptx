@@ -181,7 +181,18 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
      forward always reads from checkpoint offsets — component 2's pass 1 reused
      verbatim. **This half (3a, matrices) is INDEPENDENTLY VERIFIABLE at K=1:**
      staging from the resident source (== original content) must give byte-identical
-     gradients/checkpoints to the disk-fed forward. 3b (the AdamW params —
+     gradients/checkpoints to the disk-fed forward.
+     **3a DONE + verified on maddog (K=2, commit c0417c6):** `-DFUSE_KLOOP` allocs +
+     zeros d_frontier_source (2.9GB), inits it per-row (source[src_off]->host->
+     dfs[ckpt_off]) after the frontier-source fd opens (~L10855), and
+     STREAM_FRONTIER_PARAMETER stages via cuMemcpyDtoD from dfs[checkpoint_off].
+     GOTCHA fixed: the macro's host-vs-device probe self-check compared
+     frontier_stream_host (host copy) to the staged param; the dtod path skips the
+     host copy, so mirror the 16 probe bytes dtoh from dfs into the host buffer.
+     Both fused checkpoints byte-identical with FUSE_KLOOP on. Backward still reads
+     disk (unchanged; fine for K=1 since the source is unchanged). Runtime build +
+     fuse_runtime_full thread FUSE_KLOOP; default off = byte-unchanged.
+     3b (the AdamW params —
      embeddings/wte, lm_head, resid/x0 lambdas, per-layer value-stream — come from
      INCBIN'd seed buffers, NOT the frontier source) needs those seeds rereaded each
      step from the promote's regenerated seed files (exactly the 3a-i reload trick,
