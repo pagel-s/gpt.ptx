@@ -14,6 +14,12 @@ if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
   COMBINED_DEFINES+=("-DCOMBINED_OPTIMIZER")
   D24_SKIP_REFERENCE_CHECKS=1
 fi
+if [ "${MUON_RESIDENT_STEPS:-1}" -gt 1 ] 2>/dev/null; then
+  # the resident binary applies N steps internally and its output is the single
+  # final checkpoint; the per-step Python checker models one step, so resident
+  # correctness is asserted by the resident-vs-sequential byte-diff harness.
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
 MUON_CHECKPOINT_PATH="tests/benchmark_schedule/d24_muon_gate_optimizer_checkpoint_f32.bin"
 MUON_NEXT_CHECKPOINT_PATH="tests/benchmark_schedule/d24_muon_gate_optimizer_checkpoint_next_f32.bin"
 MUON_CARRY_DEFINES=()

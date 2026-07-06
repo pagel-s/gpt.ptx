@@ -33,36 +33,37 @@ ld build/sys.o build/cuda.o \
   -lcuda -dynamic-linker /lib64/ld-linux-x86-64.so.2 \
   -o build/test_d24_combined_optimizer
 
-echo "=== [4/5] Running combined binary + stashing its GPU outputs ==="
-rm -f $SCHED/d24_adamw_*_gpu_f32.bin $SCHED/d24_muon_*_gpu_f32.bin
+# the resident path's authoritative output is the single final checkpoint (this
+# is exactly what the resident-vs-sequential harnesses byte-diff).
+ADAMW_CKPT="$SCHED/d24_adamw_optimizer_checkpoint_f32.bin"
+MUON_CKPT="$SCHED/d24_muon_gate_optimizer_checkpoint_f32.bin"
+
+echo "=== [4/5] Running combined binary + stashing both checkpoints ==="
+rm -f "$ADAMW_CKPT" "$MUON_CKPT"
 ./build/test_d24_combined_optimizer
-STASH="$SCHED/_combined_stash"
-rm -rf "$STASH"; mkdir -p "$STASH"
-cp $SCHED/d24_adamw_*_gpu_f32.bin $SCHED/d24_muon_*_gpu_f32.bin "$STASH/" 2>/dev/null || true
-stashed=$(ls "$STASH" | wc -l)
-if [ "${stashed}" -eq 0 ]; then
-  echo "combined binary produced no GPU outputs — aborting" >&2
-  exit 1
-fi
-echo "stashed ${stashed} combined GPU output files"
+for c in "$ADAMW_CKPT" "$MUON_CKPT"; do
+  if [ ! -f "$c" ]; then echo "combined binary did not write $c — aborting" >&2; exit 1; fi
+done
+cp "$ADAMW_CKPT" "$SCHED/d24_adamw_combined_checkpoint_f32.bin"
+cp "$MUON_CKPT"  "$SCHED/d24_muon_combined_checkpoint_f32.bin"
+echo "stashed combined AdamW + Muon checkpoints"
 
 echo "=== [5/5] Rebuilding standalone resident goldens (K=${K}) ==="
-D24_ADAMW_RESIDENT_STEPS="${K}" bash build/build_test_d24_adamw_optimizer.sh
-MUON_RESIDENT_STEPS="${K}"      bash build/build_test_d24_muon_gate_optimizer.sh
+D24_SKIP_REFERENCE_CHECKS=1 D24_ADAMW_RESIDENT_STEPS="${K}" bash build/build_test_d24_adamw_optimizer.sh
+D24_SKIP_REFERENCE_CHECKS=1 MUON_RESIDENT_STEPS="${K}"      bash build/build_test_d24_muon_gate_optimizer.sh
 
 echo "=== Verifying combined == standalone resident (byte-identical) ==="
 fail=0
-for f in "$STASH"/*.bin; do
-  base=$(basename "$f")
-  if [ ! -f "$SCHED/$base" ]; then
-    echo "FAIL $base — standalone golden missing"; fail=1; continue
-  fi
-  if cmp -s "$f" "$SCHED/$base"; then
-    echo "OK   $base"
-  else
-    echo "FAIL $base — combined differs from standalone resident"; fail=1
-  fi
-done
+if cmp -s "$SCHED/d24_adamw_combined_checkpoint_f32.bin" "$ADAMW_CKPT"; then
+  echo "OK   AdamW checkpoint (combined == standalone resident)"
+else
+  echo "FAIL AdamW checkpoint differs"; fail=1
+fi
+if cmp -s "$SCHED/d24_muon_combined_checkpoint_f32.bin" "$MUON_CKPT"; then
+  echo "OK   Muon checkpoint (combined == standalone resident)"
+else
+  echo "FAIL Muon checkpoint differs"; fail=1
+fi
 if [ "${fail}" -eq 0 ]; then
   echo "COMBINED OPTIMIZER VERIFIED (K=${K}): both phases byte-identical to standalone resident runs"
 else
