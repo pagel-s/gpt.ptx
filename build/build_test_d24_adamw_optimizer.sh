@@ -5,6 +5,39 @@ BENCHMARK_PREFIX="${BENCHMARK_PREFIX:-nanochat_d24_speedrun}"
 D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
 D24_ADAMW_CARRY_STATE="${D24_ADAMW_CARRY_STATE:-0}"
 D24_ADAMW_STEP="${D24_ADAMW_STEP:-1}"
+D24_ADAMW_RESIDENT_STEPS="${D24_ADAMW_RESIDENT_STEPS:-1}"
+COMBINED_OPTIMIZER_BUILD="${COMBINED_OPTIMIZER_BUILD:-0}"
+FUSE_ADAMW="${FUSE_ADAMW:-0}"
+RESIDENT_DEFINES=()
+COMBINED_DEFINES=()
+if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
+  # produce the AdamW .o only (renamed entry, jmp to muon phase); the combined
+  # harness links it with the Muon .o. No standalone link/run here.
+  COMBINED_DEFINES+=("-DCOMBINED_OPTIMIZER")
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
+if [ "${FUSE_ADAMW}" = "1" ]; then
+  # assemble the reduced gradient into a resident on-device buffer; the resident
+  # optimizer reads its grad slices device-to-device (no d24_adamw_reduced disk
+  # round-trip). Correctness asserted by the sibling fuse-adamw byte-diff harness.
+  COMBINED_DEFINES+=("-DFUSE_ADAMW")
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
+FUSE_ADAMW_CHAIN_BUILD="${FUSE_ADAMW_CHAIN_BUILD:-0}"
+if [ "${FUSE_ADAMW_CHAIN_BUILD}" = "1" ]; then
+  # produce the AdamW .o only, chained into the fused runtime: adamw_fused_entry
+  # reuses the runtime's context+module and jmp's to muon_fused_entry when done.
+  # Implies on-device grad (FUSE_ADAMW). The fuse-runtime harness links it.
+  COMBINED_DEFINES+=("-DFUSE_ADAMW_CHAIN" "-DFUSE_ADAMW")
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
+if [ "${D24_ADAMW_RESIDENT_STEPS}" -gt 1 ] 2>/dev/null; then
+  RESIDENT_DEFINES+=("-DADAMW_RESIDENT_STEPS=${D24_ADAMW_RESIDENT_STEPS}")
+  # the resident binary applies N steps internally; the per-step Python checker
+  # models a single step, so its correctness is asserted by the sibling
+  # resident-vs-sequential byte-diff harness instead.
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
 ADAMW_CHECKPOINT_PATH="tests/benchmark_schedule/d24_adamw_optimizer_checkpoint_f32.bin"
 ADAMW_NEXT_CHECKPOINT_PATH="tests/benchmark_schedule/d24_adamw_optimizer_checkpoint_next_f32.bin"
 OPTIMIZER_SCHEDULE_BIN_PATH="tests/benchmark_schedule/${BENCHMARK_PREFIX}_optimizer_schedule_f32.bin"
@@ -136,7 +169,17 @@ nasm -Iasm/ -f elf64 \
   "-DADAMW_SEED_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_adamw_seed_grad_f32.bin\"" \
   "-DADAMW_SEED_ZERO_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_adamw_seed_zero_f32.bin\"" \
   "${ADAMW_CARRY_DEFINES[@]}" \
+  "${RESIDENT_DEFINES[@]}" \
+  "${COMBINED_DEFINES[@]}" \
   tests/test_d24_adamw_optimizer.asm -o build/test_d24_adamw_optimizer.o
+if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
+  echo "Produced build/test_d24_adamw_optimizer.o for combined link (COMBINED_OPTIMIZER)."
+  exit 0
+fi
+if [ "${FUSE_ADAMW_CHAIN_BUILD}" = "1" ]; then
+  echo "Produced build/test_d24_adamw_optimizer.o for fuse-runtime chain (FUSE_ADAMW_CHAIN)."
+  exit 0
+fi
 ld build/sys.o build/cuda.o build/test_d24_adamw_optimizer.o -lcuda \
   -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_d24_adamw_optimizer
 

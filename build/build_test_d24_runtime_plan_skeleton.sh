@@ -4,8 +4,33 @@ set -e
 BENCHMARK_PREFIX="${BENCHMARK_PREFIX:-nanochat_d24_speedrun}"
 D24_FRONTIER_SEED_FROM_MICROBATCH="${D24_FRONTIER_SEED_FROM_MICROBATCH:-0}"
 D24_FORWARD_BF16="${D24_FORWARD_BF16:-0}"
+D24_FRONTIER_BF16="${D24_FRONTIER_BF16:-0}"
 BF16_SUFFIX=""
 if [ "${D24_FORWARD_BF16}" = "1" ]; then BF16_SUFFIX="_fwbf16"; fi
+if [ "${D24_FRONTIER_BF16}" = "1" ]; then BF16_SUFFIX="${BF16_SUFFIX}_frbf16"; fi
+# Phase 3 S1: in-runtime gradient reduction. Default 0 keeps today's byte-unchanged
+# image-writing behavior; 1 makes the runtime accumulate the reduced parameter
+# gradient on-device and emit d24_frontier_reduced_parameter_grads_f32.bin directly.
+D24_INRUNTIME_REDUCE="${D24_INRUNTIME_REDUCE:-0}"
+REDUCE_SUFFIX=""
+if [ "${D24_INRUNTIME_REDUCE}" = "1" ]; then REDUCE_SUFFIX="_inred"; fi
+BF16_SUFFIX="${BF16_SUFFIX}${REDUCE_SUFFIX}"
+# Phase 3 S3 Slice 2: build the runtime .o only, with -DFUSE_MUON so it keeps the
+# reduced gradient + context resident and jmp's to muon_fused_entry instead of
+# tearing down. The fuse harness links it with the FUSE_MUON muon .o.
+FUSE_MUON_BUILD="${FUSE_MUON_BUILD:-0}"
+FUSE_ADAMW_CHAIN="${FUSE_ADAMW_CHAIN:-0}"
+FUSE_DEFINES=()
+if [ "${FUSE_MUON_BUILD}" = "1" ]; then
+  FUSE_DEFINES+=("-DFUSE_MUON")
+  BF16_SUFFIX="${BF16_SUFFIX}_fusemuon"
+  if [ "${FUSE_ADAMW_CHAIN}" = "1" ]; then
+    # route the post-reduce handoff to the resident AdamW phase first (it then
+    # jmp's to the Muon phase); both reuse this process's context.
+    FUSE_DEFINES+=("-DFUSE_ADAMW")
+    BF16_SUFFIX="${BF16_SUFFIX}_adamw"
+  fi
+fi
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
 D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX:-}"
 D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
@@ -65,7 +90,7 @@ check_outputs() {
     echo "${BENCHMARK_PREFIX} runtime plan skeleton completed without Python reference checks."
   else
     echo "Checking ${BENCHMARK_PREFIX} runtime plan skeleton output..."
-    BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" D24_FRONTIER_SEED_FROM_MICROBATCH="${D24_FRONTIER_SEED_FROM_MICROBATCH}" D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX}" D24_FORWARD_BF16="${D24_FORWARD_BF16}" bash build/py_retry.sh tools/check_d24_runtime_plan_skeleton.py
+    BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" D24_FRONTIER_SEED_FROM_MICROBATCH="${D24_FRONTIER_SEED_FROM_MICROBATCH}" D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX}" D24_FORWARD_BF16="${D24_FORWARD_BF16}" D24_FRONTIER_BF16="${D24_FRONTIER_BF16}" bash build/py_retry.sh tools/check_d24_runtime_plan_skeleton.py
     echo "${BENCHMARK_PREFIX} runtime plan skeleton test passed."
   fi
 }
@@ -92,14 +117,20 @@ if [ "${D24_RUNTIME_PLAN_REUSE_BUILD}" = "1" ]; then
   exit 0
 fi
 
-echo "Generating benchmark schedule manifests..."
-bash build/py_retry.sh tools/gen_benchmark_schedule.py
-
-if [ "${D24_SKIP_REFERENCE_CHECKS}" = "1" ]; then
-  echo "Skipping benchmark schedule reference checks."
+if [ "${FUSE_MUON_BUILD}" = "1" ]; then
+  # fuse .o build: reuse the existing manifests (config derivation below reads
+  # them); skip the schedule regen + run entirely.
+  echo "Fuse build: reusing existing ${BENCHMARK_PREFIX} schedule manifests."
 else
-  echo "Checking benchmark schedule manifests..."
-  bash build/py_retry.sh tools/check_benchmark_schedule.py
+  echo "Generating benchmark schedule manifests..."
+  bash build/py_retry.sh tools/gen_benchmark_schedule.py
+
+  if [ "${D24_SKIP_REFERENCE_CHECKS}" = "1" ]; then
+    echo "Skipping benchmark schedule reference checks."
+  else
+    echo "Checking benchmark schedule manifests..."
+    bash build/py_retry.sh tools/check_benchmark_schedule.py
+  fi
 fi
 
 eval "$(
@@ -259,7 +290,15 @@ nasm_retry "${RUNTIME_OBJ}" \
   -DD24_BOUNDED_TOKEN_ROWS="${D24_BOUNDED_TOKEN_ROWS}" \
   -DD24_FRONTIER_SEED_FROM_MICROBATCH="${D24_FRONTIER_SEED_FROM_MICROBATCH}" \
   -DD24_FORWARD_BF16="${D24_FORWARD_BF16}" \
+  -DD24_FRONTIER_BF16="${D24_FRONTIER_BF16}" \
+  -DD24_INRUNTIME_REDUCE="${D24_INRUNTIME_REDUCE}" \
+  "${FUSE_DEFINES[@]}" \
   "${RUNTIME_SRC}"
+if [ "${FUSE_MUON_BUILD}" = "1" ]; then
+  cp "${RUNTIME_OBJ}" build/test_d24_runtime_plan_skeleton_fusemuon.o
+  echo "Produced build/test_d24_runtime_plan_skeleton_fusemuon.o for fuse link (FUSE_MUON)."
+  exit 0
+fi
 ld build/sys.o build/cuda.o "${RUNTIME_OBJ}" -lcuda -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o "${RUNTIME_BIN}"
 
 echo "Running ${BENCHMARK_PREFIX} runtime plan skeleton..."

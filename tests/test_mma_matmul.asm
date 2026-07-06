@@ -16,16 +16,24 @@ extern sys_close
 %define A_BYTES (MMA_M * MMA_K * 2)
 %define B_BYTES (MMA_N * MMA_K * 2)
 %define C_BYTES (MMA_M * MMA_N * 4)
+%define DC_BYTES (MMA_M * MMA_N * 2)
+%define DA_BYTES (MMA_M * MMA_K * 4)
+%define DB_BYTES (MMA_N * MMA_K * 4)
 
 section .data
     ptx_src incbin "ptx/kernels.ptx"
     db 0
     mma_name db "matmul_transb_mma", 0
     strip_name db "matmul_transb_mma_strip", 0
+    bwd_a_name db "matmul_transb_mma_backward_a", 0
+    bwd_b_name db "matmul_transb_mma_backward_b", 0
     a_in incbin "tests/golden/mma_A_bf16.bin"
     b_in incbin "tests/golden/mma_B_bf16.bin"
+    dc_in incbin "tests/golden/mma_dC_bf16.bin"
     out_file db "tests/golden/mma_gpu.bin", 0
     strip_out_file db "tests/golden/mma_strip_gpu.bin", 0
+    bwd_a_out_file db "tests/golden/mma_bwd_a_gpu.bin", 0
+    bwd_b_out_file db "tests/golden/mma_bwd_b_gpu.bin", 0
 
 section .bss
     cu_device resq 1
@@ -40,7 +48,11 @@ section .bss
     dim_m resd 1
     dim_k resd 1
     dim_n resd 1
+    d_dc resq 1
+    d_da resq 1
+    d_db resq 1
     h_out resb C_BYTES
+    h_bwd resb DB_BYTES
 
 section .text
 global _start
@@ -172,6 +184,115 @@ _start:
     mov rdi, [fd]
     lea rsi, [h_out]
     mov rdx, C_BYTES
+    call sys_write
+    mov rdi, [fd]
+    call sys_close
+
+    ; --- backward_a: dA[M,K] = dC[M,N] @ B[N,K] (params dC,B,dA,M,N,K) ---
+    lea rdi, [d_dc]
+    mov rsi, DC_BYTES
+    call cuda_mem_alloc
+    mov rdi, [d_dc]
+    lea rsi, [dc_in]
+    mov rdx, DC_BYTES
+    call cuda_memcpy_htod
+    lea rdi, [d_da]
+    mov rsi, DA_BYTES
+    call cuda_mem_alloc
+    lea rdi, [d_db]
+    mov rsi, DB_BYTES
+    call cuda_mem_alloc
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [bwd_a_name]
+    call cuda_module_get_function
+    lea rax, [d_dc]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_b]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_da]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [dim_m]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [dim_n]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [dim_k]
+    mov [kernel_args + 5 * 8], rax
+    mov rdi, [cu_func]
+    mov rsi, (MMA_K + 15) / 16       ; grid.x = K tiles
+    mov rdx, (MMA_M + 15) / 16       ; grid.y = M tiles
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [h_bwd]
+    mov rsi, [d_da]
+    mov rdx, DA_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, bwd_a_out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_bwd]
+    mov rdx, DA_BYTES
+    call sys_write
+    mov rdi, [fd]
+    call sys_close
+
+    ; --- backward_b: dB[N,K] = dC^T[N,M] @ A[M,K] (params A,dC,dB,M,N,K) ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [bwd_b_name]
+    call cuda_module_get_function
+    lea rax, [d_a]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_dc]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_db]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [dim_m]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [dim_n]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [dim_k]
+    mov [kernel_args + 5 * 8], rax
+    mov rdi, [cu_func]
+    mov rsi, (MMA_K + 15) / 16       ; grid.x = K tiles
+    mov rdx, (MMA_N + 15) / 16       ; grid.y = N tiles
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [h_bwd]
+    mov rsi, [d_db]
+    mov rdx, DB_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, bwd_b_out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_bwd]
+    mov rdx, DB_BYTES
     call sys_write
     mov rdi, [fd]
     call sys_close

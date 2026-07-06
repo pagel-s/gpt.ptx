@@ -43,6 +43,12 @@ extern sys_print
 %ifndef ADAMW_WORLD_SIZE
 %define ADAMW_WORLD_SIZE 8
 %endif
+; >1 selects the resident multi-step path: the full param+first+second state is
+; held on the GPU across N steps and checkpointed once at the end (default 1 =
+; the original single-step, per-chunk disk-streaming path, unchanged).
+%ifndef ADAMW_RESIDENT_STEPS
+%define ADAMW_RESIDENT_STEPS 1
+%endif
 %define SUMMARY_FIELDS 7
 %define SUMMARY_ROW_BYTES (SUMMARY_FIELDS * 8)
 
@@ -193,9 +199,22 @@ section .data
 %define ADAMW_LM_HEAD_GRAD_BIN "tests/benchmark_schedule/d24_lm_head_weight_grad_sample_f32.bin"
 %endif
     transition_scalar_grad_in incbin ADAMW_TRANSITION_GRAD_BIN
+    transition_scalar_grad_in_size equ $ - transition_scalar_grad_in
     x0_grad_in incbin ADAMW_X0_GRAD_BIN
+    x0_grad_in_size equ $ - x0_grad_in
     value_stream_grad_in incbin ADAMW_VALUE_STREAM_GRAD_BIN
+    value_stream_grad_in_size equ $ - value_stream_grad_in
     lm_head_grad_in incbin ADAMW_LM_HEAD_GRAD_BIN
+    lm_head_grad_in_size equ $ - lm_head_grad_in
+%ifdef FUSE_ADAMW_CHAIN
+    ; fused into the runtime: re-read the runtime's FRESH per-step grad means over
+    ; the (compile-time, stale) incbin'd buffers at entry, so AdamW trains on this
+    ; step's gradients — the incbin content is only a size placeholder then.
+    fresh_x0_grad_path db "tests/benchmark_schedule/d24_frontier_backward_x0_mean_f32.bin", 0
+    fresh_transition_grad_path db "tests/benchmark_schedule/d24_frontier_backward_all_transition_scalars_mean_f32.bin", 0
+    fresh_value_stream_grad_path db "tests/benchmark_schedule/d24_frontier_backward_all_value_stream_samples_mean_f32.bin", 0
+    fresh_lm_head_grad_path db "tests/benchmark_schedule/d24_lm_head_weight_grad_mean_f32.bin", 0
+%endif
 
     param_out_file db "tests/benchmark_schedule/d24_adamw_param_gpu_f32.bin", 0
     first_out_file db "tests/benchmark_schedule/d24_adamw_first_gpu_f32.bin", 0
@@ -246,12 +265,36 @@ section .bss
     max_parameter_end resq 1
     max_gradient_end resq 1
     max_checkpoint_end resq 1
+    d_state resq 1
+%ifdef FUSE_ADAMW
+    ; Phase 3 S3 (3b): resident on-device buffer holding the assembled reduced
+    ; gradient, so the resident optimizer reads its grad slices device-to-device
+    ; instead of round-tripping d24_adamw_reduced through disk every step.
+    d_adamw_grad resq 1
+%endif
+    slice_ptrs resq 4
+    current_output_offset resq 1
+    resident_step resq 1
+    resident_chunk resq 1
+    schedule_fd resq 1
     h_param resb SAMPLE_BYTES
     h_grad resb SAMPLE_BYTES
     h_summary resq (ADAMW_CHUNK_ROWS * SUMMARY_FIELDS)
 
 section .text
+%ifdef FUSE_ADAMW_CHAIN
+; chained into the fused runtime process: reuse its context/module and, when done,
+; jmp to the resident Muon phase (which also reuses the shared context).
+global adamw_fused_entry
+extern fuse_ctx
+extern fuse_module
+extern muon_fused_entry
+%else
 global _start
+%ifdef COMBINED_OPTIMIZER
+extern muon_optimizer_entry
+%endif
+%endif
 
 %macro WRITE_OUTPUT 3
     mov rdi, %1
@@ -322,7 +365,11 @@ global _start
     mov [kernel_args + %1], rax
 %endmacro
 
+%ifdef FUSE_ADAMW_CHAIN
+adamw_fused_entry:
+%else
 _start:
+%endif
     mov qword [fail_code], 1
     ; runtime optimizer-schedule step selection (missing step file = step 1)
     mov rdi, adamw_step_file
@@ -366,6 +413,31 @@ _start:
     mov rdi, r15
     call sys_close
 
+%ifdef FUSE_ADAMW_CHAIN
+    ; reuse the runtime's live CUDA context + module (kernels.ptx holds the AdamW
+    ; kernels too); don't create/destroy — the Muon phase runs after us on it.
+    mov rax, [fuse_ctx]
+    mov [cu_ctx], rax
+    mov rax, [fuse_module]
+    mov [cu_module], rax
+    ; pull this step's fresh grad means over the stale incbin'd buffers
+    lea rdi, [fresh_x0_grad_path]
+    lea rsi, [x0_grad_in]
+    mov rdx, x0_grad_in_size
+    call reload_fresh_grad
+    lea rdi, [fresh_transition_grad_path]
+    lea rsi, [transition_scalar_grad_in]
+    mov rdx, transition_scalar_grad_in_size
+    call reload_fresh_grad
+    lea rdi, [fresh_value_stream_grad_path]
+    lea rsi, [value_stream_grad_in]
+    mov rdx, value_stream_grad_in_size
+    call reload_fresh_grad
+    lea rdi, [fresh_lm_head_grad_path]
+    lea rsi, [lm_head_grad_in]
+    mov rdx, lm_head_grad_in_size
+    call reload_fresh_grad
+%else
     xor rdi, rdi
     call cuda_init
     lea rdi, [cu_device]
@@ -378,6 +450,7 @@ _start:
     lea rdi, [cu_module]
     lea rsi, [ptx_src]
     call cuda_module_load_data
+%endif
     lea rdi, [f_adamw]
     mov rsi, [cu_module]
     lea rdx, [adamw_name]
@@ -488,10 +561,31 @@ _start:
     jle .gradient_max_ready
     mov [max_gradient_end], rax
 .gradient_max_ready:
+    ; full param+first+second span (checkpoint blob size) for the resident alloc
+    mov rax, r10
+    shl rax, 2
+    add rax, [adamw_plan_in + r13 + PLAN_SECOND_OFFSET * 8]
+    cmp rax, [max_checkpoint_end]
+    jle .checkpoint_max_ready
+    mov [max_checkpoint_end], rax
+.checkpoint_max_ready:
     mov qword [fail_code], 11
     inc r12
     jmp .source_fixture_loop
 .source_fixture_done:
+%ifdef FUSE_ADAMW
+    ; allocate the resident reduced-gradient buffer now that max_gradient_end is
+    ; final; the source loop below device-copies each assembled chunk grad into it.
+    lea rdi, [d_adamw_grad]
+    mov rsi, [max_gradient_end]
+    call cuda_mem_alloc
+    ; zero it so hole regions (chunk slots the source loop leaves unwritten) read
+    ; as 0 — matching the fresh/ftruncated disk file the golden path reads.
+    mov rdi, [d_adamw_grad]
+    xor rsi, rsi
+    mov rdx, [max_gradient_end]
+    call cuda_mem_set_d8
+%endif
     xor r12, r12
 .chunk_source_loop:
     mov qword [fail_code], 31
@@ -805,6 +899,14 @@ _start:
     call sys_pwrite
     cmp rax, [current_sample_bytes]
     jne fail
+%ifdef FUSE_ADAMW
+    ; keep this chunk's assembled reduced grad resident (slot 8 still holds it)
+    mov rdi, [d_adamw_grad]
+    add rdi, [adamw_chunk_plan_in + r15 + CHUNK_GRAD_OFFSET * 8]
+    mov rsi, [d_ptrs + 8]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtod
+%endif
     inc r12
     jmp .chunk_source_loop
 .chunk_source_done:
@@ -852,10 +954,18 @@ _start:
     cmp rax, 0
     jl fail
     mov [checkpoint_fd], rax
+%if ADAMW_RESIDENT_STEPS <= 1
+    ; single-step path rebuilds this max in .row_loop; the resident path needs
+    ; the value already computed in the source-fixture validation loop (it sizes
+    ; the d_state allocation), so don't reset it there.
     mov qword [max_checkpoint_end], 0
+%endif
     OPEN_STREAM_OUTPUT param_out_file, param_out_fd
     OPEN_STREAM_OUTPUT first_out_file, first_out_fd
     OPEN_STREAM_OUTPUT second_out_file, second_out_fd
+%if ADAMW_RESIDENT_STEPS > 1
+    jmp .resident_run
+%endif
     xor r12, r12
 .row_loop:
     mov qword [fail_code], 20
@@ -1142,15 +1252,353 @@ _start:
     call cuda_mem_free
     mov rdi, [d_ptrs + 24]
     call cuda_mem_free
+%ifndef FUSE_ADAMW_CHAIN
     mov rdi, [cu_ctx]
     call cuda_ctx_destroy
+%endif
 
     mov rdi, msg_ok
     mov rsi, msg_ok_len
     call sys_print
+%ifdef FUSE_ADAMW_CHAIN
+    ; AdamW phase done; context stays alive for the resident Muon phase
+    jmp muon_fused_entry
+%elifdef COMBINED_OPTIMIZER
+    ; AdamW phase done + context destroyed; fall through to the resident Muon phase
+    jmp muon_optimizer_entry
+%else
     xor rdi, rdi
     call sys_exit
+%endif
+
+%if ADAMW_RESIDENT_STEPS > 1
+; Resident multi-step path: allocate the full param+first+second blob on the GPU
+; once, initialise it from the seed params (moments zeroed), apply ADAMW_RESIDENT_STEPS
+; optimizer steps in place (state never leaves the GPU between steps), then write
+; the checkpoint + output files once. Gradients still arrive per step (streamed
+; here from the fixed reduced-grad file; in a merged loop they'd come straight
+; from the on-GPU backward). Verified bit-identical to the same number of
+; sequential file-carried steps.
+.resident_run:
+    mov qword [fail_code], 40
+    lea rdi, [d_state]
+    mov rsi, [max_checkpoint_end]
+    call cuda_mem_alloc
+
+    mov rdi, optimizer_schedule_file
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [schedule_fd], rax
+
+    ; ---- init: seed params into resident state, zero the moments ----
+    mov qword [fail_code], 41
+    mov qword [resident_chunk], 0
+.resident_init:
+    mov rax, [resident_chunk]
+    cmp rax, ADAMW_CHUNK_ROWS
+    jge .resident_init_done
+    call resident_extract
+    mov rdi, [parameter_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_param_offset]
+    call sys_pread
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [d_state]
+    add rdi, [current_param_offset]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_state]
+    add rdi, [current_first_offset]
+    lea rsi, [seed_zero_in]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_state]
+    add rdi, [current_second_offset]
+    lea rsi, [seed_zero_in]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    inc qword [resident_chunk]
+    jmp .resident_init
+.resident_init_done:
+
+    ; ---- K optimizer steps; the state stays resident across steps ----
+    mov qword [resident_step], 1
+.resident_step_loop:
+    mov rax, [resident_step]
+    cmp rax, ADAMW_RESIDENT_STEPS
+    jg .resident_steps_done
+    mov qword [fail_code], 42
+    mov rdi, [schedule_fd]
+    lea rsi, [optimizer_schedule_in]
+    mov rdx, SCHEDULE_STEP_BYTES
+    mov rcx, [resident_step]
+    dec rcx
+    imul rcx, SCHEDULE_STEP_BYTES
+    call sys_pread
+    cmp rax, SCHEDULE_STEP_BYTES
+    jne fail
+    mov qword [resident_chunk], 0
+.resident_chunk_loop:
+    mov rax, [resident_chunk]
+    cmp rax, ADAMW_CHUNK_ROWS
+    jge .resident_chunk_done
+    call resident_extract
+    mov qword [fail_code], 43
+%ifdef FUSE_ADAMW
+    ; grad already resident (assembled on-device during the source loop) — copy
+    ; this chunk's slice device-to-device, no disk read.
+    mov rdi, [d_ptrs + 8]
+    mov rsi, [d_adamw_grad]
+    add rsi, [current_grad_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtod
+%else
+    mov rdi, [gradient_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_grad_offset]
+    call sys_pread
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [d_ptrs + 8]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+%endif
+    ; adamw_update in place on the resident slices
+    mov rax, [d_state]
+    add rax, [current_param_offset]
+    mov [slice_ptrs + 0], rax
+    lea rax, [slice_ptrs + 0]
+    mov [kernel_args + 0], rax
+    lea rax, [d_ptrs + 8]
+    mov [kernel_args + 8], rax
+    mov rax, [d_state]
+    add rax, [current_first_offset]
+    mov [slice_ptrs + 8], rax
+    lea rax, [slice_ptrs + 8]
+    mov [kernel_args + 16], rax
+    mov rax, [d_state]
+    add rax, [current_second_offset]
+    mov [slice_ptrs + 16], rax
+    lea rax, [slice_ptrs + 16]
+    mov [kernel_args + 24], rax
+    mov rax, [current_sample_count]
+    PUSH_ARG 32, rax
+    mov r14, [current_group]
+    imul r14, SCHEDULE_GROUP_BYTES
+    mov eax, [optimizer_schedule_in + r14 + 0 * 4]
+    PUSH_ARG 40, rax
+    mov eax, [optimizer_schedule_in + r14 + 1 * 4]
+    PUSH_ARG 48, rax
+    mov eax, [optimizer_schedule_in + r14 + 2 * 4]
+    PUSH_ARG 56, rax
+    mov eax, [optimizer_schedule_in + r14 + 3 * 4]
+    PUSH_ARG 64, rax
+    mov eax, [optimizer_schedule_in + r14 + 4 * 4]
+    PUSH_ARG 72, rax
+    mov eax, [optimizer_schedule_in + r14 + 5 * 4]
+    PUSH_ARG 80, rax
+    mov eax, [optimizer_schedule_in + r14 + 6 * 4]
+    PUSH_ARG 88, rax
+    mov rdi, [f_adamw]
+    mov rsi, [current_sample_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    add rsp, 64
+    call cuda_ctx_synchronize
+    inc qword [resident_chunk]
+    jmp .resident_chunk_loop
+.resident_chunk_done:
+    inc qword [resident_step]
+    jmp .resident_step_loop
+.resident_steps_done:
+
+    ; ---- writeback: resident state -> checkpoint + output files (once) ----
+    mov qword [fail_code], 44
+    mov qword [resident_chunk], 0
+.resident_writeback:
+    mov rax, [resident_chunk]
+    cmp rax, ADAMW_CHUNK_ROWS
+    jge .resident_writeback_done
+    call resident_extract
+    lea rdi, [h_param]
+    mov rsi, [d_state]
+    add rsi, [current_param_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [param_out_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_output_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_param]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_param_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    lea rdi, [h_grad]
+    mov rsi, [d_state]
+    add rsi, [current_first_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [first_out_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_output_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_first_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    lea rdi, [h_grad]
+    mov rsi, [d_state]
+    add rsi, [current_second_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [second_out_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_output_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov rdi, [checkpoint_fd]
+    lea rsi, [h_grad]
+    mov rdx, [current_sample_bytes]
+    mov rcx, [current_second_offset]
+    call sys_pwrite
+    cmp rax, [current_sample_bytes]
+    jne fail
+    mov r15, [resident_chunk]
+    imul r15, ADAMW_CHUNK_ROW_BYTES
+    mov r14, [resident_chunk]
+    imul r14, SUMMARY_ROW_BYTES
+    mov rax, [resident_chunk]
+    mov [h_summary + r14 + 0], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_ADAMW_ORDINAL * 8]
+    mov [h_summary + r14 + 8], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_TOPOLOGY_ROW * 8]
+    mov [h_summary + r14 + 16], rax
+    mov rax, [current_group]
+    mov [h_summary + r14 + 24], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_OFFSET * 8]
+    mov [h_summary + r14 + 32], rax
+    mov rax, [current_sample_count]
+    mov [h_summary + r14 + 40], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_OUTPUT_OFFSET * 8]
+    mov [h_summary + r14 + 48], rax
+    inc qword [resident_chunk]
+    jmp .resident_writeback
+.resident_writeback_done:
+    mov rdi, [schedule_fd]
+    call sys_close
+    mov rdi, [d_state]
+    call cuda_mem_free
+%ifdef FUSE_ADAMW
+    mov rdi, [d_adamw_grad]
+    call cuda_mem_free
+%endif
+    jmp .rows_done
+
+; Extract the current chunk's offsets/count/group into the current_* bss slots
+; (bss survives the cuda launch/copy calls, which clobber caller registers).
+resident_extract:
+    mov r15, [resident_chunk]
+    imul r15, ADAMW_CHUNK_ROW_BYTES
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_VALUE_COUNT * 8]
+    cmp rax, SAMPLE_VALUES
+    jg fail
+    mov [current_sample_count], rax
+    shl rax, 2
+    mov [current_sample_bytes], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_PARAM_OFFSET * 8]
+    mov [current_param_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_GRAD_OFFSET * 8]
+    mov [current_grad_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_FIRST_OFFSET * 8]
+    mov [current_first_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_SECOND_OFFSET * 8]
+    mov [current_second_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_OUTPUT_OFFSET * 8]
+    shl rax, 2
+    mov [current_output_offset], rax
+    mov rax, [adamw_chunk_plan_in + r15 + CHUNK_GROUP * 8]
+    cmp rax, SCHEDULE_GROUPS
+    jae fail
+    mov [current_group], rax
+    ret
+%endif
 
 fail:
     mov rdi, [fail_code]
     call sys_exit
+
+%ifdef FUSE_ADAMW_CHAIN
+; Reload a fresh grad-mean file over its incbin'd .data buffer (rdi=path, rsi=buf,
+; rdx=byte size) so the fused AdamW trains on the runtime's per-step gradients.
+; Host-only (sys_pread into .data); a short read or open failure jumps to fail.
+reload_fresh_grad:
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r13, rsi
+    mov r14, rdx
+    mov rsi, O_RDONLY
+    xor rdx, rdx
+    call sys_open
+    test rax, rax
+    js fail
+    mov r15, rax
+    xor r12, r12
+.rl_loop:
+    cmp r12, r14
+    jae .rl_done
+    mov rdi, r15
+    mov rsi, r13
+    add rsi, r12
+    mov rdx, r14
+    sub rdx, r12
+    mov rcx, r12
+    call sys_pread
+    test rax, rax
+    jle fail
+    add r12, rax
+    jmp .rl_loop
+.rl_done:
+    mov rdi, r15
+    call sys_close
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+%endif

@@ -6,9 +6,11 @@ extern cuCtxCreate_v2
 extern cuModuleLoadData
 extern cuModuleGetFunction
 extern cuMemAlloc_v2
+extern cuMemsetD8_v2
 extern cuMemGetInfo_v2
 extern cuMemcpyHtoD_v2
 extern cuMemcpyDtoH_v2
+extern cuMemcpyDtoD_v2
 extern cuLaunchKernel
 extern cuCtxSynchronize
 extern cuMemFree_v2
@@ -24,9 +26,11 @@ global cuda_ctx_create
 global cuda_module_load_data
 global cuda_module_get_function
 global cuda_mem_alloc
+global cuda_mem_set_d8
 global cuda_mem_get_info
 global cuda_memcpy_htod
 global cuda_memcpy_dtoh
+global cuda_memcpy_dtod
 global cuda_launch_kernel
 global cuda_ctx_synchronize
 global cuda_mem_free
@@ -46,12 +50,16 @@ section .data
     len_cuModuleGetFunction equ $ - err_cuModuleGetFunction
     err_cuMemAlloc db "cuMemAlloc failed: ", 0
     len_cuMemAlloc equ $ - err_cuMemAlloc
+    err_cuMemsetD8 db "cuMemsetD8 failed: ", 0
+    len_cuMemsetD8 equ $ - err_cuMemsetD8
     err_cuMemGetInfo db "cuMemGetInfo failed: ", 0
     len_cuMemGetInfo equ $ - err_cuMemGetInfo
     err_cuMemcpyHtoD db "cuMemcpyHtoD failed: ", 0
     len_cuMemcpyHtoD equ $ - err_cuMemcpyHtoD
     err_cuMemcpyDtoH db "cuMemcpyDtoH failed: ", 0
     len_cuMemcpyDtoH equ $ - err_cuMemcpyDtoH
+    err_cuMemcpyDtoD db "cuMemcpyDtoD failed: ", 0
+    len_cuMemcpyDtoD equ $ - err_cuMemcpyDtoD
     err_cuLaunchKernel db "cuLaunchKernel failed: ", 0
     len_cuLaunchKernel equ $ - err_cuLaunchKernel
     err_cuCtxSynchronize db "cuCtxSynchronize failed: ", 0
@@ -107,6 +115,10 @@ cuda_module_get_function:
 cuda_mem_alloc:
     CUDA_CALL cuMemAlloc_v2, err_cuMemAlloc, len_cuMemAlloc
 
+; cuda_mem_set_d8(CUdeviceptr dst=rdi, unsigned char uc=rsi, size_t N=rdx)
+cuda_mem_set_d8:
+    CUDA_CALL cuMemsetD8_v2, err_cuMemsetD8, len_cuMemsetD8
+
 cuda_mem_get_info:
     CUDA_CALL cuMemGetInfo_v2, err_cuMemGetInfo, len_cuMemGetInfo
 
@@ -115,6 +127,10 @@ cuda_memcpy_htod:
 
 cuda_memcpy_dtoh:
     CUDA_CALL cuMemcpyDtoH_v2, err_cuMemcpyDtoH, len_cuMemcpyDtoH
+
+; cuda_memcpy_dtod(CUdeviceptr dst=rdi, CUdeviceptr src=rsi, size_t N=rdx)
+cuda_memcpy_dtod:
+    CUDA_CALL cuMemcpyDtoD_v2, err_cuMemcpyDtoD, len_cuMemcpyDtoD
 
 cuda_launch_kernel:
     ; cuLaunchKernel takes 11 arguments!
