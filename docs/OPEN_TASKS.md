@@ -145,10 +145,18 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
      deferred-writeback** (today: alloc d_state -> K internal steps -> writeback
      is one linear block; the loop needs the alloc+init ONCE, one step per outer
      iteration, writeback only after the last). New gate e.g. `-DFUSE_KLOOP`.
-  2. **On-device promote** (new; ~simple): per frontier-stream row, dtod
-     d_state_{adamw,muon}[checkpoint_off] -> d_frontier_source[source_off].
-     De-riskable in isolation vs `test_d24_frontier_promotion.asm`'s disk output
-     (offset spaces differ: source 0..113MB, checkpoint 201MB..2.88GB — confirmed).
+  2. **On-device promote (source re-layout) — DONE + verified on maddog**
+     (`tests/test_d24_fuse_promote.asm`, `build/build_test_d24_fuse_promote.sh`,
+     `tools/check_d24_fuse_promote.py`, commit 473406a). Builds the next frontier
+     source (2.9GB, checkpoint layout) on-device via dtod: zero the output, pass 1
+     stream-remap `out[checkpoint_off]=source[source_off]` size pbc, pass 2 Muon
+     overlay `out[updated_off]=muon_ckpt[updated_off]` size pc*4. Byte-identical to
+     a memmap'd reference. STILL TODO for the loop: read from the resident
+     optimizer d_state instead of the checkpoint FILE, keep the output resident as
+     d_frontier_source (no disk), and add the **AdamW seed re-layout** (the disk
+     promote also regenerates ~7 separate seed files — wte/lm-head/lambdas/
+     value-stream — from the AdamW checkpoint via write_adamw_seed; the forward
+     reads those too, so the loop must regenerate them on-device as well).
   3. **Forward stages params from d_frontier_source (on-device)** instead of the
      disk frontier source file — the crux/highest-risk change to the runtime's
      param staging (frontier_parameter_stream: SOURCE_BYTE_OFFSET staging).
