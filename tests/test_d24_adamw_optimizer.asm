@@ -264,6 +264,9 @@ section .bss
 
 section .text
 global _start
+%ifdef COMBINED_OPTIMIZER
+extern muon_optimizer_entry
+%endif
 
 %macro WRITE_OUTPUT 3
     mov rdi, %1
@@ -1176,8 +1179,13 @@ _start:
     mov rdi, msg_ok
     mov rsi, msg_ok_len
     call sys_print
+%ifdef COMBINED_OPTIMIZER
+    ; AdamW phase done + context destroyed; fall through to the resident Muon phase
+    jmp muon_optimizer_entry
+%else
     xor rdi, rdi
     call sys_exit
+%endif
 
 %if ADAMW_RESIDENT_STEPS > 1
 ; Resident multi-step path: allocate the full param+first+second blob on the GPU

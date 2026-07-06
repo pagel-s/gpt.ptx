@@ -200,7 +200,11 @@ section .bss
     current_second_off resq 1
 
 section .text
+%ifdef COMBINED_OPTIMIZER
+global muon_optimizer_entry
+%else
 global _start
+%endif
 
 %macro GET_FUNC 2
     lea rdi, [%1]
@@ -351,7 +355,11 @@ global _start
 
 %include "muon.inc"
 
+%ifdef COMBINED_OPTIMIZER
+muon_optimizer_entry:
+%else
 _start:
+%endif
     xor rdi, rdi
     call cuda_init
     lea rdi, [cu_device]

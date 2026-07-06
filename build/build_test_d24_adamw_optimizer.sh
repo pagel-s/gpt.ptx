@@ -6,7 +6,15 @@ D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
 D24_ADAMW_CARRY_STATE="${D24_ADAMW_CARRY_STATE:-0}"
 D24_ADAMW_STEP="${D24_ADAMW_STEP:-1}"
 D24_ADAMW_RESIDENT_STEPS="${D24_ADAMW_RESIDENT_STEPS:-1}"
+COMBINED_OPTIMIZER_BUILD="${COMBINED_OPTIMIZER_BUILD:-0}"
 RESIDENT_DEFINES=()
+COMBINED_DEFINES=()
+if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
+  # produce the AdamW .o only (renamed entry, jmp to muon phase); the combined
+  # harness links it with the Muon .o. No standalone link/run here.
+  COMBINED_DEFINES+=("-DCOMBINED_OPTIMIZER")
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
 if [ "${D24_ADAMW_RESIDENT_STEPS}" -gt 1 ] 2>/dev/null; then
   RESIDENT_DEFINES+=("-DADAMW_RESIDENT_STEPS=${D24_ADAMW_RESIDENT_STEPS}")
   # the resident binary applies N steps internally; the per-step Python checker
@@ -146,7 +154,12 @@ nasm -Iasm/ -f elf64 \
   "-DADAMW_SEED_ZERO_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_adamw_seed_zero_f32.bin\"" \
   "${ADAMW_CARRY_DEFINES[@]}" \
   "${RESIDENT_DEFINES[@]}" \
+  "${COMBINED_DEFINES[@]}" \
   tests/test_d24_adamw_optimizer.asm -o build/test_d24_adamw_optimizer.o
+if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
+  echo "Produced build/test_d24_adamw_optimizer.o for combined link (COMBINED_OPTIMIZER)."
+  exit 0
+fi
 ld build/sys.o build/cuda.o build/test_d24_adamw_optimizer.o -lcuda \
   -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_d24_adamw_optimizer
 
