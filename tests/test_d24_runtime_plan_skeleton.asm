@@ -2127,6 +2127,16 @@ extern muon_fused_entry
     add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_dtod
+    ; mirror the first probe words into the host staging buffer so the host-vs-
+    ; device self-check below still compares equal copies (the dtod skipped it).
+    mov r15, [frontier_stream_index]
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [frontier_stream_host]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, 16
+    call cuda_memcpy_dtoh
     inc qword [summary_buf + 1075 * 8]
 %else
     mov rdi, [frontier_stream_fd]
