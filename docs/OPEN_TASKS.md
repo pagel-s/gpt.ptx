@@ -37,8 +37,11 @@ Snapshot of remaining work on branch `tensor-core-forward-and-resident-adamw`
 
 ## Open — Phase 3 (merge): fuse the pipeline into one resident process
 Goal: one process holds params + optimizer state on the GPU across K steps with
-no disk between stages (checkpoint every K). S1 + S2 done; S3 remains — a large
-ASM fusion, verify on maddog before committing.
+no disk between stages (checkpoint every K). S1 + S2 done. S3 Slice 1 (Muon
+on-device handoff, isolated) and Slice 2 (real runtime->Muon single process) are
+done + verified on maddog; the disk round-trip between backward and the Muon
+optimizer is eliminated. Remaining S3 work: the K-step resident loop + fusing
+AdamW (below).
 
 ### S3 — full single-process fusion
 Fuse the optimizers into the RUNTIME process so one process does, per step:
@@ -79,15 +82,21 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
   overflows >2GB); the on-device gradient buffer must be sized to the plan's max
   grad offset (== the frontier-reduced file size, ~2.9GB), or the DtoD bounds
   check rejects it (this is what caught the stale 494MB local image).
-- **Slice 2 (NEXT):** wire the REAL runtime in place of the driver — under a new
-  runtime gate, keep the context alive past the S1 reduce (skip
-  `cuda_module_unload`/`cuda_ctx_destroy` ~L15196), store `d_reduced`/`cu_ctx`/
-  `cu_module` into `fuse_ctx`/`fuse_module`/`fuse_grad_devptr`, and `jmp
-  muon_fused_entry`. Link runtime.o + the FUSE_MUON muon.o. Verify the fused-runtime
-  Muon checkpoint == standalone resident Muon on the runtime's emitted
-  `d24_frontier_reduced` (same bytes, now never round-tripped through disk). Then
-  the full K-step loop (feed updated params back into the forward).
-- **Slice 3:** AdamW with the on-device frontier->adamw re-layout.
+- **Slice 2 — DONE + verified on maddog (K=2).** `build/build_test_d24_fuse_runtime_muon.sh`.
+  One binary does forward -> backward -> in-runtime reduce (S1) -> resident Muon in
+  a single process; the reduced gradient is handed to Muon ON-DEVICE (no disk
+  round-trip between backward and the optimizer). Under `-DFUSE_MUON` the runtime
+  keeps `d_reduced`/`cu_ctx`/`cu_module` alive past the reduce finalize
+  (`test_d24_runtime_plan_skeleton.asm` ~L15086, before `FREE_DEVICE_PTR
+  d_reduced`), stores them into `fuse_ctx`/`fuse_module`/`fuse_grad_devptr`, and
+  `jmp`s to `muon_fused_entry`. Runtime build gained a `FUSE_MUON_BUILD` .o-only
+  mode (reuses manifests, skips schedule regen). The runtime still emits
+  `d24_frontier_reduced` so the standalone golden can read it; fused-runtime Muon
+  checkpoint byte-identical to standalone resident Muon over that gradient.
+- **Slice 3 (remaining):** (a) the full K-step loop — feed the updated params
+  back into the forward and stay resident across steps (currently one fused step
+  per process); (b) AdamW fused too, needing an on-device frontier->adamw grad
+  re-layout (AdamW consumes `d24_adamw_reduced`, a different layout).
 
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
