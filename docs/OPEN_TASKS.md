@@ -33,16 +33,35 @@ large multi-file ASM fusions — verify each on maddog before committing.
 ### S2 — combined resident optimizer
 One process/binary holding BOTH resident optimizers (AdamW + Muon) on the GPU and
 applying both across K steps, checkpointing both once. Param sets are DISJOINT
-(AdamW = embeddings/head/scalars; Muon = matrices). Prefer a NEW
+(AdamW = embeddings/head/scalars; Muon = matrices). NEW
 `tests/test_d24_combined_optimizer.asm` + `build/build_test_d24_combined_optimizer.sh`
-that reuses both existing resident code paths (keep the standalone tests intact):
+reusing both existing resident code paths (keep the standalone tests intact):
 one shared CUDA context/module, register both kernel sets, run the AdamW resident
-block then the Muon resident block. Resident blocks to reuse:
-`test_d24_adamw_optimizer.asm` `.resident_run` (~L1190); `test_d24_muon_gate_optimizer.asm`
-`.muon_resident_run` (~L1038, drives the matrix plan only — see the note there).
-VERIFY: its AdamW checkpoint byte-identical to standalone `ADAMW_RESIDENT_STEPS=K`
-AND its Muon checkpoint byte-identical to standalone `MUON_RESIDENT_STEPS=K`
-(same K, reduced grads, schedule).
+block (`test_d24_adamw_optimizer.asm` `.resident_run` ~L1190) then the Muon
+resident block (`test_d24_muon_gate_optimizer.asm` `.muon_resident_run` ~L1038,
+drives the matrix plan only — see the note there).
+
+**Concrete merge recipe (from a scaffold attempt 2026-07-06):** base the combined
+file on the AdamW optimizer (simpler); its macros `SET_PTR_ARG`/`PUSH_ARG`/
+`ALLOC_EMPTY` are byte-identical to Muon's and `d_ptrs`/`kernel_args` are used
+serially, so no macro conflict there. Collisions to resolve when adding Muon:
+(1) both define `PLAN_*` with the SAME names but DIFFERENT values (AdamW plan-row
+fields vs Muon plan-row fields) — prefix Muon's to `MUON_PLAN_*` and update the
+Muon resident block + RES_* macros accordingly; (2) rename Muon's `d_state`→
+`muon_d_state` throughout its resident block; (3) dedupe shared defines
+(`SCHEDULE_FIELDS/GROUPS/GROUP_BYTES/STEP_BYTES`) and shared macros
+(`ALLOC_EMPTY`, `WRITE_OUTPUT`) — keep AdamW's, drop Muon's duplicates; add only
+Muon-unique macros (`GET_FUNC`, `LAUNCH`, `RES_EXTRACT_MATRIX`, `RES_SET_SCALARS`,
+`RES_WRITEBACK`) + `%include "muon.inc"`; (4) separate fds — AdamW reads
+`d24_adamw_reduced_parameter_grads`, Muon reads `d24_frontier_reduced_parameter_grads`
+(and different checkpoints/plans), so give the Muon phase its own fd vars, don't
+reuse `gradient_fd`; (5) `_start` hook: after AdamW's resident checkpoint writeback
+and BEFORE its `sys_exit`, `jmp` to a `.combined_muon_phase` (appended in .text)
+that registers the Muon kernels + runs the Muon resident block + exits. Best done
+in fresh context or via an agent (large collision-heavy transcription, verify-only
+on maddog). VERIFY: its AdamW checkpoint byte-identical to standalone
+`ADAMW_RESIDENT_STEPS=K` AND its Muon checkpoint byte-identical to standalone
+`MUON_RESIDENT_STEPS=K` (same K, reduced grads, schedule).
 
 ### S3 — full single-process fusion
 Fuse the optimizers into the RUNTIME process so one process does, per step:
