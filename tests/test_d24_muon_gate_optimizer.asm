@@ -200,7 +200,12 @@ section .bss
     current_second_off resq 1
 
 section .text
-%ifdef COMBINED_OPTIMIZER
+%ifdef FUSE_MUON
+global muon_fused_entry
+extern fuse_ctx
+extern fuse_module
+extern fuse_grad_devptr
+%elifdef COMBINED_OPTIMIZER
 global muon_optimizer_entry
 %else
 global _start
@@ -355,11 +360,16 @@ global _start
 
 %include "muon.inc"
 
-%ifdef COMBINED_OPTIMIZER
+%ifdef FUSE_MUON
+muon_fused_entry:
+    ; reuse the runtime's live CUDA context + module (kernels.ptx already holds
+    ; the Muon kernels); the reduced gradient is resident at fuse_grad_devptr.
+    mov rax, [fuse_ctx]
+    mov [cu_ctx], rax
+    mov rax, [fuse_module]
+    mov [cu_module], rax
+%elifdef COMBINED_OPTIMIZER
 muon_optimizer_entry:
-%else
-_start:
-%endif
     xor rdi, rdi
     call cuda_init
     lea rdi, [cu_device]
@@ -372,6 +382,21 @@ _start:
     lea rdi, [cu_module]
     lea rsi, [ptx_src]
     call cuda_module_load_data
+%else
+_start:
+    xor rdi, rdi
+    call cuda_init
+    lea rdi, [cu_device]
+    xor rsi, rsi
+    call cuda_device_get
+    lea rdi, [cu_ctx]
+    xor rsi, rsi
+    mov edx, [cu_device]
+    call cuda_ctx_create
+    lea rdi, [cu_module]
+    lea rsi, [ptx_src]
+    call cuda_module_load_data
+%endif
 
     GET_FUNC f_momentum, momentum_name
     GET_FUNC f_row_square, row_square_name
@@ -1153,6 +1178,15 @@ _start:
     jae fail
     RES_SET_SCALARS
     ; stream this matrix's gradient into slot 8
+%ifdef FUSE_MUON
+    ; fused: the reduced gradient is already resident (runtime's d_reduced, same
+    ; frontier layout as the disk file), so device-copy the slice — no disk.
+    mov rdi, [d_ptrs + 8]
+    mov rsi, [fuse_grad_devptr]
+    add rsi, [current_grad_off]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_dtod
+%else
     mov rdi, [gradient_fd]
     lea rsi, [h_large_grad]
     mov rdx, [current_value_bytes]
@@ -1164,6 +1198,7 @@ _start:
     lea rsi, [h_large_grad]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_htod
+%endif
     ; aim the param / momentum / second slots at the resident state slices
     mov rax, [d_state]
     add rax, [current_param_off]

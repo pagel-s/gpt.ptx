@@ -7,11 +7,18 @@ D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
 D24_MUON_CARRY_STATE="${D24_MUON_CARRY_STATE:-0}"
 D24_MUON_STEP="${D24_MUON_STEP:-1}"
 COMBINED_OPTIMIZER_BUILD="${COMBINED_OPTIMIZER_BUILD:-0}"
+FUSE_MUON_BUILD="${FUSE_MUON_BUILD:-0}"
 COMBINED_DEFINES=()
 if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
   # produce the Muon .o only (entry renamed to muon_optimizer_entry); the
   # combined harness links it after the AdamW .o. No standalone link/run here.
   COMBINED_DEFINES+=("-DCOMBINED_OPTIMIZER")
+  D24_SKIP_REFERENCE_CHECKS=1
+fi
+if [ "${FUSE_MUON_BUILD}" = "1" ]; then
+  # produce the Muon .o only (entry muon_fused_entry, grad from fuse_grad_devptr
+  # via device copy); the fuse driver/runtime links it. No standalone link/run.
+  COMBINED_DEFINES+=("-DFUSE_MUON")
   D24_SKIP_REFERENCE_CHECKS=1
 fi
 if [ "${MUON_RESIDENT_STEPS:-1}" -gt 1 ] 2>/dev/null; then
@@ -123,6 +130,10 @@ nasm -Iasm/ -f elf64 \
   tests/test_d24_muon_gate_optimizer.asm -o build/test_d24_muon_gate_optimizer.o
 if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
   echo "Produced build/test_d24_muon_gate_optimizer.o for combined link (COMBINED_OPTIMIZER)."
+  exit 0
+fi
+if [ "${FUSE_MUON_BUILD}" = "1" ]; then
+  echo "Produced build/test_d24_muon_gate_optimizer.o for fuse link (FUSE_MUON)."
   exit 0
 fi
 ld build/sys.o build/cuda.o build/test_d24_muon_gate_optimizer.o -lcuda \
