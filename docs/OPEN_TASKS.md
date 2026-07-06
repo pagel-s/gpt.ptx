@@ -157,6 +157,17 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
      promote also regenerates ~7 separate seed files — wte/lm-head/lambdas/
      value-stream — from the AdamW checkpoint via write_adamw_seed; the forward
      reads those too, so the loop must regenerate them on-device as well).
+     FINDING (2026-07-06): the seed regen (2b) is just slice-copies — for each of
+     the 19 AdamW plan rows (kinds: 0=WTE 1=LM_HEAD 9=value-embed/layer 10/11=
+     lambdas 12/13/14=misc; fields kind=3 layer=4 ckpt_off=5 pcount=9, 13 i64/row)
+     copy adamw_ckpt[ckpt_off .. +pcount*4] to the kind's seed file. The disk
+     promote already does this correctly (pure host); the ONLY loop-new part is
+     sourcing the slices from resident d_state_adamw on-device, which is only
+     testable INSIDE the loop. So 2b has no valuable standalone test — it folds
+     into component 3 (the integration), NOT a separate isolated milestone. WTE +
+     LM_HEAD + 12 value-embed seeds are ~200MB each (~2.8GB of seeds total), so
+     the loop should regenerate them on-device (dtoh/dtod from d_state_adamw) to
+     avoid a ~2.8GB/step disk round-trip, and the forward rereads them (like 3a-i).
   3. **Forward stages params from d_frontier_source (on-device)** instead of the
      disk frontier source file — the crux/highest-risk change to the runtime's
      param staging (frontier_parameter_stream: SOURCE_BYTE_OFFSET staging).
