@@ -31,6 +31,21 @@ if [ "${FUSE_MUON_BUILD}" = "1" ]; then
     BF16_SUFFIX="${BF16_SUFFIX}_adamw"
   fi
 fi
+FUSE_KLOOP="${FUSE_KLOOP:-0}"
+if [ "${FUSE_KLOOP}" = "1" ]; then
+  # K-step loop: forward stages matrix params from a resident on-device frontier
+  # source (checkpoint layout). Needs its byte size (max checkpoint_off + count).
+  FUSE_KLOOP_SOURCE_BYTES=$(./.venv/bin/python - "${BENCHMARK_PREFIX}" <<'PY'
+import numpy as np, sys
+from pathlib import Path
+p = Path("tests/benchmark_schedule") / f"{sys.argv[1]}_frontier_parameter_stream_i64.bin"
+s = np.fromfile(p, np.int64).reshape(-1, 11)
+print(int((s[:, 7] + s[:, 10]).max()))
+PY
+)
+  FUSE_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_SOURCE_BYTES=${FUSE_KLOOP_SOURCE_BYTES}")
+  BF16_SUFFIX="${BF16_SUFFIX}_kloop"
+fi
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
 D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX:-}"
 D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"

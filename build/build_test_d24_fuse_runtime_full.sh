@@ -22,7 +22,11 @@ BIN="build/test_d24_fuse_runtime_full"
 export BENCHMARK_PREFIX
 
 echo "=== [1/7] Building fused runtime .o (FUSE_MUON + FUSE_ADAMW chain + reduce) ==="
-FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 \
+# FUSE_KLOOP=1 (env) additionally stages the forward's matrix params from a
+# resident on-device frontier source (component 3a); checkpoints must stay
+# byte-identical (resident source == disk source content).
+FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP="${FUSE_KLOOP:-0}" \
+  D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 \
   bash build/build_test_d24_runtime_plan_skeleton.sh
 
 echo "=== [2/7] Building chained AdamW .o (FUSE_ADAMW_CHAIN, resident K=${K}) ==="

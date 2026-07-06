@@ -1719,6 +1719,13 @@ section .bss
     fuse_module resq 1
     fuse_grad_devptr resq 1
 %endif
+%ifdef FUSE_KLOOP
+    ; K-step loop: the frontier parameter source held resident on-device in
+    ; CHECKPOINT layout. The forward stages matrix params from here (dtod) and the
+    ; on-device promote writes the optimizer-updated params back here each step.
+    d_frontier_source resq 1
+    kloop_init_row resq 1
+%endif
     cu_func resq 1
     cu_func_value_gate resq 1
     cu_func_value_stream resq 1
@@ -2111,6 +2118,17 @@ extern muon_fused_entry
     cmp rcx, [d_ptrs + rax]
     jne fail
 
+%ifdef FUSE_KLOOP
+    ; stage this matrix param from the resident frontier source (checkpoint
+    ; layout) device-to-device — no disk read in the loop.
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
+    mov rdi, [d_ptrs + rax]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtod
+    inc qword [summary_buf + 1075 * 8]
+%else
     mov rdi, [frontier_stream_fd]
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
@@ -2128,6 +2146,7 @@ extern muon_fused_entry
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_htod
+%endif
     mov r15, [frontier_stream_index]
     mov r10, r15
     imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
@@ -10853,6 +10872,46 @@ generation_reforward:
     test rax, rax
     js fail
     mov [frontier_stream_host], rax
+
+%ifdef FUSE_KLOOP
+    ; ---- K-step loop: build the resident frontier source (checkpoint layout) ----
+    ; alloc + zero (hole regions read 0), then place each stream row's original
+    ; source slice at its checkpoint offset (the promote's pass-1 stream-copy, done
+    ; per-row through the existing host staging buffer). The forward then stages
+    ; matrices from here via dtod, and the promote overlays updated params here.
+    lea rdi, [d_frontier_source]
+    mov rsi, FUSE_KLOOP_SOURCE_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_source], 0
+    je fail
+    mov rdi, [d_frontier_source]
+    xor rsi, rsi
+    mov rdx, FUSE_KLOOP_SOURCE_BYTES
+    call cuda_mem_set_d8
+    mov qword [kloop_init_row], 0
+.kloop_source_init:
+    mov rax, [kloop_init_row]
+    cmp rax, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .kloop_source_init_done
+    imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [frontier_stream_fd]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_SOURCE_BYTE_OFFSET * 8]
+    call sys_pread
+    mov r10, [kloop_init_row]
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    jne fail
+    mov rdi, [d_frontier_source]
+    add rdi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_htod
+    inc qword [kloop_init_row]
+    jmp .kloop_source_init
+.kloop_source_init_done:
+%endif
 
     lea rdi, [d_rotary_cos]
     mov rsi, [layer_forward_plan_in + FORWARD_PLAN_ROTARY_TRIG_BYTE_COUNT * 8]
