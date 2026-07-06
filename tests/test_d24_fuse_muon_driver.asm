@@ -12,6 +12,11 @@
 %include "sys.inc"
 %include "cuda.inc"
 
+; staging chunk for the disk->host->device upload. Kept well under 2GB so NASM's
+; resb doesn't overflow (the full gradient is up to ~3GB) and under the SYS_READ
+; per-call cap; each chunk is htod'd to the running device offset.
+%define FUSE_CHUNK_BYTES 0x10000000     ; 256 MiB
+
 extern sys_open
 extern sys_read
 extern sys_close
@@ -30,7 +35,9 @@ section .bss
     align 8
     fuse_device resd 1
     grad_fd resq 1
-    h_grad resb FUSE_GRAD_BYTES     ; host staging (bss: zero-backed, not in binary)
+    upload_off resq 1
+    last_read resq 1
+    h_chunk resb FUSE_CHUNK_BYTES   ; small host staging (streamed chunk-by-chunk)
 
 ; shared handoff globals (the fused Muon declares these extern)
 global fuse_ctx
@@ -68,33 +75,36 @@ _start:
     jl .err
     mov [grad_fd], rax
 
-    ; chunked read (SYS_READ caps at ~2GB/call) into the host staging buffer
-    lea r12, [h_grad]
-    mov r13, FUSE_GRAD_BYTES
-.read_loop:
-    test r13, r13
-    jz .read_done
+    ; stream the file into the resident buffer chunk-by-chunk (loop state lives in
+    ; bss because the htod wrapper clobbers callee-saved regs).
+    mov qword [upload_off], 0
+.up_loop:
+    mov rax, FUSE_GRAD_BYTES
+    sub rax, [upload_off]
+    jz .up_done
+    mov rdx, rax                     ; chunk = min(remaining, FUSE_CHUNK_BYTES)
+    cmp rdx, FUSE_CHUNK_BYTES
+    jbe .up_read
+    mov rdx, FUSE_CHUNK_BYTES
+.up_read:
     mov rdi, [grad_fd]
-    mov rsi, r12
-    mov rdx, r13
-    cmp rdx, 0x40000000
-    jbe .rd_ok
-    mov rdx, 0x40000000
-.rd_ok:
-    call sys_read
+    lea rsi, [h_chunk]
+    call sys_read                    ; rax = bytes read (may be a short read)
     test rax, rax
     jle .err
-    add r12, rax
-    sub r13, rax
-    jmp .read_loop
-.read_done:
+    mov [last_read], rax
+    mov rdi, [fuse_grad_devptr]      ; htod this chunk to the running device offset
+    add rdi, [upload_off]
+    lea rsi, [h_chunk]
+    mov rdx, [last_read]
+    call cuda_memcpy_htod
+    mov rax, [upload_off]
+    add rax, [last_read]
+    mov [upload_off], rax
+    jmp .up_loop
+.up_done:
     mov rdi, [grad_fd]
     call sys_close
-
-    mov rdi, [fuse_grad_devptr]      ; upload once; the fused Muon dtod-copies slices
-    lea rsi, [h_grad]
-    mov rdx, FUSE_GRAD_BYTES
-    call cuda_memcpy_htod
 
     jmp muon_fused_entry             ; hand off; Muon reuses fuse_ctx/fuse_module
 
