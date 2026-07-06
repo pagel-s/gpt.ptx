@@ -1710,6 +1710,15 @@ section .bss
     cu_device resd 1
     cu_ctx resq 1
     cu_module resq 1
+%ifdef FUSE_MUON
+    ; Phase 3 S3 handoff globals — the fused Muon (muon_fused_entry) reads these.
+    global fuse_ctx
+    global fuse_module
+    global fuse_grad_devptr
+    fuse_ctx resq 1
+    fuse_module resq 1
+    fuse_grad_devptr resq 1
+%endif
     cu_func resq 1
     cu_func_value_gate resq 1
     cu_func_value_stream resq 1
@@ -1893,6 +1902,9 @@ section .bss
 
 section .text
 global _start
+%ifdef FUSE_MUON
+extern muon_fused_entry
+%endif
 
 ; WRITE_OUTPUT_KEEP: emit even in lean mode (gradient means, CE losses); the
 ; optimizer and loss reporting consume these, so they are never verification-
@@ -15071,6 +15083,20 @@ backward_block_complete:
     mov rdi, [reduce_fd]
     call sys_close
     mov qword [reduce_fd], 0
+%ifdef FUSE_MUON
+    ; Phase 3 S3 Slice 2: instead of freeing d_reduced + tearing down, keep the
+    ; reduced gradient + context + module resident and hand off to the fused Muon
+    ; (muon_fused_entry device-copies its matrix-row grad slices straight from
+    ; d_reduced — the exact bytes just written to disk — so no round-trip). Muon
+    ; runs its resident update and exits the process.
+    mov rax, [d_reduced]
+    mov [fuse_grad_devptr], rax
+    mov rax, [cu_ctx]
+    mov [fuse_ctx], rax
+    mov rax, [cu_module]
+    mov [fuse_module], rax
+    jmp muon_fused_entry
+%endif
     FREE_DEVICE_PTR d_reduced
     FREE_DEVICE_PTR d_reduced_anchor
     FREE_DEVICE_PTR d_reduce_scratch
