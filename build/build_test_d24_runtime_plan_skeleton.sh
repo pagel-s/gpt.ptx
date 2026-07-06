@@ -8,6 +8,13 @@ D24_FRONTIER_BF16="${D24_FRONTIER_BF16:-0}"
 BF16_SUFFIX=""
 if [ "${D24_FORWARD_BF16}" = "1" ]; then BF16_SUFFIX="_fwbf16"; fi
 if [ "${D24_FRONTIER_BF16}" = "1" ]; then BF16_SUFFIX="${BF16_SUFFIX}_frbf16"; fi
+# Phase 3 S1: in-runtime gradient reduction. Default 0 keeps today's byte-unchanged
+# image-writing behavior; 1 makes the runtime accumulate the reduced parameter
+# gradient on-device and emit d24_frontier_reduced_parameter_grads_f32.bin directly.
+D24_INRUNTIME_REDUCE="${D24_INRUNTIME_REDUCE:-0}"
+REDUCE_SUFFIX=""
+if [ "${D24_INRUNTIME_REDUCE}" = "1" ]; then REDUCE_SUFFIX="_inred"; fi
+BF16_SUFFIX="${BF16_SUFFIX}${REDUCE_SUFFIX}"
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
 D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX:-}"
 D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
@@ -262,6 +269,7 @@ nasm_retry "${RUNTIME_OBJ}" \
   -DD24_FRONTIER_SEED_FROM_MICROBATCH="${D24_FRONTIER_SEED_FROM_MICROBATCH}" \
   -DD24_FORWARD_BF16="${D24_FORWARD_BF16}" \
   -DD24_FRONTIER_BF16="${D24_FRONTIER_BF16}" \
+  -DD24_INRUNTIME_REDUCE="${D24_INRUNTIME_REDUCE}" \
   "${RUNTIME_SRC}"
 ld build/sys.o build/cuda.o "${RUNTIME_OBJ}" -lcuda -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o "${RUNTIME_BIN}"
 

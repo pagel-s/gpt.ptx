@@ -887,6 +887,78 @@ extern sys_print
 %error "D24_FRONTIER_BF16 requires model dim a multiple of 16 (wmma tile)"
 %endif
 %endif
+; ---- Phase 3 S1: in-runtime gradient reduction (env D24_INRUNTIME_REDUCE) ----
+; When enabled, the runtime accumulates the reduced parameter gradient on-device
+; across its microstep x rank passes, weighted by the SAME per-contribution
+; scale/divisor as the standalone file reducer, and emits the reduced-grad file
+; directly. It mirrors the reducer's exact f32 op sequence (scalar_mul then
+; accum_add_div_f32) so the output is bit-identical. The reducer sums
+; contributions in ordinal order 0..N-1; this runtime produces passes in
+; order [smoke_row, 0, 1, ...] (the smoke row = highest ordinal is produced
+; first), so the highest-ordinal (anchor) contribution is deferred into a second
+; buffer and added LAST, restoring ordinal-order accumulation for bit-identity.
+; Default 0 assembles NO new code -> the off binary is byte-identical to today's.
+%ifndef D24_INRUNTIME_REDUCE
+%define D24_INRUNTIME_REDUCE 0
+%endif
+%if D24_INRUNTIME_REDUCE
+%define REDUCE_CONTRIBUTION_FIELDS 8
+%define REDUCE_CONTRIBUTION_ROW_BYTES (REDUCE_CONTRIBUTION_FIELDS * 8)
+%define REDUCE_CONTRIBUTION_SCALE_BITS 6
+%define REDUCE_CONTRIBUTION_DIVISOR 7
+; Launch a 1D kernel over [reduce_value_count] elements (256-thread blocks),
+; matching the file reducer's grid shape, then synchronize. kernel_args must be
+; populated by the caller before invoking. Clobbers rax,rdi,rsi,rdx,rcx,r8,r9.
+%macro REDUCE_LAUNCH_1D 1
+    mov rdi, [%1]
+    mov rsi, [reduce_value_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+%endmacro
+; Accumulate one parameter-gradient slice into a resident reduced buffer, exactly
+; mirroring the file reducer: d_reduce_scratch = grad * scale (scalar_mul), then
+; dst[off..] += d_reduce_scratch / divisor (accum_add_div_f32). Caller sets
+; reduce_grad_ptr (device grad ptr value), reduce_dst_base (reduced/anchor base
+; devptr), reduce_dst_offset (byte offset), reduce_value_count, and the per-pass
+; reduce_scale_bits / reduce_divisor. Clobbers many regs and kernel_args.
+%macro REDUCE_ACCUMULATE_SLICE 0
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_reduce_scratch]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_scalar_mul
+    mov rax, [reduce_dst_base]
+    add rax, [reduce_dst_offset]
+    mov [reduce_dst_ptr], rax
+    lea rax, [reduce_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_reduce_scratch]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_accum
+%endmacro
+%endif
+
 ; Shared bf16 scratch is sized for the LARGEST frontier GEMM operand: the MLP
 ; (fc/proj) use a 4x-expanded hidden dim, so weight <= 4*dim*dim and activation
 ; <= token_rows*4*dim. Q/K/V and attn-output use a subset of these buffers.
@@ -1277,6 +1349,11 @@ section .data
     frontier_parameter_stream_in_size equ $ - frontier_parameter_stream_in
     SCHED_INCBIN microbatch_plan_in, "_microbatch_plan_i64.bin"
     microbatch_plan_in_size equ $ - microbatch_plan_in
+%if D24_INRUNTIME_REDUCE
+    ; per-contribution scale bits + divisor, indexed by contribution ordinal
+    ; (same manifest the file reducer consumes)
+    SCHED_INCBIN reduce_contribution_plan_in, "_gradient_contribution_plan_i64.bin"
+%endif
     SCHED_INCBIN backward_plan_in, "_backward_plan_i64.bin"
     SCHED_INCBIN layer_probe_in, "_layer_probe_i64.bin"
     SCHED_INCBIN value_stream_in, "_value_embed_stream_i64.bin"
@@ -1466,6 +1543,14 @@ section .data
     backward_grad_micro_mid_len equ $ - backward_grad_micro_mid
     backward_grad_micro_suffix db "_f32.bin", 0
     backward_grad_micro_suffix_len equ $ - backward_grad_micro_suffix
+%if D24_INRUNTIME_REDUCE
+    ; NB: name intentionally ends in _path and omits "gradient"/"output" so the
+    ; build's clear_stale_outputs regex ignores it; the off build never touches
+    ; this file, keeping off behavior byte-identical.
+    frontier_reduced_grad_emit_path db "tests/benchmark_schedule/d24_frontier_reduced_parameter_grads_f32.bin", 0
+    reduce_scalar_mul_kernel_name db "scalar_mul", 0
+    reduce_accum_kernel_name db "accum_add_div_f32", 0
+%endif
     train_ce_mean_output_file db "tests/benchmark_schedule/d24_train_ce_loss_mean.bin", 0
     lean_marker_file db "tests/benchmark_schedule/d24_lean_mode.marker", 0
     backward_x0_mean_output_file db "tests/benchmark_schedule/d24_frontier_backward_x0_mean_f32.bin", 0
@@ -1775,6 +1860,23 @@ section .bss
     backward_all_value_stream_samples resd (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
     frontier_ptrs resq 10
     kernel_args resq 12
+%if D24_INRUNTIME_REDUCE
+    ; Phase 3 S1 in-runtime gradient reduction state (resident across passes)
+    cu_func_scalar_mul resq 1
+    cu_func_accum resq 1
+    d_reduced resq 1            ; main accumulator (ordinals 0..N-2), full grad size
+    d_reduced_anchor resq 1     ; deferred highest-ordinal (anchor) contribution
+    d_reduce_scratch resq 1     ; scaled-slice scratch (>= largest param row bytes)
+    reduce_total_bytes resq 1   ; full reduced-grad byte span (max off+bytecount)
+    reduce_fd resq 1
+    reduce_grad_ptr resq 1      ; device grad ptr value for scalar_mul (by ref)
+    reduce_dst_base resq 1      ; d_reduced or d_reduced_anchor base devptr
+    reduce_dst_offset resq 1    ; checkpoint byte offset within the reduced buffer
+    reduce_dst_ptr resq 1       ; dst_base + offset (by ref for accum kernel)
+    reduce_scale_bits resq 1    ; current pass contribution scale (f32 bits, by ref)
+    reduce_divisor resq 1       ; current pass divisor (u32, by ref)
+    reduce_value_count resq 1   ; current slice value count (u32, by ref) + grid N
+%endif
 ; the attention score/probability probes are quadratic in the bounded token
 ; rows, so at full-sequence widths they dominate the MLP-sized probes
 %define SCORE_PROBE_MAX_VALUES (D24_BOUNDED_TOKEN_ROWS * D24_BOUNDED_TOKEN_ROWS * D24_HEAD_COUNT)
@@ -2124,6 +2226,31 @@ global _start
     jne fail
     inc qword [backward_persisted_parameter_rows]
     add [backward_persisted_parameter_bytes], rax
+%if D24_INRUNTIME_REDUCE
+    ; Phase 3 S1: fold this slice into the on-device reduced gradient with the
+    ; SAME kernels/scale/divisor as the file reducer. The highest-ordinal
+    ; contribution (produced first, at train_microstep 0) is deferred into
+    ; d_reduced_anchor and merged LAST so accumulation order matches the
+    ; reducer's ordinal order for bit-identical output.
+    cmp qword [d_reduced], 0
+    je %%reduce_skip
+    mov rax, [%1]
+    mov [reduce_grad_ptr], rax
+    mov rax, [d_reduced]
+    cmp qword [train_microstep], 0
+    jne %%reduce_base_ready
+    mov rax, [d_reduced_anchor]
+%%reduce_base_ready:
+    mov [reduce_dst_base], rax
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [reduce_dst_offset], rax
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
+    mov [reduce_value_count], rax
+    REDUCE_ACCUMULATE_SLICE
+%%reduce_skip:
+%endif
     jmp %%done
 %%next:
     inc r15
@@ -5022,6 +5149,16 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [value_accum_kernel_name]
     call cuda_module_get_function
+%if D24_INRUNTIME_REDUCE
+    lea rdi, [cu_func_scalar_mul]
+    mov rsi, [cu_module]
+    lea rdx, [reduce_scalar_mul_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_accum]
+    mov rsi, [cu_module]
+    lea rdx, [reduce_accum_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_value_residual]
     mov rsi, [cu_module]
     lea rdx, [value_residual_kernel_name]
@@ -11559,6 +11696,65 @@ generation_reforward:
     test rax, rax
     js fail
     mov [backward_gradient_fd], rax
+%if D24_INRUNTIME_REDUCE
+    ; Phase 3 S1: per-pass reduction params + one-time resident accumulators.
+    ; Active only for multi-microstep accumulation (the reduced grad needs >1
+    ; contribution); single-step profiles leave d_reduced NULL and are untouched.
+    cmp qword [train_microstep_count], 1
+    jle .reduce_setup_done
+    mov rax, [microbatch_active_row]
+    imul rax, MICRO_BATCH_ROW_BYTES
+    mov rax, [microbatch_plan_in + rax + MICRO_ORDINAL * 8]
+    imul rax, REDUCE_CONTRIBUTION_ROW_BYTES
+    mov ebx, [reduce_contribution_plan_in + rax + REDUCE_CONTRIBUTION_SCALE_BITS * 8]
+    mov [reduce_scale_bits], rbx
+    mov rbx, [reduce_contribution_plan_in + rax + REDUCE_CONTRIBUTION_DIVISOR * 8]
+    mov [reduce_divisor], rbx
+    cmp qword [d_reduced], 0
+    jne .reduce_setup_done
+    ; full reduced byte span = max(checkpoint_off + probe_bytes) over stream rows
+    xor rbx, rbx
+    xor r15, r15
+.reduce_span_loop:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .reduce_span_done
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    add rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    cmp rax, rbx
+    jbe .reduce_span_next
+    mov rbx, rax
+.reduce_span_next:
+    inc r15
+    jmp .reduce_span_loop
+.reduce_span_done:
+    mov [reduce_total_bytes], rbx
+    lea rdi, [d_reduced]
+    mov rsi, [reduce_total_bytes]
+    call cuda_mem_alloc
+    cmp qword [d_reduced], 0
+    je fail
+    lea rdi, [d_reduced_anchor]
+    mov rsi, [reduce_total_bytes]
+    call cuda_mem_alloc
+    cmp qword [d_reduced_anchor], 0
+    je fail
+    lea rdi, [d_reduce_scratch]
+    mov rsi, FRONTIER_STREAM_MAX_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_reduce_scratch], 0
+    je fail
+    mov rdi, [d_reduced]
+    xor rsi, rsi
+    mov rdx, [reduce_total_bytes]
+    call cuda_mem_set_d8
+    mov rdi, [d_reduced_anchor]
+    xor rsi, rsi
+    mov rdx, [reduce_total_bytes]
+    call cuda_mem_set_d8
+.reduce_setup_done:
+%endif
     SET_BACKWARD_ROW FORWARD_RESIDENCY_ROWS - 1
     mov rax, [d_lm_head_dres2]
     mov [d_backward_res2], rax
@@ -14809,6 +15005,77 @@ backward_block_complete:
     WRITE_OUTPUT_KEEP lm_head_grad_mean_output_file, adamw_lm_head_grad_accum, LM_HEAD_SAMPLE_BYTES
 .adamw_mean_done:
 .accum_mean_done:
+%if D24_INRUNTIME_REDUCE
+    ; Phase 3 S1 finalize: merge the deferred anchor (highest-ordinal) contribution
+    ; LAST so per-slice accumulation order matches the reducer's ordinal order, then
+    ; stream the reduced gradient to disk row by row using the exact checkpoint
+    ; layout the file reducer writes (leading hole stays a hole = zeros in both).
+    cmp byte [gen_active], 0
+    jne .reduce_finalize_done
+    cmp qword [d_reduced], 0
+    je .reduce_finalize_done
+    mov rdi, frontier_reduced_grad_emit_path
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    test rax, rax
+    js fail
+    mov [reduce_fd], rax
+    xor r15, r15
+.reduce_write_loop:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .reduce_write_done
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [reduce_dst_offset], rax
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
+    mov [reduce_value_count], rax
+    ; d_reduced[off..] += d_reduced_anchor[off..] / 1  (/1.0 is exact -> single add)
+    mov rax, [d_reduced]
+    add rax, [reduce_dst_offset]
+    mov [reduce_dst_ptr], rax
+    mov rax, [d_reduced_anchor]
+    add rax, [reduce_dst_offset]
+    mov [reduce_grad_ptr], rax
+    mov qword [reduce_divisor], 1
+    lea rax, [reduce_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_accum
+    mov rdi, [frontier_stream_host]
+    mov rsi, [reduce_dst_ptr]
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtoh
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [reduce_fd]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov rcx, [reduce_dst_offset]
+    call sys_pwrite
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    jne fail
+    inc r15
+    jmp .reduce_write_loop
+.reduce_write_done:
+    mov rdi, [reduce_fd]
+    call sys_close
+    mov qword [reduce_fd], 0
+    FREE_DEVICE_PTR d_reduced
+    FREE_DEVICE_PTR d_reduced_anchor
+    FREE_DEVICE_PTR d_reduce_scratch
+.reduce_finalize_done:
+%endif
 
     ; validation pass: replay the forward over the val-split window and commit
     ; the held-out CE loss; the verified training summary is snapshotted so
