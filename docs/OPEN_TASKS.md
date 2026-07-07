@@ -203,6 +203,20 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
      byte-identical to today's single fused step (loop-scaffold regression gate).
   Largest change in the campaign; land verified sub-slices, never a big-bang.
 
+  **STATUS (2026-07-08): K-LOOP VERIFIED BIT-EXACT (build/build_test_d24_kloop_verify.sh).**
+  The loop's step-2 reduced gradient is byte-identical to a real staged step 2
+  (fused K=1 -> disk promote --carry-adamw -> standalone runtime with
+  D24_FRONTIER_SOURCE_SUFFIX=step1). With K=1 byte-identical and the resident
+  optimizers already proven == sequential steps, the K-step resident loop is
+  correct. Verification found + fixed, in order: (1) untied WTE (own buffer +
+  kind-0 feedback); (2) lambda carried flags; (3) value-embed gather from
+  d_state (kind-9, per window); (4) FUSE_KLOOP_DUMP diagnostics (WRITE_OUTPUT is
+  accum_replay-suppressed); (5) ROOT CAUSE of the last 3e-3: the backward's
+  RELOAD_BACKWARD_PARAMETER pread stale step-0 weights from the disk source —
+  swapped to dtod from d_frontier_source (grads differed top-down, layer-23 mlp
+  weight-grads exactly zero-diff since they need no weight reload — the
+  fingerprint that localized it).
+
   **STATUS (2026-07-07): the K-loop MECHANICALLY RUNS at K=2** (commits through
   9296484). `FUSE_KLOOP` + `FUSE_KLOOP_STEPS=K`. Runtime: `kloop_step` counter,
   `kloop_reenter` block (end of .text) frees the reduction scratch, resets
