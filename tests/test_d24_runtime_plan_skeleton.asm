@@ -1413,6 +1413,12 @@ section .data
     ; the updated value-embed (kind 9) rows from the resident AdamW state.
     SCHED_INCBIN kloop_adamw_plan_in, "_adamw_plan_i64.bin"
     kloop_adamw_plan_in_size equ $ - kloop_adamw_plan_in
+%ifdef FUSE_KLOOP_DUMP
+    kloop_dump_wte_file db "tests/benchmark_schedule/d24_kloop_wte_step2.bin", 0
+    kloop_dump_lmh_file db "tests/benchmark_schedule/d24_kloop_lmh_step2.bin", 0
+    kloop_dump_resid_file db "tests/benchmark_schedule/d24_kloop_resid_step2.bin", 0
+    kloop_dump_x0l_file db "tests/benchmark_schedule/d24_kloop_x0l_step2.bin", 0
+%endif
 %endif
 %ifdef FUSE_KLOOP
     ; K-loop: the resident AdamW writes its updated param slices into these
@@ -17252,6 +17258,14 @@ kloop_reenter:
     ; no longer apply (same semantics as manifest-carried lambda seeds)
     mov byte [resid_lambda_carried], 1
     mov byte [x0_lambda_carried], 1
+%ifdef FUSE_KLOOP_DUMP
+    ; diagnostic: dump the step-2 head-end host params for comparison against the
+    ; staged promote's carried seeds (wte/lm_head/lambdas)
+    WRITE_OUTPUT kloop_dump_wte_file, kloop_wte_seed_buf, LM_HEAD_WEIGHT_VALUES * 4
+    WRITE_OUTPUT kloop_dump_lmh_file, lm_head_seed_in, LM_HEAD_WEIGHT_VALUES * 4
+    WRITE_OUTPUT kloop_dump_resid_file, resid_lambda_seed_in, resid_lambda_seed_in_size
+    WRITE_OUTPUT kloop_dump_x0l_file, x0_lambda_seed_in, x0_lambda_seed_in_size
+%endif
     ; reset the microstep + gradient accumulation state to a fresh pass. The row
     ; walk must restart at the smoke row: a fresh staged run accumulates the 32
     ; contributions starting there, and float addition is order-sensitive — a

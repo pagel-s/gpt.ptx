@@ -44,6 +44,10 @@ print(int((s[:, 7] + s[:, 10]).max()))
 PY
 )
   FUSE_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_SOURCE_BYTES=${FUSE_KLOOP_SOURCE_BYTES}")
+  if [ "${FUSE_KLOOP_DUMP:-0}" = "1" ]; then
+    # diagnostic: dump step-2 head-end host params at the loop re-entry
+    FUSE_DEFINES+=("-DFUSE_KLOOP_DUMP")
+  fi
   BF16_SUFFIX="${BF16_SUFFIX}_kloop"
 fi
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
