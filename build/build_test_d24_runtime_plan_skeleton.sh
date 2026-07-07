@@ -132,10 +132,12 @@ if [ "${D24_RUNTIME_PLAN_REUSE_BUILD}" = "1" ]; then
   exit 0
 fi
 
-if [ "${FUSE_MUON_BUILD}" = "1" ]; then
-  # fuse .o build: reuse the existing manifests (config derivation below reads
-  # them); skip the schedule regen + run entirely.
-  echo "Fuse build: reusing existing ${BENCHMARK_PREFIX} schedule manifests."
+if [ "${FUSE_MUON_BUILD}" = "1" ] || [ "${D24_SKIP_SCHEDULE_REGEN:-0}" = "1" ]; then
+  # reuse the existing manifests + seeds/source (config derivation below reads
+  # them); skip the schedule regen so caller-staged params/seeds survive. Used by
+  # the K-loop verification harness to build a standalone runtime seeded from a
+  # promoted (step-1) source without gen_benchmark_schedule clobbering it.
+  echo "Reusing existing ${BENCHMARK_PREFIX} schedule manifests (regen skipped)."
 else
   echo "Generating benchmark schedule manifests..."
   bash build/py_retry.sh tools/gen_benchmark_schedule.py
