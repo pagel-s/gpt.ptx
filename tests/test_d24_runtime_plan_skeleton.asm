@@ -2281,6 +2281,18 @@ extern adamw_kloop_d_state
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     cmp rdx, FRONTIER_STREAM_MAX_BYTES
     ja fail
+%ifdef FUSE_KLOOP
+    ; K-loop: the backward's weight reloads must see the CURRENT resident source
+    ; (the promote updates it each outer step) — the disk file holds stale step-0
+    ; params. Same dtod swap as the forward staging (3a).
+    mov rdi, [frontier_ptrs + %2 * 8]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtod
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+%else
     mov rdi, [frontier_stream_fd]
     mov rsi, [frontier_stream_host]
     mov rcx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_SOURCE_BYTE_OFFSET * 8]
@@ -2293,6 +2305,7 @@ extern adamw_kloop_d_state
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_htod
+%endif
     jmp %%done
 %%next:
     inc r15
