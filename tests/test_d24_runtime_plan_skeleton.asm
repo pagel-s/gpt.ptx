@@ -17252,8 +17252,12 @@ kloop_reenter:
     ; no longer apply (same semantics as manifest-carried lambda seeds)
     mov byte [resid_lambda_carried], 1
     mov byte [x0_lambda_carried], 1
-    ; reset the microstep + gradient accumulation state to a fresh pass
+    ; reset the microstep + gradient accumulation state to a fresh pass. The row
+    ; walk must restart at the smoke row: a fresh staged run accumulates the 32
+    ; contributions starting there, and float addition is order-sensitive — a
+    ; rotated walk gives tiny (~1e-3) drift across the whole reduced gradient.
     mov qword [train_microstep], 0
+    mov qword [microbatch_active_row], MICRO_SMOKE_ROW
     mov qword [backward_persisted_parameter_rows], 0
     mov byte [accum_summary_saved], 0
     ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
