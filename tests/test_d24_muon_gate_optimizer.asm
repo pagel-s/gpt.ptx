@@ -430,6 +430,14 @@ _start:
     GET_FUNC f_apply_variance, apply_variance_name
     GET_FUNC f_cautious, cautious_name
 
+%ifdef FUSE_KLOOP
+    ; K-loop: the d_ptrs slots (resized to MAX_BYTES by the resident path on step
+    ; 1) persist across outer steps — skip re-allocating them (at the small entry
+    ; sizes) on later steps, which would otherwise leave slot 8 too small for the
+    ; large-matrix gradient copy.
+    cmp qword [kloop_step], 1
+    jne .kloop_entry_allocs_done
+%endif
     ALLOC_EMPTY 0, GATE_BYTES
     ALLOC_EMPTY 8, GATE_BYTES
     ALLOC_EMPTY 16, GATE_BYTES
@@ -446,6 +454,9 @@ _start:
     ALLOC_EMPTY 104, FACTOR_BYTES
     ALLOC_EMPTY 112, 4
     ALLOC_EMPTY 120, 4
+%ifdef FUSE_KLOOP
+.kloop_entry_allocs_done:
+%endif
 
     mov rdi, parameter_source_file
     mov rsi, O_RDONLY
