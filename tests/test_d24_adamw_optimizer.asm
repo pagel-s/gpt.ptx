@@ -303,6 +303,15 @@ extern fuse_module
 extern muon_fused_entry
 %ifdef FUSE_KLOOP
 extern kloop_step               ; shared outer-step counter (1..K)
+; K-loop: after each step, dtoh the updated seed-kind params from d_state into the
+; runtime's seed buffers (keyed by the plan's PLAN_KIND) so the next forward uses
+; the updated embeddings/head/lambdas.
+extern lm_head_seed_in
+extern resid_lambda_seed_in
+extern x0_lambda_seed_in
+%define ADAMW_KIND_LM_HEAD 1
+%define ADAMW_KIND_RESID_LAMBDAS 10
+%define ADAMW_KIND_X0_LAMBDAS 11
 %endif
 %else
 global _start
@@ -1464,9 +1473,44 @@ _start:
     jmp .resident_chunk_loop
 .resident_chunk_done:
 %ifdef FUSE_KLOOP
-    ; K-loop: one step done. Final step falls through to writeback + free; earlier
-    ; steps keep d_state + d_adamw_grad resident and jmp straight to the shared
-    ; finalize (which frees the per-call scratch and chains to the Muon phase).
+    ; K-loop: push this step's updated seed-kind params (lm_head/head, resid & x0
+    ; lambdas) from d_state into the runtime's seed buffers so the next forward
+    ; trains on them. d_state is still resident here (freed only on the final step).
+    xor r13, r13
+.kloop_seed_loop:
+    cmp r13, ADAMW_ROWS
+    jge .kloop_seed_done
+    mov r14, r13
+    imul r14, ADAMW_ROW_BYTES
+    mov rax, [adamw_plan_in + r14 + PLAN_KIND * 8]
+    cmp rax, ADAMW_KIND_LM_HEAD
+    je .kloop_seed_lm_head
+    cmp rax, ADAMW_KIND_RESID_LAMBDAS
+    je .kloop_seed_resid
+    cmp rax, ADAMW_KIND_X0_LAMBDAS
+    je .kloop_seed_x0
+    jmp .kloop_seed_next
+.kloop_seed_lm_head:
+    lea rdi, [lm_head_seed_in]
+    jmp .kloop_seed_copy
+.kloop_seed_resid:
+    lea rdi, [resid_lambda_seed_in]
+    jmp .kloop_seed_copy
+.kloop_seed_x0:
+    lea rdi, [x0_lambda_seed_in]
+.kloop_seed_copy:
+    mov rsi, [d_state]
+    add rsi, [adamw_plan_in + r14 + PLAN_PARAM_OFFSET * 8]
+    mov rdx, [adamw_plan_in + r14 + PLAN_PARAMETER_COUNT * 8]
+    shl rdx, 2
+    call cuda_memcpy_dtoh
+.kloop_seed_next:
+    inc r13
+    jmp .kloop_seed_loop
+.kloop_seed_done:
+    ; one step done. Final step falls through to writeback + free; earlier steps
+    ; keep d_state + d_adamw_grad resident and jmp to the shared finalize (which
+    ; frees the per-call scratch and chains to the Muon phase).
     mov rax, [kloop_step]
     cmp rax, FUSE_KLOOP_STEPS
     jge .resident_steps_done

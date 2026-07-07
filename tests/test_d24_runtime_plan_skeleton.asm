@@ -1408,6 +1408,14 @@ section .data
     SCHED_INCBIN rotary_sin_seed_in, "_rotary_sin_seed_f32.bin"
     SCHED_INCBIN attention_output_weight_seed_in, "_attention_output_weight_seed_f32.bin"
     SCHED_INCBIN lm_head_seed_in, "_lm_head_seed_f32.bin"
+%ifdef FUSE_KLOOP
+    ; K-loop: the resident AdamW writes its updated param slices into these
+    ; seed buffers each outer step (dtoh from d_state_adamw), so the next forward
+    ; trains on the updated embeddings/head/lambdas. .data is writable.
+    global lm_head_seed_in
+    global resid_lambda_seed_in
+    global x0_lambda_seed_in
+%endif
     lm_head_token_rows dq D24_BOUNDED_TOKEN_ROWS
     lm_head_model_dim dq D24_HIDDEN_DIM
     lm_head_vocab_rows dq LM_HEAD_BOUND_VOCAB
