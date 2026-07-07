@@ -49,6 +49,18 @@ extern sys_print
 %ifndef ADAMW_RESIDENT_STEPS
 %define ADAMW_RESIDENT_STEPS 1
 %endif
+%ifndef FUSE_KLOOP_STEPS
+%define FUSE_KLOOP_STEPS 1
+%endif
+; the resident path is used for multi-step resident runs AND for the K-loop
+; (one resident step per outer iteration).
+%ifdef FUSE_KLOOP
+%define ADAMW_RESIDENT_BLOCK 1
+%elif ADAMW_RESIDENT_STEPS > 1
+%define ADAMW_RESIDENT_BLOCK 1
+%else
+%define ADAMW_RESIDENT_BLOCK 0
+%endif
 %define SUMMARY_FIELDS 7
 %define SUMMARY_ROW_BYTES (SUMMARY_FIELDS * 8)
 
@@ -289,6 +301,9 @@ global adamw_fused_entry
 extern fuse_ctx
 extern fuse_module
 extern muon_fused_entry
+%ifdef FUSE_KLOOP
+extern kloop_step               ; shared outer-step counter (1..K)
+%endif
 %else
 global _start
 %ifdef COMBINED_OPTIMIZER
@@ -576,6 +591,11 @@ _start:
 %ifdef FUSE_ADAMW
     ; allocate the resident reduced-gradient buffer now that max_gradient_end is
     ; final; the source loop below device-copies each assembled chunk grad into it.
+    ; K-loop: the buffer persists across outer steps — allocate only on step 1.
+%ifdef FUSE_KLOOP
+    cmp qword [kloop_step], 1
+    jne .adamw_grad_buffer_ready
+%endif
     lea rdi, [d_adamw_grad]
     mov rsi, [max_gradient_end]
     call cuda_mem_alloc
@@ -585,6 +605,7 @@ _start:
     xor rsi, rsi
     mov rdx, [max_gradient_end]
     call cuda_mem_set_d8
+.adamw_grad_buffer_ready:
 %endif
     xor r12, r12
 .chunk_source_loop:
@@ -954,7 +975,7 @@ _start:
     cmp rax, 0
     jl fail
     mov [checkpoint_fd], rax
-%if ADAMW_RESIDENT_STEPS <= 1
+%if ADAMW_RESIDENT_BLOCK == 0
     ; single-step path rebuilds this max in .row_loop; the resident path needs
     ; the value already computed in the source-fixture validation loop (it sizes
     ; the d_state allocation), so don't reset it there.
@@ -963,7 +984,7 @@ _start:
     OPEN_STREAM_OUTPUT param_out_file, param_out_fd
     OPEN_STREAM_OUTPUT first_out_file, first_out_fd
     OPEN_STREAM_OUTPUT second_out_file, second_out_fd
-%if ADAMW_RESIDENT_STEPS > 1
+%if ADAMW_RESIDENT_BLOCK
     jmp .resident_run
 %endif
     xor r12, r12
@@ -1271,7 +1292,7 @@ _start:
     call sys_exit
 %endif
 
-%if ADAMW_RESIDENT_STEPS > 1
+%if ADAMW_RESIDENT_BLOCK
 ; Resident multi-step path: allocate the full param+first+second blob on the GPU
 ; once, initialise it from the seed params (moments zeroed), apply ADAMW_RESIDENT_STEPS
 ; optimizer steps in place (state never leaves the GPU between steps), then write
@@ -1281,6 +1302,12 @@ _start:
 ; sequential file-carried steps.
 .resident_run:
     mov qword [fail_code], 40
+%ifdef FUSE_KLOOP
+    ; K-loop: d_state + schedule fd persist across outer steps — set up only on
+    ; step 1, then reuse the resident state and step once per outer iteration.
+    cmp qword [kloop_step], 1
+    jne .resident_init_done
+%endif
     lea rdi, [d_state]
     mov rsi, [max_checkpoint_end]
     call cuda_mem_alloc
@@ -1328,11 +1355,19 @@ _start:
 .resident_init_done:
 
     ; ---- K optimizer steps; the state stays resident across steps ----
+%ifdef FUSE_KLOOP
+    ; K-loop: one step per outer iteration, indexed by the shared outer counter.
+    mov rax, [kloop_step]
+    mov [resident_step], rax
+%else
     mov qword [resident_step], 1
+%endif
 .resident_step_loop:
     mov rax, [resident_step]
+%ifndef FUSE_KLOOP
     cmp rax, ADAMW_RESIDENT_STEPS
     jg .resident_steps_done
+%endif
     mov qword [fail_code], 42
     mov rdi, [schedule_fd]
     lea rsi, [optimizer_schedule_in]
@@ -1428,8 +1463,18 @@ _start:
     inc qword [resident_chunk]
     jmp .resident_chunk_loop
 .resident_chunk_done:
+%ifdef FUSE_KLOOP
+    ; K-loop: one step done. Final step falls through to writeback + free; earlier
+    ; steps keep d_state + d_adamw_grad resident and jmp straight to the shared
+    ; finalize (which frees the per-call scratch and chains to the Muon phase).
+    mov rax, [kloop_step]
+    cmp rax, FUSE_KLOOP_STEPS
+    jge .resident_steps_done
+    jmp .rows_done
+%else
     inc qword [resident_step]
     jmp .resident_step_loop
+%endif
 .resident_steps_done:
 
     ; ---- writeback: resident state -> checkpoint + output files (once) ----
