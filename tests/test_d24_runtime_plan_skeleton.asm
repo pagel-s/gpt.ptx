@@ -901,6 +901,11 @@ extern sys_print
 %ifndef D24_INRUNTIME_REDUCE
 %define D24_INRUNTIME_REDUCE 0
 %endif
+; Phase 3 S3 Slice 3a-ii: the K-step resident training loop. FUSE_KLOOP_STEPS is
+; the outer step count K (default 1 = one fused step = today's verified path).
+%ifndef FUSE_KLOOP_STEPS
+%define FUSE_KLOOP_STEPS 1
+%endif
 %if D24_INRUNTIME_REDUCE
 %define REDUCE_CONTRIBUTION_FIELDS 8
 %define REDUCE_CONTRIBUTION_ROW_BYTES (REDUCE_CONTRIBUTION_FIELDS * 8)
@@ -1722,8 +1727,11 @@ section .bss
 %ifdef FUSE_KLOOP
     ; K-step loop: the frontier parameter source held resident on-device in
     ; CHECKPOINT layout. The forward stages matrix params from here (dtod) and the
-    ; on-device promote writes the optimizer-updated params back here each step.
+    ; on-device promote (in the Muon phase) writes updated params back here.
+    global d_frontier_source
+    global kloop_step
     d_frontier_source resq 1
+    kloop_step resq 1
     kloop_init_row resq 1
 %endif
     cu_func resq 1
@@ -1916,6 +1924,10 @@ extern adamw_fused_entry
 extern muon_fused_entry
 %endif
 %endif
+%ifdef FUSE_KLOOP
+; the Muon phase jmp's here after its step + promote to run the next outer step
+global kloop_reenter
+%endif
 
 ; WRITE_OUTPUT_KEEP: emit even in lean mode (gradient means, CE losses); the
 ; optimizer and loss reporting consume these, so they are never verification-
@@ -1986,6 +1998,17 @@ extern muon_fused_entry
     call cuda_mem_free
     mov qword [%1], 0
 %endmacro
+
+%ifdef FUSE_KLOOP
+; Zero an f32 accumulator buffer (%1 = label, %2 = value count) so each outer
+; training step re-accumulates the AdamW-side gradient means from scratch.
+%macro ZERO_ADAMW_ACCUM 2
+    lea rdi, [%1]
+    mov rcx, %2
+    xor eax, eax
+    rep stosd
+%endmacro
+%endif
 
 %macro STORE_BACKWARD_ROW_SAMPLE 3
     cld
@@ -10898,6 +10921,7 @@ generation_reforward:
     xor rsi, rsi
     mov rdx, FUSE_KLOOP_SOURCE_BYTES
     call cuda_mem_set_d8
+    mov qword [kloop_step], 1           ; outer training step counter (1..K)
     mov qword [kloop_init_row], 0
 .kloop_source_init:
     mov rax, [kloop_init_row]
@@ -17165,3 +17189,31 @@ commit_dataloader_cursor:
     call sys_close
 .done:
     ret
+
+%ifdef FUSE_KLOOP
+; ---- K-step outer loop re-entry (the Muon phase jmp's here after step+promote) ----
+; d_frontier_source now holds the params updated by this step's optimizers. Reset
+; the per-step training state and re-run the whole forward/backward/reduce pass so
+; the next step trains on the updated params. Reached only for steps < K (the
+; final step exits inside the Muon phase), so this always loops. Placed at end of
+; .text (own scope) so the global label does not split any local-label region.
+kloop_reenter:
+    ; free this pass's reduction scratch (the next forward pass re-allocs it);
+    ; the Muon phase already consumed d_reduced as its gradient source.
+    FREE_DEVICE_PTR d_reduced
+    FREE_DEVICE_PTR d_reduced_anchor
+    FREE_DEVICE_PTR d_reduce_scratch
+    ; reset the microstep + gradient accumulation state to a fresh pass
+    mov qword [train_microstep], 0
+    mov qword [backward_persisted_parameter_rows], 0
+    mov byte [accum_summary_saved], 0
+    ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
+    ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
+    ZERO_ADAMW_ACCUM adamw_value_stream_accum, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+    ZERO_ADAMW_ACCUM adamw_lm_head_grad_accum, LM_HEAD_SAMPLE_VALUES
+    ; rebind the replay workspace (the real token/embedding workspace was freed
+    ; before the frontier pass) and re-run the forward from d_frontier_source
+    call ensure_replay_workspace
+    mov byte [accum_replay], 1
+    jmp generation_reforward
+%endif

@@ -63,6 +63,18 @@ extern sys_print
 %ifndef MUON_RESIDENT_STEPS
 %define MUON_RESIDENT_STEPS 1
 %endif
+; the resident block is assembled for multi-step resident runs AND for the K-loop
+; (which drives one resident step per outer iteration).
+%ifdef FUSE_KLOOP
+%define MUON_RESIDENT_BLOCK 1
+%elif MUON_RESIDENT_STEPS > 1
+%define MUON_RESIDENT_BLOCK 1
+%else
+%define MUON_RESIDENT_BLOCK 0
+%endif
+%ifndef FUSE_KLOOP_STEPS
+%define FUSE_KLOOP_STEPS 1
+%endif
 
 %ifndef MUON_GATE_PLAN_BIN
 %define MUON_GATE_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_muon_gate_plan_i64.bin"
@@ -205,6 +217,13 @@ global muon_fused_entry
 extern fuse_ctx
 extern fuse_module
 extern fuse_grad_devptr
+%ifdef FUSE_KLOOP
+; K-loop: after the resident step, overlay updated matrix params into the runtime's
+; resident frontier source and jmp back to re-run the forward for the next step.
+extern d_frontier_source
+extern kloop_step
+extern kloop_reenter
+%endif
 %elifdef COMBINED_OPTIMIZER
 global muon_optimizer_entry
 %else
@@ -480,6 +499,9 @@ _start:
     mov [schedule_step_base], rax
 %if MUON_RESIDENT_STEPS > 1
     jmp .muon_resident_run
+%endif
+%ifdef FUSE_KLOOP
+    jmp .muon_resident_run             ; K-loop always uses the resident path
 %endif
 %ifdef MUON_CARRIED_CHECKPOINT_BIN
     mov rdi, carried_checkpoint_in_file
@@ -1041,7 +1063,7 @@ _start:
     xor rdi, rdi
     call sys_exit
 
-%if MUON_RESIDENT_STEPS > 1
+%if MUON_RESIDENT_BLOCK
 ; ============================================================================
 ; Resident multi-step Muon (Phase 2 Step 2)
 ; ----------------------------------------------------------------------------
@@ -1069,6 +1091,12 @@ _start:
 ; the Newton-Schulz / variance scratch allocated once. Verified byte-identical
 ; to the same number of sequential carried steps.
 .muon_resident_run:
+%ifdef FUSE_KLOOP
+    ; K-loop: on outer steps > 1 the resident state (d_state + scratch) persists
+    ; from the previous step — skip the alloc + init and go straight to one step.
+    cmp qword [kloop_step], 1
+    jne .res_init_done
+%endif
     ; ---- size the resident blob: max byte-end over every matrix region ----
     mov qword [max_checkpoint_end], 0
     xor r12, r12
@@ -1155,11 +1183,19 @@ _start:
 .res_init_done:
 
     ; ---- K optimizer steps; state stays resident on the GPU across steps ----
+%ifdef FUSE_KLOOP
+    ; K-loop: one step per outer iteration, indexed by the shared outer counter.
+    mov rax, [kloop_step]
+    mov [resident_step], rax
+%else
     mov qword [resident_step], 1
+%endif
 .res_step_loop:
     mov rax, [resident_step]
+%ifndef FUSE_KLOOP
     cmp rax, MUON_RESIDENT_STEPS
     jg .res_steps_done
+%endif
     dec rax
     imul rax, SCHEDULE_STEP_BYTES
     mov [schedule_step_base], rax
@@ -1259,8 +1295,36 @@ _start:
     inc qword [current_row]
     jmp .res_matrix_loop
 .res_matrix_done:
+%ifdef FUSE_KLOOP
+    ; ---- K-loop: promote this step's updated matrix params into the runtime's
+    ; resident frontier source, then either loop to the next outer step or finish.
+    ; d_state param slices and d_frontier_source share the same byte offset
+    ; (matrix_plan GRADIENT_OFFSET == frontier stream CHECKPOINT_BYTE_OFFSET), so
+    ; each overlay is a same-offset device-to-device copy.
+    mov qword [current_row], 0
+.kloop_promote_loop:
+    mov r15, [current_row]
+    cmp r15, MATRIX_PLAN_ROWS
+    jge .kloop_promote_done
+    RES_EXTRACT_MATRIX
+    mov rdi, [d_frontier_source]
+    add rdi, [current_param_off]
+    mov rsi, [d_state]
+    add rsi, [current_param_off]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_dtod
+    inc qword [current_row]
+    jmp .kloop_promote_loop
+.kloop_promote_done:
+    mov rax, [kloop_step]
+    cmp rax, FUSE_KLOOP_STEPS
+    jge .res_steps_done                ; final step: writeback + free + exit below
+    inc qword [kloop_step]
+    jmp kloop_reenter                  ; runtime re-runs fwd/bwd/reduce -> optimizers
+%else
     inc qword [resident_step]
     jmp .res_step_loop
+%endif
 .res_steps_done:
 
     ; ---- write the resident state to the checkpoint once ----
