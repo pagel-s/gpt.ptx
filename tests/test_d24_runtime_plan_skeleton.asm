@@ -1420,6 +1420,7 @@ section .data
     kloop_dump_x0l_file db "tests/benchmark_schedule/d24_kloop_x0l_step2.bin", 0
     kloop_dump_ve_file db "tests/benchmark_schedule/d24_kloop_ve_step2.bin", 0
     kloop_dump_win_file db "tests/benchmark_schedule/d24_kloop_win_step2.bin", 0
+    kloop_dump_dfs_file db "tests/benchmark_schedule/d24_kloop_dfs_step2.bin", 0
 %endif
 %endif
 %ifdef FUSE_KLOOP
@@ -1764,6 +1765,8 @@ section .bss
     kloop_ve_row resq 1                 ; value-embed gather counters (bss:
     kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
     kloop_dump_replay_save resb 1       ; FUSE_KLOOP_DUMP accum_replay save
+    alignb 8
+    kloop_dump_fd resq 1                ; FUSE_KLOOP_DUMP dfs dump fd
 %endif
     cu_func resq 1
     cu_func_value_gate resq 1
@@ -17268,6 +17271,38 @@ kloop_reenter:
     WRITE_OUTPUT kloop_dump_lmh_file, lm_head_seed_in, LM_HEAD_WEIGHT_VALUES * 4
     WRITE_OUTPUT kloop_dump_resid_file, resid_lambda_seed_in, resid_lambda_seed_in_size
     WRITE_OUTPUT kloop_dump_x0l_file, x0_lambda_seed_in, x0_lambda_seed_in_size
+    ; dump the resident frontier source per stream row (dtoh via the stream host
+    ; staging buffer, pwrite at the checkpoint offset — same layout as source_step1)
+    mov rdi, kloop_dump_dfs_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    test rax, rax
+    js fail
+    mov [kloop_dump_fd], rax
+    mov qword [kloop_ve_row], 0
+.kloop_dfs_dump_loop:
+    mov rax, [kloop_ve_row]
+    cmp rax, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .kloop_dfs_dump_done
+    imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [frontier_stream_host]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtoh
+    mov rax, [kloop_ve_row]
+    imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [kloop_dump_fd]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    call sys_pwrite
+    inc qword [kloop_ve_row]
+    jmp .kloop_dfs_dump_loop
+.kloop_dfs_dump_done:
+    mov rdi, [kloop_dump_fd]
+    call sys_close
 %endif
     ; reset the microstep + gradient accumulation state to a fresh pass. The row
     ; walk must restart at the smoke row: a fresh staged run accumulates the 32
