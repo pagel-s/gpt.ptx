@@ -1,0 +1,42 @@
+#!/bin/bash
+# Benchmark the fused K-step resident training loop in race trim
+# (bf16 tensor cores + lean mode + in-runtime reduce). Builds and times the
+# fused binary at K=1 and K=3; marginal per-step time = (t3 - t1) / 2, which
+# cancels the one-time init (data load, param upload, optimizer-state init).
+# Run on maddog. Note: the loop still emits the ~2.9GB reduced grad to disk each
+# step (S1 pwrite path) — included in the measurement, flagged in the report.
+set -e
+cd "$(dirname "$0")/.."
+export BENCHMARK_PREFIX="${BENCHMARK_PREFIX:-nanochat_d24_speedrun}"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+export D24_REUSE_D24_RUNTIME=1 D24_REUSE_D24_GRADIENTS=1
+
+build_and_time() {
+  local K=$1
+  echo "=== build K=$K (bf16 + lean) ==="
+  FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$K \
+    D24_INRUNTIME_REDUCE=1 D24_FRONTIER_BF16=1 D24_LEAN=1 D24_SKIP_REFERENCE_CHECKS=1 \
+    bash build/build_test_d24_runtime_plan_skeleton.sh >/dev/null
+  FUSE_ADAMW_CHAIN_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$K \
+    D24_ADAMW_RESIDENT_STEPS=1 bash build/build_test_d24_adamw_optimizer.sh >/dev/null
+  FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$K \
+    MUON_RESIDENT_STEPS=1 bash build/build_test_d24_muon_gate_optimizer.sh >/dev/null
+  nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
+  nasm -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o
+  ld build/sys.o build/cuda.o \
+    build/test_d24_runtime_plan_skeleton_fusemuon.o \
+    build/test_d24_adamw_optimizer.o build/test_d24_muon_gate_optimizer.o \
+    -lcuda -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/bench_kloop_k$K
+  ./.venv/bin/python tools/gen_d24_runtime_manifest.py >/dev/null
+  ./.venv/bin/python tools/gen_d24_dataloader_manifest.py >/dev/null
+  ./.venv/bin/python tools/gen_d24_generation_manifest.py >/dev/null
+  echo "=== run K=$K ==="
+  local t0=$(date +%s.%N)
+  ./build/bench_kloop_k$K >/dev/null
+  local t1=$(date +%s.%N)
+  echo "K=$K wall: $(echo "$t1 - $t0" | bc)s"
+}
+
+build_and_time 1
+build_and_time 3
+echo "=== marginal per-step = (t3 - t1) / 2; includes the per-step ~2.9GB reduced-grad disk emit ==="
