@@ -231,9 +231,21 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
     forward's htod then loads the updated seeds (no separate reread needed —
     update the host .data buffer in place). Seed kinds: 1=LM_HEAD (+0=WTE tied),
     10=RESID_LAMBDAS, 11=X0_LAMBDAS.
-  - **2-staged golden** for the K=2 == 2-real-steps verification (the current
-    fuse_runtime_full golden is standalone resident-2-step = 2 steps on the SAME
-    grad, which is the WRONG reference for the loop).
+  - **3b DONE (runs)** — after each AdamW step, dtoh the seed-kind param slices
+    from d_state into the runtime's global seed buffers (kind 1->lm_head_seed_in,
+    10->resid_lambda_seed_in, 11->x0_lambda_seed_in), keyed by the optimizer's own
+    adamw_plan. GOTCHA: the seed loop counter must live in bss (cuda_memcpy_dtoh
+    clobbers r13/r14 -> counter garbage -> dtoh to a bad host addr -> silent
+    segfault). Fixed (kloop_seed_row). **The full K=2 loop now runs end-to-end
+    with both matrix AND AdamW feedback** (commit c45d04f); both checkpoints
+    written.
+  - **REMAINING: the 2-staged golden.** The current fuse_runtime_full golden is
+    standalone resident-2-step = 2 steps on the SAME grad — WRONG for the loop.
+    Need the real 2-step staged pipeline: (step1) fused K=1 -> adamw/muon ckpt_1;
+    promote via tools/apply_nanochat_frontier_step.py -> source_step1 + carried
+    seeds; overwrite the base source+seed files with the promoted ones; rebuild;
+    (step2) run seeded from source_step1 CARRYING ckpt_1 -> ckpt_2. Compare the
+    K-loop K=2 checkpoints to ckpt_2. (Verifies the loop == real staged training.)
 
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
