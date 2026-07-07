@@ -280,6 +280,7 @@ section .bss
     d_state resq 1
 %ifdef FUSE_KLOOP
     kloop_seed_row resq 1       ; seed-feedback loop counter (bss: cuda calls clobber regs)
+    adamw_kloop_d_state resq 1  ; published copy of d_state for the runtime's ve gather
 %endif
 %ifdef FUSE_ADAMW
     ; Phase 3 S3 (3b): resident on-device buffer holding the assembled reduced
@@ -308,10 +309,16 @@ extern muon_fused_entry
 extern kloop_step               ; shared outer-step counter (1..K)
 ; K-loop: after each step, dtoh the updated seed-kind params from d_state into the
 ; runtime's seed buffers (keyed by the plan's PLAN_KIND) so the next forward uses
-; the updated embeddings/head/lambdas.
+; the updated embeddings/head/lambdas. The head is UNTIED: wte (kind 0) goes to
+; its own runtime buffer, lm_head (kind 1) to the incbin seed.
 extern lm_head_seed_in
+extern kloop_wte_seed_buf
 extern resid_lambda_seed_in
 extern x0_lambda_seed_in
+; the runtime's per-window value-embed gather reads the kind-9 tables straight
+; from the resident state, so publish its device pointer.
+global adamw_kloop_d_state
+%define ADAMW_KIND_WTE 0
 %define ADAMW_KIND_LM_HEAD 1
 %define ADAMW_KIND_RESID_LAMBDAS 10
 %define ADAMW_KIND_X0_LAMBDAS 11
@@ -1323,6 +1330,10 @@ _start:
     lea rdi, [d_state]
     mov rsi, [max_checkpoint_end]
     call cuda_mem_alloc
+%ifdef FUSE_KLOOP
+    mov rax, [d_state]
+    mov [adamw_kloop_d_state], rax
+%endif
 
     mov rdi, optimizer_schedule_file
     mov rsi, O_RDONLY
@@ -1487,6 +1498,8 @@ _start:
     mov r14, r13
     imul r14, ADAMW_ROW_BYTES
     mov rax, [adamw_plan_in + r14 + PLAN_KIND * 8]
+    cmp rax, ADAMW_KIND_WTE
+    je .kloop_seed_wte
     cmp rax, ADAMW_KIND_LM_HEAD
     je .kloop_seed_lm_head
     cmp rax, ADAMW_KIND_RESID_LAMBDAS
@@ -1494,6 +1507,9 @@ _start:
     cmp rax, ADAMW_KIND_X0_LAMBDAS
     je .kloop_seed_x0
     jmp .kloop_seed_next
+.kloop_seed_wte:
+    lea rdi, [kloop_wte_seed_buf]
+    jmp .kloop_seed_copy
 .kloop_seed_lm_head:
     lea rdi, [lm_head_seed_in]
     jmp .kloop_seed_copy

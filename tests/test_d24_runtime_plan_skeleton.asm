@@ -1409,6 +1409,12 @@ section .data
     SCHED_INCBIN attention_output_weight_seed_in, "_attention_output_weight_seed_f32.bin"
     SCHED_INCBIN lm_head_seed_in, "_lm_head_seed_f32.bin"
 %ifdef FUSE_KLOOP
+    ; AdamW plan (19 rows x 13 i64): kind/layer/param-offset table used to gather
+    ; the updated value-embed (kind 9) rows from the resident AdamW state.
+    SCHED_INCBIN kloop_adamw_plan_in, "_adamw_plan_i64.bin"
+    kloop_adamw_plan_in_size equ $ - kloop_adamw_plan_in
+%endif
+%ifdef FUSE_KLOOP
     ; K-loop: the resident AdamW writes its updated param slices into these
     ; seed buffers each outer step (dtoh from d_state_adamw), so the next forward
     ; trains on the updated embeddings/head/lambdas. .data is writable.
@@ -1741,6 +1747,14 @@ section .bss
     d_frontier_source resq 1
     kloop_step resq 1
     kloop_init_row resq 1
+    ; the head is UNTIED: wte (kind 0) and lm_head (kind 1) share one incbin seed
+    ; at init but diverge after step 1. The AdamW phase writes the updated wte
+    ; here and the updated lm_head into lm_head_seed_in; wte_active_seed_ptr is
+    ; repointed here at loop init.
+    global kloop_wte_seed_buf
+    kloop_wte_seed_buf resb LM_HEAD_WEIGHT_VALUES * 4
+    kloop_ve_row resq 1                 ; value-embed gather counters (bss:
+    kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
 %endif
     cu_func resq 1
     cu_func_value_gate resq 1
@@ -1935,6 +1949,9 @@ extern muon_fused_entry
 %ifdef FUSE_KLOOP
 ; the Muon phase jmp's here after its step + promote to run the next outer step
 global kloop_reenter
+; the resident AdamW state (exported by the AdamW phase); the per-window value-
+; embed gather reads the updated kind-9 tables straight from it on steps >= 2.
+extern adamw_kloop_d_state
 %endif
 
 ; WRITE_OUTPUT_KEEP: emit even in lean mode (gradient means, CE losses); the
@@ -5747,6 +5764,17 @@ generation_reforward:
 .val_window_record:
     WRITE_OUTPUT val_window_tokens_output_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
 .window_recorded:
+%ifdef FUSE_KLOOP
+    ; on outer steps >= 2 the kind-9 value-embed tables live (updated) in the
+    ; resident AdamW state — gather this window's rows from there instead of the
+    ; stale incbin seeds (mirrors the manifest-driven ve lookup the staged
+    ; pipeline uses, sourcing the device state instead of the checkpoint file).
+    cmp qword [kloop_step], 1
+    jle .kloop_ve_skip
+    call kloop_gather_value_embedding_rows
+    jmp .value_stream_rows_ready
+.kloop_ve_skip:
+%endif
     cmp byte [ve_active], 0
     je .value_stream_rows_ready
     call gather_value_embedding_rows
@@ -10953,6 +10981,15 @@ generation_reforward:
     inc qword [kloop_init_row]
     jmp .kloop_source_init
 .kloop_source_init_done:
+    ; the untied wte starts equal to the lm_head seed (shared incbin) but diverges
+    ; after step 1 — give it its own buffer so each phase's feedback stays separate.
+    cld
+    lea rsi, [lm_head_seed_in]
+    lea rdi, [kloop_wte_seed_buf]
+    mov rcx, (LM_HEAD_WEIGHT_VALUES * 4) / 8
+    rep movsq
+    lea rax, [kloop_wte_seed_buf]
+    mov [wte_active_seed_ptr], rax
 %endif
 
     lea rdi, [d_rotary_cos]
@@ -17211,6 +17248,10 @@ kloop_reenter:
     FREE_DEVICE_PTR d_reduced
     FREE_DEVICE_PTR d_reduced_anchor
     FREE_DEVICE_PTR d_reduce_scratch
+    ; the lambdas were just updated by AdamW, so the baked-in probe bit patterns
+    ; no longer apply (same semantics as manifest-carried lambda seeds)
+    mov byte [resid_lambda_carried], 1
+    mov byte [x0_lambda_carried], 1
     ; reset the microstep + gradient accumulation state to a fresh pass
     mov qword [train_microstep], 0
     mov qword [backward_persisted_parameter_rows], 0
@@ -17224,4 +17265,88 @@ kloop_reenter:
     call ensure_replay_workspace
     mov byte [accum_replay], 1
     jmp generation_reforward
+
+; Gather this window's value-embed rows (kind 9) from the resident AdamW state.
+; Mirrors gather_value_embedding_rows but sources adamw_kloop_d_state via dtoh
+; instead of a checkpoint-file pread. Loop counters live in bss (cuda calls
+; clobber registers); plan row pointers are recomputed after every call.
+%define KLOOP_ADAMW_ROW_BYTES (13 * 8)
+%define KLOOP_ADAMW_KIND 3
+%define KLOOP_ADAMW_LAYER 4
+%define KLOOP_ADAMW_PARAM_OFF 5
+%define KLOOP_ADAMW_DIM0 10
+%define KLOOP_ADAMW_DIM1 11
+kloop_gather_value_embedding_rows:
+    mov qword [kloop_ve_row], 0
+.row:
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    cmp rax, kloop_adamw_plan_in_size
+    jae .done
+    lea r10, [kloop_adamw_plan_in + rax]
+    cmp qword [r10 + KLOOP_ADAMW_KIND * 8], 9
+    jne .next
+    mov r11, [r10 + KLOOP_ADAMW_LAYER * 8]
+    cmp r11, D24_LAYER_COUNT
+    jae fail
+    ; the bounded seed slice must be exactly token_rows x row_dim floats
+    mov rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    imul rax, D24_BOUNDED_TOKEN_ROWS
+    shl rax, 2
+    cmp rax, layer3_value_stream_seed_in_size
+    jne fail
+    mov qword [kloop_ve_tok], 0
+.tok:
+    mov rax, [kloop_ve_tok]
+    cmp rax, D24_BOUNDED_TOKEN_ROWS
+    jge .row_done
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    lea r10, [kloop_adamw_plan_in + rax]
+    mov rbx, [kloop_ve_tok]
+    mov eax, [gen_window_buf + rbx * 4]
+    cmp rax, [r10 + KLOOP_ADAMW_DIM0 * 8]
+    jae fail
+    imul rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    shl rax, 2
+    add rax, [r10 + KLOOP_ADAMW_PARAM_OFF * 8]
+    mov rsi, [adamw_kloop_d_state]
+    add rsi, rax
+    mov rdi, [r10 + KLOOP_ADAMW_LAYER * 8]
+    imul rdi, layer3_value_stream_seed_in_size
+    lea rax, [value_stream_carried_seed_buf]
+    add rdi, rax
+    mov rax, [kloop_ve_tok]
+    imul rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    shl rax, 2
+    add rdi, rax
+    mov rdx, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    shl rdx, 2
+    call cuda_memcpy_dtoh
+    inc qword [kloop_ve_tok]
+    jmp .tok
+.row_done:
+    ; repoint the layer's seed-table entry + keep the layer3 value-residual
+    ; fixture buffer coherent (same as the file-based gather does)
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    lea r10, [kloop_adamw_plan_in + rax]
+    mov r11, [r10 + KLOOP_ADAMW_LAYER * 8]
+    mov rax, r11
+    imul rax, layer3_value_stream_seed_in_size
+    lea rcx, [value_stream_carried_seed_buf]
+    add rax, rcx
+    mov [value_stream_seed_layer_table + r11 * 8], rax
+    cmp r11, [layer3_value_residual_in + VR_LAYER_IDX * 8]
+    jne .next
+    cld
+    mov rsi, rax
+    lea rdi, [layer3_value_stream_seed_in]
+    mov rcx, layer3_value_stream_seed_in_size / 4
+    rep movsd
+.next:
+    inc qword [kloop_ve_row]
+    jmp .row
+.done:
+    ret
 %endif
