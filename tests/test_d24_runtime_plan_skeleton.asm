@@ -1418,6 +1418,8 @@ section .data
     kloop_dump_lmh_file db "tests/benchmark_schedule/d24_kloop_lmh_step2.bin", 0
     kloop_dump_resid_file db "tests/benchmark_schedule/d24_kloop_resid_step2.bin", 0
     kloop_dump_x0l_file db "tests/benchmark_schedule/d24_kloop_x0l_step2.bin", 0
+    kloop_dump_ve_file db "tests/benchmark_schedule/d24_kloop_ve_step2.bin", 0
+    kloop_dump_win_file db "tests/benchmark_schedule/d24_kloop_win_step2.bin", 0
 %endif
 %endif
 %ifdef FUSE_KLOOP
@@ -17366,5 +17368,13 @@ kloop_gather_value_embedding_rows:
     inc qword [kloop_ve_row]
     jmp .row
 .done:
+%ifdef FUSE_KLOOP_DUMP
+    ; diagnostic: on step 2's first pass dump the gathered rows + window tokens
+    cmp qword [train_microstep], 0
+    jne .dump_skip
+    WRITE_OUTPUT kloop_dump_ve_file, value_stream_carried_seed_buf, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
+    WRITE_OUTPUT kloop_dump_win_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
+.dump_skip:
+%endif
     ret
 %endif
