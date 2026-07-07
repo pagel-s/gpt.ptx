@@ -20,6 +20,11 @@ if [ "${FUSE_MUON_BUILD}" = "1" ]; then
   # via device copy); the fuse driver/runtime links it. No standalone link/run.
   COMBINED_DEFINES+=("-DFUSE_MUON")
   D24_SKIP_REFERENCE_CHECKS=1
+  if [ "${FUSE_KLOOP:-0}" = "1" ]; then
+    # K-step loop: one resident step per outer iteration, promote to the runtime's
+    # d_frontier_source, jmp back for the next step (final step writes back + exits).
+    COMBINED_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_STEPS=${FUSE_KLOOP_STEPS:-1}")
+  fi
 fi
 if [ "${MUON_RESIDENT_STEPS:-1}" -gt 1 ] 2>/dev/null; then
   # the resident binary applies N steps internally and its output is the single

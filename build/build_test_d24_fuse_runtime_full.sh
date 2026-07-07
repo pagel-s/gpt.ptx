@@ -22,15 +22,22 @@ BIN="build/test_d24_fuse_runtime_full"
 export BENCHMARK_PREFIX
 
 echo "=== [1/7] Building fused runtime .o (FUSE_MUON + FUSE_ADAMW chain + reduce) ==="
-FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 \
+# FUSE_KLOOP=1 (env) additionally stages the forward's matrix params from a
+# resident on-device frontier source (component 3a); checkpoints must stay
+# byte-identical (resident source == disk source content).
+FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP="${FUSE_KLOOP:-0}" \
+  D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 \
   bash build/build_test_d24_runtime_plan_skeleton.sh
 
 echo "=== [2/7] Building chained AdamW .o (FUSE_ADAMW_CHAIN, resident K=${K}) ==="
-FUSE_ADAMW_CHAIN_BUILD=1 D24_ADAMW_RESIDENT_STEPS="${K}" D24_REUSE_D24_RUNTIME=1 \
+# FUSE_KLOOP (env): one resident step per outer iteration, K = FUSE_KLOOP_STEPS.
+FUSE_ADAMW_CHAIN_BUILD=1 FUSE_KLOOP="${FUSE_KLOOP:-0}" FUSE_KLOOP_STEPS="${FUSE_KLOOP_STEPS:-1}" \
+  D24_ADAMW_RESIDENT_STEPS="${K}" D24_REUSE_D24_RUNTIME=1 \
   bash build/build_test_d24_adamw_optimizer.sh
 
 echo "=== [3/7] Building fused Muon .o (FUSE_MUON, resident K=${K}) ==="
-FUSE_MUON_BUILD=1 MUON_RESIDENT_STEPS="${K}" D24_REUSE_D24_GRADIENTS=1 \
+FUSE_MUON_BUILD=1 FUSE_KLOOP="${FUSE_KLOOP:-0}" FUSE_KLOOP_STEPS="${FUSE_KLOOP_STEPS:-1}" \
+  MUON_RESIDENT_STEPS="${K}" D24_REUSE_D24_GRADIENTS=1 \
   bash build/build_test_d24_muon_gate_optimizer.sh
 
 echo "=== [4/7] Linking fused runtime+AdamW+Muon binary ==="

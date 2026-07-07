@@ -31,6 +31,25 @@ if [ "${FUSE_MUON_BUILD}" = "1" ]; then
     BF16_SUFFIX="${BF16_SUFFIX}_adamw"
   fi
 fi
+FUSE_KLOOP="${FUSE_KLOOP:-0}"
+if [ "${FUSE_KLOOP}" = "1" ]; then
+  # K-step loop: forward stages matrix params from a resident on-device frontier
+  # source (checkpoint layout). Needs its byte size (max checkpoint_off + count).
+  FUSE_KLOOP_SOURCE_BYTES=$(./.venv/bin/python - "${BENCHMARK_PREFIX}" <<'PY'
+import numpy as np, sys
+from pathlib import Path
+p = Path("tests/benchmark_schedule") / f"{sys.argv[1]}_frontier_parameter_stream_i64.bin"
+s = np.fromfile(p, np.int64).reshape(-1, 11)
+print(int((s[:, 7] + s[:, 10]).max()))
+PY
+)
+  FUSE_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_SOURCE_BYTES=${FUSE_KLOOP_SOURCE_BYTES}")
+  if [ "${FUSE_KLOOP_DUMP:-0}" = "1" ]; then
+    # diagnostic: dump step-2 head-end host params at the loop re-entry
+    FUSE_DEFINES+=("-DFUSE_KLOOP_DUMP")
+  fi
+  BF16_SUFFIX="${BF16_SUFFIX}_kloop"
+fi
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
 D24_FRONTIER_SOURCE_SUFFIX="${D24_FRONTIER_SOURCE_SUFFIX:-}"
 D24_SKIP_REFERENCE_CHECKS="${D24_SKIP_REFERENCE_CHECKS:-0}"
@@ -117,10 +136,12 @@ if [ "${D24_RUNTIME_PLAN_REUSE_BUILD}" = "1" ]; then
   exit 0
 fi
 
-if [ "${FUSE_MUON_BUILD}" = "1" ]; then
-  # fuse .o build: reuse the existing manifests (config derivation below reads
-  # them); skip the schedule regen + run entirely.
-  echo "Fuse build: reusing existing ${BENCHMARK_PREFIX} schedule manifests."
+if [ "${FUSE_MUON_BUILD}" = "1" ] || [ "${D24_SKIP_SCHEDULE_REGEN:-0}" = "1" ]; then
+  # reuse the existing manifests + seeds/source (config derivation below reads
+  # them); skip the schedule regen so caller-staged params/seeds survive. Used by
+  # the K-loop verification harness to build a standalone runtime seeded from a
+  # promoted (step-1) source without gen_benchmark_schedule clobbering it.
+  echo "Reusing existing ${BENCHMARK_PREFIX} schedule manifests (regen skipped)."
 else
   echo "Generating benchmark schedule manifests..."
   bash build/py_retry.sh tools/gen_benchmark_schedule.py

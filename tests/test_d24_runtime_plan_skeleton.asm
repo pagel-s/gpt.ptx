@@ -901,6 +901,11 @@ extern sys_print
 %ifndef D24_INRUNTIME_REDUCE
 %define D24_INRUNTIME_REDUCE 0
 %endif
+; Phase 3 S3 Slice 3a-ii: the K-step resident training loop. FUSE_KLOOP_STEPS is
+; the outer step count K (default 1 = one fused step = today's verified path).
+%ifndef FUSE_KLOOP_STEPS
+%define FUSE_KLOOP_STEPS 1
+%endif
 %if D24_INRUNTIME_REDUCE
 %define REDUCE_CONTRIBUTION_FIELDS 8
 %define REDUCE_CONTRIBUTION_ROW_BYTES (REDUCE_CONTRIBUTION_FIELDS * 8)
@@ -1403,6 +1408,29 @@ section .data
     SCHED_INCBIN rotary_sin_seed_in, "_rotary_sin_seed_f32.bin"
     SCHED_INCBIN attention_output_weight_seed_in, "_attention_output_weight_seed_f32.bin"
     SCHED_INCBIN lm_head_seed_in, "_lm_head_seed_f32.bin"
+%ifdef FUSE_KLOOP
+    ; AdamW plan (19 rows x 13 i64): kind/layer/param-offset table used to gather
+    ; the updated value-embed (kind 9) rows from the resident AdamW state.
+    SCHED_INCBIN kloop_adamw_plan_in, "_adamw_plan_i64.bin"
+    kloop_adamw_plan_in_size equ $ - kloop_adamw_plan_in
+%ifdef FUSE_KLOOP_DUMP
+    kloop_dump_wte_file db "tests/benchmark_schedule/d24_kloop_wte_step2.bin", 0
+    kloop_dump_lmh_file db "tests/benchmark_schedule/d24_kloop_lmh_step2.bin", 0
+    kloop_dump_resid_file db "tests/benchmark_schedule/d24_kloop_resid_step2.bin", 0
+    kloop_dump_x0l_file db "tests/benchmark_schedule/d24_kloop_x0l_step2.bin", 0
+    kloop_dump_ve_file db "tests/benchmark_schedule/d24_kloop_ve_step2.bin", 0
+    kloop_dump_win_file db "tests/benchmark_schedule/d24_kloop_win_step2.bin", 0
+    kloop_dump_dfs_file db "tests/benchmark_schedule/d24_kloop_dfs_step2.bin", 0
+%endif
+%endif
+%ifdef FUSE_KLOOP
+    ; K-loop: the resident AdamW writes its updated param slices into these
+    ; seed buffers each outer step (dtoh from d_state_adamw), so the next forward
+    ; trains on the updated embeddings/head/lambdas. .data is writable.
+    global lm_head_seed_in
+    global resid_lambda_seed_in
+    global x0_lambda_seed_in
+%endif
     lm_head_token_rows dq D24_BOUNDED_TOKEN_ROWS
     lm_head_model_dim dq D24_HIDDEN_DIM
     lm_head_vocab_rows dq LM_HEAD_BOUND_VOCAB
@@ -1719,6 +1747,27 @@ section .bss
     fuse_module resq 1
     fuse_grad_devptr resq 1
 %endif
+%ifdef FUSE_KLOOP
+    ; K-step loop: the frontier parameter source held resident on-device in
+    ; CHECKPOINT layout. The forward stages matrix params from here (dtod) and the
+    ; on-device promote (in the Muon phase) writes updated params back here.
+    global d_frontier_source
+    global kloop_step
+    d_frontier_source resq 1
+    kloop_step resq 1
+    kloop_init_row resq 1
+    ; the head is UNTIED: wte (kind 0) and lm_head (kind 1) share one incbin seed
+    ; at init but diverge after step 1. The AdamW phase writes the updated wte
+    ; here and the updated lm_head into lm_head_seed_in; wte_active_seed_ptr is
+    ; repointed here at loop init.
+    global kloop_wte_seed_buf
+    kloop_wte_seed_buf resb LM_HEAD_WEIGHT_VALUES * 4
+    kloop_ve_row resq 1                 ; value-embed gather counters (bss:
+    kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
+    kloop_dump_replay_save resb 1       ; FUSE_KLOOP_DUMP accum_replay save
+    alignb 8
+    kloop_dump_fd resq 1                ; FUSE_KLOOP_DUMP dfs dump fd
+%endif
     cu_func resq 1
     cu_func_value_gate resq 1
     cu_func_value_stream resq 1
@@ -1909,6 +1958,13 @@ extern adamw_fused_entry
 extern muon_fused_entry
 %endif
 %endif
+%ifdef FUSE_KLOOP
+; the Muon phase jmp's here after its step + promote to run the next outer step
+global kloop_reenter
+; the resident AdamW state (exported by the AdamW phase); the per-window value-
+; embed gather reads the updated kind-9 tables straight from it on steps >= 2.
+extern adamw_kloop_d_state
+%endif
 
 ; WRITE_OUTPUT_KEEP: emit even in lean mode (gradient means, CE losses); the
 ; optimizer and loss reporting consume these, so they are never verification-
@@ -1979,6 +2035,17 @@ extern muon_fused_entry
     call cuda_mem_free
     mov qword [%1], 0
 %endmacro
+
+%ifdef FUSE_KLOOP
+; Zero an f32 accumulator buffer (%1 = label, %2 = value count) so each outer
+; training step re-accumulates the AdamW-side gradient means from scratch.
+%macro ZERO_ADAMW_ACCUM 2
+    lea rdi, [%1]
+    mov rcx, %2
+    xor eax, eax
+    rep stosd
+%endmacro
+%endif
 
 %macro STORE_BACKWARD_ROW_SAMPLE 3
     cld
@@ -2111,6 +2178,27 @@ extern muon_fused_entry
     cmp rcx, [d_ptrs + rax]
     jne fail
 
+%ifdef FUSE_KLOOP
+    ; stage this matrix param from the resident frontier source (checkpoint
+    ; layout) device-to-device — no disk read in the loop.
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
+    mov rdi, [d_ptrs + rax]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtod
+    ; mirror the first probe words into the host staging buffer so the host-vs-
+    ; device self-check below still compares equal copies (the dtod skipped it).
+    mov r15, [frontier_stream_index]
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [frontier_stream_host]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, 16
+    call cuda_memcpy_dtoh
+    inc qword [summary_buf + 1075 * 8]
+%else
     mov rdi, [frontier_stream_fd]
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
@@ -2128,6 +2216,7 @@ extern muon_fused_entry
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_htod
+%endif
     mov r15, [frontier_stream_index]
     mov r10, r15
     imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
@@ -2192,6 +2281,18 @@ extern muon_fused_entry
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     cmp rdx, FRONTIER_STREAM_MAX_BYTES
     ja fail
+%ifdef FUSE_KLOOP
+    ; K-loop: the backward's weight reloads must see the CURRENT resident source
+    ; (the promote updates it each outer step) — the disk file holds stale step-0
+    ; params. Same dtod swap as the forward staging (3a).
+    mov rdi, [frontier_ptrs + %2 * 8]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtod
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+%else
     mov rdi, [frontier_stream_fd]
     mov rsi, [frontier_stream_host]
     mov rcx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_SOURCE_BYTE_OFFSET * 8]
@@ -2204,6 +2305,7 @@ extern muon_fused_entry
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_htod
+%endif
     jmp %%done
 %%next:
     inc r15
@@ -5687,6 +5789,17 @@ generation_reforward:
 .val_window_record:
     WRITE_OUTPUT val_window_tokens_output_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
 .window_recorded:
+%ifdef FUSE_KLOOP
+    ; on outer steps >= 2 the kind-9 value-embed tables live (updated) in the
+    ; resident AdamW state — gather this window's rows from there instead of the
+    ; stale incbin seeds (mirrors the manifest-driven ve lookup the staged
+    ; pipeline uses, sourcing the device state instead of the checkpoint file).
+    cmp qword [kloop_step], 1
+    jle .kloop_ve_skip
+    call kloop_gather_value_embedding_rows
+    jmp .value_stream_rows_ready
+.kloop_ve_skip:
+%endif
     cmp byte [ve_active], 0
     je .value_stream_rows_ready
     call gather_value_embedding_rows
@@ -10853,6 +10966,56 @@ generation_reforward:
     test rax, rax
     js fail
     mov [frontier_stream_host], rax
+
+%ifdef FUSE_KLOOP
+    ; ---- K-step loop: build the resident frontier source (checkpoint layout) ----
+    ; alloc + zero (hole regions read 0), then place each stream row's original
+    ; source slice at its checkpoint offset (the promote's pass-1 stream-copy, done
+    ; per-row through the existing host staging buffer). The forward then stages
+    ; matrices from here via dtod, and the promote overlays updated params here.
+    lea rdi, [d_frontier_source]
+    mov rsi, FUSE_KLOOP_SOURCE_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_source], 0
+    je fail
+    mov rdi, [d_frontier_source]
+    xor rsi, rsi
+    mov rdx, FUSE_KLOOP_SOURCE_BYTES
+    call cuda_mem_set_d8
+    mov qword [kloop_step], 1           ; outer training step counter (1..K)
+    mov qword [kloop_init_row], 0
+.kloop_source_init:
+    mov rax, [kloop_init_row]
+    cmp rax, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .kloop_source_init_done
+    imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [frontier_stream_fd]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_SOURCE_BYTE_OFFSET * 8]
+    call sys_pread
+    mov r10, [kloop_init_row]
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    jne fail
+    mov rdi, [d_frontier_source]
+    add rdi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_htod
+    inc qword [kloop_init_row]
+    jmp .kloop_source_init
+.kloop_source_init_done:
+    ; the untied wte starts equal to the lm_head seed (shared incbin) but diverges
+    ; after step 1 — give it its own buffer so each phase's feedback stays separate.
+    cld
+    lea rsi, [lm_head_seed_in]
+    lea rdi, [kloop_wte_seed_buf]
+    mov rcx, (LM_HEAD_WEIGHT_VALUES * 4) / 8
+    rep movsq
+    lea rax, [kloop_wte_seed_buf]
+    mov [wte_active_seed_ptr], rax
+%endif
 
     lea rdi, [d_rotary_cos]
     mov rsi, [layer_forward_plan_in + FORWARD_PLAN_ROTARY_TRIG_BYTE_COUNT * 8]
@@ -17096,3 +17259,177 @@ commit_dataloader_cursor:
     call sys_close
 .done:
     ret
+
+%ifdef FUSE_KLOOP
+; ---- K-step outer loop re-entry (the Muon phase jmp's here after step+promote) ----
+; d_frontier_source now holds the params updated by this step's optimizers. Reset
+; the per-step training state and re-run the whole forward/backward/reduce pass so
+; the next step trains on the updated params. Reached only for steps < K (the
+; final step exits inside the Muon phase), so this always loops. Placed at end of
+; .text (own scope) so the global label does not split any local-label region.
+kloop_reenter:
+    ; free this pass's reduction scratch (the next forward pass re-allocs it);
+    ; the Muon phase already consumed d_reduced as its gradient source.
+    FREE_DEVICE_PTR d_reduced
+    FREE_DEVICE_PTR d_reduced_anchor
+    FREE_DEVICE_PTR d_reduce_scratch
+    ; the lambdas were just updated by AdamW, so the baked-in probe bit patterns
+    ; no longer apply (same semantics as manifest-carried lambda seeds)
+    mov byte [resid_lambda_carried], 1
+    mov byte [x0_lambda_carried], 1
+%ifdef FUSE_KLOOP_DUMP
+    ; diagnostic: dump the step-2 head-end host params for comparison against the
+    ; staged promote's carried seeds (wte/lm_head/lambdas)
+    WRITE_OUTPUT kloop_dump_wte_file, kloop_wte_seed_buf, LM_HEAD_WEIGHT_VALUES * 4
+    WRITE_OUTPUT kloop_dump_lmh_file, lm_head_seed_in, LM_HEAD_WEIGHT_VALUES * 4
+    WRITE_OUTPUT kloop_dump_resid_file, resid_lambda_seed_in, resid_lambda_seed_in_size
+    WRITE_OUTPUT kloop_dump_x0l_file, x0_lambda_seed_in, x0_lambda_seed_in_size
+    ; dump the resident frontier source per stream row (dtoh via the stream host
+    ; staging buffer, pwrite at the checkpoint offset — same layout as source_step1)
+    mov rdi, kloop_dump_dfs_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    test rax, rax
+    js fail
+    mov [kloop_dump_fd], rax
+    mov qword [kloop_ve_row], 0
+.kloop_dfs_dump_loop:
+    mov rax, [kloop_ve_row]
+    cmp rax, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .kloop_dfs_dump_done
+    imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [frontier_stream_host]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtoh
+    mov rax, [kloop_ve_row]
+    imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rdi, [kloop_dump_fd]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    call sys_pwrite
+    inc qword [kloop_ve_row]
+    jmp .kloop_dfs_dump_loop
+.kloop_dfs_dump_done:
+    mov rdi, [kloop_dump_fd]
+    call sys_close
+%endif
+    ; reset the microstep + gradient accumulation state to a fresh pass. The row
+    ; walk must restart at the smoke row: a fresh staged run accumulates the 32
+    ; contributions starting there, and float addition is order-sensitive — a
+    ; rotated walk gives tiny (~1e-3) drift across the whole reduced gradient.
+    mov qword [train_microstep], 0
+    mov qword [microbatch_active_row], MICRO_SMOKE_ROW
+    mov qword [backward_persisted_parameter_rows], 0
+    mov byte [accum_summary_saved], 0
+    ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
+    ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
+    ZERO_ADAMW_ACCUM adamw_value_stream_accum, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+    ZERO_ADAMW_ACCUM adamw_lm_head_grad_accum, LM_HEAD_SAMPLE_VALUES
+    ; rebind the replay workspace (the real token/embedding workspace was freed
+    ; before the frontier pass) and re-run the forward from d_frontier_source
+    call ensure_replay_workspace
+    mov byte [accum_replay], 1
+    jmp generation_reforward
+
+; Gather this window's value-embed rows (kind 9) from the resident AdamW state.
+; Mirrors gather_value_embedding_rows but sources adamw_kloop_d_state via dtoh
+; instead of a checkpoint-file pread. Loop counters live in bss (cuda calls
+; clobber registers); plan row pointers are recomputed after every call.
+%define KLOOP_ADAMW_ROW_BYTES (13 * 8)
+%define KLOOP_ADAMW_KIND 3
+%define KLOOP_ADAMW_LAYER 4
+%define KLOOP_ADAMW_PARAM_OFF 5
+%define KLOOP_ADAMW_DIM0 10
+%define KLOOP_ADAMW_DIM1 11
+kloop_gather_value_embedding_rows:
+    mov qword [kloop_ve_row], 0
+.row:
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    cmp rax, kloop_adamw_plan_in_size
+    jae .done
+    lea r10, [kloop_adamw_plan_in + rax]
+    cmp qword [r10 + KLOOP_ADAMW_KIND * 8], 9
+    jne .next
+    mov r11, [r10 + KLOOP_ADAMW_LAYER * 8]
+    cmp r11, D24_LAYER_COUNT
+    jae fail
+    ; the bounded seed slice must be exactly token_rows x row_dim floats
+    mov rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    imul rax, D24_BOUNDED_TOKEN_ROWS
+    shl rax, 2
+    cmp rax, layer3_value_stream_seed_in_size
+    jne fail
+    mov qword [kloop_ve_tok], 0
+.tok:
+    mov rax, [kloop_ve_tok]
+    cmp rax, D24_BOUNDED_TOKEN_ROWS
+    jge .row_done
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    lea r10, [kloop_adamw_plan_in + rax]
+    mov rbx, [kloop_ve_tok]
+    mov eax, [gen_window_buf + rbx * 4]
+    cmp rax, [r10 + KLOOP_ADAMW_DIM0 * 8]
+    jae fail
+    imul rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    shl rax, 2
+    add rax, [r10 + KLOOP_ADAMW_PARAM_OFF * 8]
+    mov rsi, [adamw_kloop_d_state]
+    add rsi, rax
+    mov rdi, [r10 + KLOOP_ADAMW_LAYER * 8]
+    imul rdi, layer3_value_stream_seed_in_size
+    lea rax, [value_stream_carried_seed_buf]
+    add rdi, rax
+    mov rax, [kloop_ve_tok]
+    imul rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    shl rax, 2
+    add rdi, rax
+    mov rdx, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    shl rdx, 2
+    call cuda_memcpy_dtoh
+    inc qword [kloop_ve_tok]
+    jmp .tok
+.row_done:
+    ; repoint the layer's seed-table entry + keep the layer3 value-residual
+    ; fixture buffer coherent (same as the file-based gather does)
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    lea r10, [kloop_adamw_plan_in + rax]
+    mov r11, [r10 + KLOOP_ADAMW_LAYER * 8]
+    mov rax, r11
+    imul rax, layer3_value_stream_seed_in_size
+    lea rcx, [value_stream_carried_seed_buf]
+    add rax, rcx
+    mov [value_stream_seed_layer_table + r11 * 8], rax
+    cmp r11, [layer3_value_residual_in + VR_LAYER_IDX * 8]
+    jne .next
+    cld
+    mov rsi, rax
+    lea rdi, [layer3_value_stream_seed_in]
+    mov rcx, layer3_value_stream_seed_in_size / 4
+    rep movsd
+.next:
+    inc qword [kloop_ve_row]
+    jmp .row
+.done:
+%ifdef FUSE_KLOOP_DUMP
+    ; diagnostic: on step 2's first pass dump the gathered rows + window tokens.
+    ; WRITE_OUTPUT is suppressed during accum_replay, so clear/restore it.
+    cmp qword [train_microstep], 0
+    jne .dump_skip
+    mov al, [accum_replay]
+    mov [kloop_dump_replay_save], al
+    mov byte [accum_replay], 0
+    WRITE_OUTPUT kloop_dump_ve_file, value_stream_carried_seed_buf, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
+    WRITE_OUTPUT kloop_dump_win_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
+    mov al, [kloop_dump_replay_save]
+    mov [accum_replay], al
+.dump_skip:
+%endif
+    ret
+%endif

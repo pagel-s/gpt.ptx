@@ -30,6 +30,11 @@ if [ "${FUSE_ADAMW_CHAIN_BUILD}" = "1" ]; then
   # Implies on-device grad (FUSE_ADAMW). The fuse-runtime harness links it.
   COMBINED_DEFINES+=("-DFUSE_ADAMW_CHAIN" "-DFUSE_ADAMW")
   D24_SKIP_REFERENCE_CHECKS=1
+  if [ "${FUSE_KLOOP:-0}" = "1" ]; then
+    # K-step loop: one resident step per outer iteration on persisted d_state,
+    # writeback only on the final step.
+    COMBINED_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_STEPS=${FUSE_KLOOP_STEPS:-1}")
+  fi
 fi
 if [ "${D24_ADAMW_RESIDENT_STEPS}" -gt 1 ] 2>/dev/null; then
   RESIDENT_DEFINES+=("-DADAMW_RESIDENT_STEPS=${D24_ADAMW_RESIDENT_STEPS}")

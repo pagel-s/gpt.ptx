@@ -157,13 +157,109 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
      promote also regenerates ~7 separate seed files — wte/lm-head/lambdas/
      value-stream — from the AdamW checkpoint via write_adamw_seed; the forward
      reads those too, so the loop must regenerate them on-device as well).
+     FINDING (2026-07-06): the seed regen (2b) is just slice-copies — for each of
+     the 19 AdamW plan rows (kinds: 0=WTE 1=LM_HEAD 9=value-embed/layer 10/11=
+     lambdas 12/13/14=misc; fields kind=3 layer=4 ckpt_off=5 pcount=9, 13 i64/row)
+     copy adamw_ckpt[ckpt_off .. +pcount*4] to the kind's seed file. The disk
+     promote already does this correctly (pure host); the ONLY loop-new part is
+     sourcing the slices from resident d_state_adamw on-device, which is only
+     testable INSIDE the loop. So 2b has no valuable standalone test — it folds
+     into component 3 (the integration), NOT a separate isolated milestone. WTE +
+     LM_HEAD + 12 value-embed seeds are ~200MB each (~2.8GB of seeds total), so
+     the loop should regenerate them on-device (dtoh/dtod from d_state_adamw) to
+     avoid a ~2.8GB/step disk round-trip, and the forward rereads them (like 3a-i).
   3. **Forward stages params from d_frontier_source (on-device)** instead of the
-     disk frontier source file — the crux/highest-risk change to the runtime's
-     param staging (frontier_parameter_stream: SOURCE_BYTE_OFFSET staging).
+     disk frontier source file. RECON (2026-07-06) — much more tractable than a
+     "restructure": the matrix params (the 156 frontier-stream rows) are staged by
+     ONE macro `STREAM_FRONTIER_PARAMETER` (runtime ~L2086): it `sys_pread`s from
+     `frontier_stream_fd` at SOURCE_BYTE_OFFSET into `frontier_stream_host` then
+     `cuda_memcpy_htod` to `d_ptrs[logical_slot]`. Under FUSE_KLOOP this becomes a
+     single `cuMemcpyDtoD` from `d_frontier_source[CHECKPOINT_BYTE_OFFSET]` ->
+     `d_ptrs[logical_slot]` (d_frontier_source is 2.9GB CHECKPOINT layout). Init:
+     alloc d_frontier_source, load the original 113MB source to device, and do the
+     promote's PASS-1 stream-copy (source[src_off]->dfs[ckpt_off]) ONCE so the
+     forward always reads from checkpoint offsets — component 2's pass 1 reused
+     verbatim. **This half (3a, matrices) is INDEPENDENTLY VERIFIABLE at K=1:**
+     staging from the resident source (== original content) must give byte-identical
+     gradients/checkpoints to the disk-fed forward.
+     **3a DONE + verified on maddog (K=2, commit c0417c6):** `-DFUSE_KLOOP` allocs +
+     zeros d_frontier_source (2.9GB), inits it per-row (source[src_off]->host->
+     dfs[ckpt_off]) after the frontier-source fd opens (~L10855), and
+     STREAM_FRONTIER_PARAMETER stages via cuMemcpyDtoD from dfs[checkpoint_off].
+     GOTCHA fixed: the macro's host-vs-device probe self-check compared
+     frontier_stream_host (host copy) to the staged param; the dtod path skips the
+     host copy, so mirror the 16 probe bytes dtoh from dfs into the host buffer.
+     Both fused checkpoints byte-identical with FUSE_KLOOP on. Backward still reads
+     disk (unchanged; fine for K=1 since the source is unchanged). Runtime build +
+     fuse_runtime_full thread FUSE_KLOOP; default off = byte-unchanged.
+     3b (the AdamW params —
+     embeddings/wte, lm_head, resid/x0 lambdas, per-layer value-stream — come from
+     INCBIN'd seed buffers, NOT the frontier source) needs those seeds rereaded each
+     step from the promote's regenerated seed files (exactly the 3a-i reload trick,
+     applied to ~6 seed types). Other `frontier_stream_fd` reads at ~L15220/L16432
+     (backward/value-stream) also need the dtod swap.
   4. **Outer-loop control**: jmp from promote back to the forward; K counter in
      bss; single-context throughout (all reuse fuse_ctx). K=1 must be
      byte-identical to today's single fused step (loop-scaffold regression gate).
   Largest change in the campaign; land verified sub-slices, never a big-bang.
+
+  **STATUS (2026-07-08): K-LOOP VERIFIED BIT-EXACT (build/build_test_d24_kloop_verify.sh).**
+  The loop's step-2 reduced gradient is byte-identical to a real staged step 2
+  (fused K=1 -> disk promote --carry-adamw -> standalone runtime with
+  D24_FRONTIER_SOURCE_SUFFIX=step1). With K=1 byte-identical and the resident
+  optimizers already proven == sequential steps, the K-step resident loop is
+  correct. Verification found + fixed, in order: (1) untied WTE (own buffer +
+  kind-0 feedback); (2) lambda carried flags; (3) value-embed gather from
+  d_state (kind-9, per window); (4) FUSE_KLOOP_DUMP diagnostics (WRITE_OUTPUT is
+  accum_replay-suppressed); (5) ROOT CAUSE of the last 3e-3: the backward's
+  RELOAD_BACKWARD_PARAMETER pread stale step-0 weights from the disk source —
+  swapped to dtod from d_frontier_source (grads differed top-down, layer-23 mlp
+  weight-grads exactly zero-diff since they need no weight reload — the
+  fingerprint that localized it).
+
+  **STATUS (2026-07-07): the K-loop MECHANICALLY RUNS at K=2** (commits through
+  9296484). `FUSE_KLOOP` + `FUSE_KLOOP_STEPS=K`. Runtime: `kloop_step` counter,
+  `kloop_reenter` block (end of .text) frees the reduction scratch, resets
+  per-step state (train_microstep, backward_persisted_parameter_rows, the 4 AdamW
+  grad accumulators, accum_summary_saved), rebinds the replay workspace, re-runs
+  the forward. Both optimizers persist d_state (alloc/init on step 1, writeback+
+  free on step K), one step per outer iteration. Muon overlays its updated matrix
+  params into d_frontier_source (dtod). **K=1 regression: byte-identical to the
+  single fused step (verified maddog).** K=2 runs end-to-end, both checkpoints
+  written. GOTCHA fixed: `muon_fused_entry` re-ran its ALLOC_EMPTY block every
+  step at the small GATE_BYTES sizes, but the resident path (which resizes slot 8
+  to MAX_BYTES) is skipped on steps>1 -> step-2 grad copy overflowed slot 8 ->
+  cuMemcpyDtoD INVALID_VALUE. Fix: skip the entry ALLOC_EMPTY on kloop_step>1 so
+  step-1's large buffers persist. (Not OOM: peak 38GB/48GB.)
+
+  **REMAINING for a CORRECT K-loop (K=2 != 2 staged steps yet):**
+  - **3b — AdamW param feedback.** Only the MATRIX params feed back into the
+    forward (Muon d_state -> d_frontier_source -> staging). The AdamW params —
+    lm_head_seed_in (the embedding/head; wte + lm_head are TIED, both
+    wte_active_seed_ptr/lm_head_active_seed_ptr point to it), resid_lambda_seed_in,
+    x0_lambda_seed_in, interlayer_x0_seed_in, + per-layer value-embed (real
+    lookup) — are updated in d_state_adamw but the forward still reads the STALE
+    incbin'd seed buffers. Fix: after AdamW's step, dtoh d_state_adamw[param
+    slice] -> the runtime's extern seed buffers, keyed by the PROMOTION adamw plan
+    (kind->param_checkpoint_byte_offset; incbin it into the AdamW .o). The next
+    forward's htod then loads the updated seeds (no separate reread needed —
+    update the host .data buffer in place). Seed kinds: 1=LM_HEAD (+0=WTE tied),
+    10=RESID_LAMBDAS, 11=X0_LAMBDAS.
+  - **3b DONE (runs)** — after each AdamW step, dtoh the seed-kind param slices
+    from d_state into the runtime's global seed buffers (kind 1->lm_head_seed_in,
+    10->resid_lambda_seed_in, 11->x0_lambda_seed_in), keyed by the optimizer's own
+    adamw_plan. GOTCHA: the seed loop counter must live in bss (cuda_memcpy_dtoh
+    clobbers r13/r14 -> counter garbage -> dtoh to a bad host addr -> silent
+    segfault). Fixed (kloop_seed_row). **The full K=2 loop now runs end-to-end
+    with both matrix AND AdamW feedback** (commit c45d04f); both checkpoints
+    written.
+  - **REMAINING: the 2-staged golden.** The current fuse_runtime_full golden is
+    standalone resident-2-step = 2 steps on the SAME grad — WRONG for the loop.
+    Need the real 2-step staged pipeline: (step1) fused K=1 -> adamw/muon ckpt_1;
+    promote via tools/apply_nanochat_frontier_step.py -> source_step1 + carried
+    seeds; overwrite the base source+seed files with the promoted ones; rebuild;
+    (step2) run seeded from source_step1 CARRYING ckpt_1 -> ckpt_2. Compare the
+    K-loop K=2 checkpoints to ckpt_2. (Verifies the loop == real staged training.)
 
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
