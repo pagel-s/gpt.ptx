@@ -1763,6 +1763,7 @@ section .bss
     kloop_wte_seed_buf resb LM_HEAD_WEIGHT_VALUES * 4
     kloop_ve_row resq 1                 ; value-embed gather counters (bss:
     kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
+    kloop_dump_replay_save resb 1       ; FUSE_KLOOP_DUMP accum_replay save
 %endif
     cu_func resq 1
     cu_func_value_gate resq 1
@@ -17369,11 +17370,17 @@ kloop_gather_value_embedding_rows:
     jmp .row
 .done:
 %ifdef FUSE_KLOOP_DUMP
-    ; diagnostic: on step 2's first pass dump the gathered rows + window tokens
+    ; diagnostic: on step 2's first pass dump the gathered rows + window tokens.
+    ; WRITE_OUTPUT is suppressed during accum_replay, so clear/restore it.
     cmp qword [train_microstep], 0
     jne .dump_skip
+    mov al, [accum_replay]
+    mov [kloop_dump_replay_save], al
+    mov byte [accum_replay], 0
     WRITE_OUTPUT kloop_dump_ve_file, value_stream_carried_seed_buf, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
     WRITE_OUTPUT kloop_dump_win_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
+    mov al, [kloop_dump_replay_save]
+    mov [accum_replay], al
 .dump_skip:
 %endif
     ret
