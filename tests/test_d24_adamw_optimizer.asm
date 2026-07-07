@@ -278,6 +278,9 @@ section .bss
     max_gradient_end resq 1
     max_checkpoint_end resq 1
     d_state resq 1
+%ifdef FUSE_KLOOP
+    kloop_seed_row resq 1       ; seed-feedback loop counter (bss: cuda calls clobber regs)
+%endif
 %ifdef FUSE_ADAMW
     ; Phase 3 S3 (3b): resident on-device buffer holding the assembled reduced
     ; gradient, so the resident optimizer reads its grad slices device-to-device
@@ -1476,8 +1479,9 @@ _start:
     ; K-loop: push this step's updated seed-kind params (lm_head/head, resid & x0
     ; lambdas) from d_state into the runtime's seed buffers so the next forward
     ; trains on them. d_state is still resident here (freed only on the final step).
-    xor r13, r13
+    mov qword [kloop_seed_row], 0
 .kloop_seed_loop:
+    mov r13, [kloop_seed_row]      ; reload each iter — the dtoh call clobbers r13/r14
     cmp r13, ADAMW_ROWS
     jge .kloop_seed_done
     mov r14, r13
@@ -1505,7 +1509,7 @@ _start:
     shl rdx, 2
     call cuda_memcpy_dtoh
 .kloop_seed_next:
-    inc r13
+    inc qword [kloop_seed_row]
     jmp .kloop_seed_loop
 .kloop_seed_done:
     ; one step done. Final step falls through to writeback + free; earlier steps
