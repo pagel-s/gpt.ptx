@@ -203,6 +203,38 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
      byte-identical to today's single fused step (loop-scaffold regression gate).
   Largest change in the campaign; land verified sub-slices, never a big-bang.
 
+  **STATUS (2026-07-07): the K-loop MECHANICALLY RUNS at K=2** (commits through
+  9296484). `FUSE_KLOOP` + `FUSE_KLOOP_STEPS=K`. Runtime: `kloop_step` counter,
+  `kloop_reenter` block (end of .text) frees the reduction scratch, resets
+  per-step state (train_microstep, backward_persisted_parameter_rows, the 4 AdamW
+  grad accumulators, accum_summary_saved), rebinds the replay workspace, re-runs
+  the forward. Both optimizers persist d_state (alloc/init on step 1, writeback+
+  free on step K), one step per outer iteration. Muon overlays its updated matrix
+  params into d_frontier_source (dtod). **K=1 regression: byte-identical to the
+  single fused step (verified maddog).** K=2 runs end-to-end, both checkpoints
+  written. GOTCHA fixed: `muon_fused_entry` re-ran its ALLOC_EMPTY block every
+  step at the small GATE_BYTES sizes, but the resident path (which resizes slot 8
+  to MAX_BYTES) is skipped on steps>1 -> step-2 grad copy overflowed slot 8 ->
+  cuMemcpyDtoD INVALID_VALUE. Fix: skip the entry ALLOC_EMPTY on kloop_step>1 so
+  step-1's large buffers persist. (Not OOM: peak 38GB/48GB.)
+
+  **REMAINING for a CORRECT K-loop (K=2 != 2 staged steps yet):**
+  - **3b — AdamW param feedback.** Only the MATRIX params feed back into the
+    forward (Muon d_state -> d_frontier_source -> staging). The AdamW params —
+    lm_head_seed_in (the embedding/head; wte + lm_head are TIED, both
+    wte_active_seed_ptr/lm_head_active_seed_ptr point to it), resid_lambda_seed_in,
+    x0_lambda_seed_in, interlayer_x0_seed_in, + per-layer value-embed (real
+    lookup) — are updated in d_state_adamw but the forward still reads the STALE
+    incbin'd seed buffers. Fix: after AdamW's step, dtoh d_state_adamw[param
+    slice] -> the runtime's extern seed buffers, keyed by the PROMOTION adamw plan
+    (kind->param_checkpoint_byte_offset; incbin it into the AdamW .o). The next
+    forward's htod then loads the updated seeds (no separate reread needed —
+    update the host .data buffer in place). Seed kinds: 1=LM_HEAD (+0=WTE tied),
+    10=RESID_LAMBDAS, 11=X0_LAMBDAS.
+  - **2-staged golden** for the K=2 == 2-real-steps verification (the current
+    fuse_runtime_full golden is standalone resident-2-step = 2 steps on the SAME
+    grad, which is the WRONG reference for the loop).
+
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
 - `ssh sebastian@maddog2020.chem.gla.ac.uk` (key-based). `CUDA_VISIBLE_DEVICES=0`.
