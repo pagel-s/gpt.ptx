@@ -566,3 +566,25 @@ the 25GB optimizer checkpoints. Baseline runtime elapsed 88.92s; candidate
 elapsed 81.93s. SHA-256/cmp matched for the 2.8GB reduced gradient, x0 mean,
 transition-scalar mean, value-stream mean, LM-head mean, and CE mean
 (`BACKWARD_WORKSPACE_RACE_SEQ512_VERIFIED`).
+
+## RACE context-sync bypass (2026-07-08)
+Under `FUSE_RACE`, `cuda_ctx_synchronize` now aliases to a local no-op in the
+runtime object. This removes the explicit per-launch context-wide barrier while
+leaving non-RACE diagnostics on the real CUDA synchronize wrapper; dependency
+ordering still comes from CUDA's default stream plus the remaining synchronous
+DtoH/DtoD/HtoD/free calls. This is intentionally RACE-only because async kernel
+errors may surface later at a blocking API call.
+
+Verification: local `bash build/build_test_all_ptx.sh` passed, local non-RACE
+`bash build/build_test_d24_runtime_plan_skeleton.sh` passed with unchanged
+`runtime_train_ce_loss_mean=68.989494`, and the local RACE fused object set
+compiled+linked. On maddog, a clean worktree compared origin `94c0ce5` against
+the candidate at `nanochat_d24_speedrun_seq512` with `D24_FORWARD_BF16=1`,
+`D24_FRONTIER_BF16=1`, `D24_INRUNTIME_REDUCE=1`, `D24_LEAN=1`, `FUSE_KLOOP=1`,
+`FUSE_RACE=1` (no `FUSE_PROFILE`, so elapsed wall time is comparable). The same
+standalone-runtime verifier with an `adamw_kloop_d_state` data stub reported
+baseline 88.74s vs candidate 87.52s. SHA-256/cmp matched for the 2.8GB reduced
+gradient, x0 mean, transition-scalar mean, value-stream mean, LM-head mean, and
+CE mean (`RACE_SKIP_SYNC_SEQ512_VERIFIED`). Finding: the explicit syncs are not
+the remaining dominant wall item in this runtime-only path; much of their cost
+is already hidden/replaced by nearby blocking copies/frees.

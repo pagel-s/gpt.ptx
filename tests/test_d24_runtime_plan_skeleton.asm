@@ -906,6 +906,12 @@ extern sys_print
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
 %endif
 %endif
+%ifdef FUSE_RACE
+; RACE builds rely on default-stream ordering and synchronous copies/frees for
+; required dependencies. Keep non-RACE diagnostics unchanged, but drop the
+; per-launch context-wide barrier cost from the performance path.
+%define cuda_ctx_synchronize cuda_ctx_synchronize_race_skip
+%endif
 ; Phase 3 S3 Slice 3a-ii: the K-step resident training loop. FUSE_KLOOP_STEPS is
 ; the outer step count K (default 1 = one fused step = today's verified path).
 %ifndef FUSE_KLOOP_STEPS
@@ -1971,6 +1977,10 @@ section .bss
 
 section .text
 global _start
+%ifdef FUSE_RACE
+cuda_ctx_synchronize_race_skip:
+    ret
+%endif
 %ifdef FUSE_MUON
 %ifdef FUSE_ADAMW
 extern adamw_fused_entry
