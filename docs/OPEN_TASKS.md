@@ -380,3 +380,11 @@ Expected: F 284s -> ~100-140s (dtoh 83s + sync share + fewer gaps).
 Then: host-CE + workspace persistence (alloc/free 9.6s + gaps) + kv_append
 batching (393K launches) + bf16 the 4.1s f32 matmul sites; then AMORTIZATION
 (more microsteps/step once per-pass cost is lean).
+
+## Tiled-swap measured in the loop (2026-07-09): -49s/step
+seq512 K=1 with the tiled kernel at all 5 sites: fwd+head 91.2->52.3s/step,
+bwd+reduce 201.4->191.2s, no failures. Pass work 292.6->243.5s. Note the
+BACKWARD still uses the naive one-warp backward_a/b wmma kernels — tiled
+backward variants are a further win later. dtoh census per macro: the heavy
+per-layer-per-pass probe dtoh's live in 15 RUN_* stage macros (26 sites) + 92
+top-level; FUSE_RACE gates the macro bodies first (max coverage, min edits).
