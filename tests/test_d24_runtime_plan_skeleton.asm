@@ -1943,6 +1943,12 @@ section .bss
     backward_all_gate_samples resd (FORWARD_RESIDENCY_ROWS * BACKWARD_GATE_SAMPLE_VALUES)
     backward_all_value_stream_samples_ptr resq 1  ; mmap'd (rows-scaled)
     frontier_ptrs resq 10
+%ifdef FUSE_RACE
+    ; owned allocation addresses behind frontier_ptrs: backward direct binding
+    ; swaps read-only weight slots to d_frontier_source slices, so the owned
+    ; pointers must survive for restores and the cleanup frees
+    frontier_owned_ptrs resq 10
+%endif
     kernel_args resq 12
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1 in-runtime gradient reduction state (resident across passes)
@@ -2490,6 +2496,44 @@ extern adamw_kloop_d_state
     inc r15
     jmp %%find
 %%done:
+%endmacro
+
+; Read-only variant: the audited slots (Q weight 0, value-gate 6) are never
+; written in the backward region, so under FUSE_RACE the reload becomes a
+; pointer bind at the resident checkpoint slice (no dtod). d_ptrs keeps the
+; OWNED address so the terminal forward staging invariant is untouched. The
+; per-pass restore before the backward loop un-binds the previous layer.
+%macro RELOAD_BACKWARD_PARAMETER_BIND 2
+%ifdef FUSE_RACE
+    xor r15, r15
+%%find:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jge fail
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [backward_forward_index]
+    cmp [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LAYER_IDX * 8], rax
+    jne %%next
+    cmp qword [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_STAGE_ID * 8], %1
+    jne %%next
+    cmp qword [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PHYSICAL_ID * 8], %2
+    jne %%next
+    cmp qword [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_VERSION * 8], 1
+    jne fail
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
+    mov rbx, [frontier_owned_ptrs + %2 * 8]
+    mov [d_ptrs + rax], rbx
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [frontier_ptrs + %2 * 8], rsi
+    jmp %%done
+%%next:
+    inc r15
+    jmp %%find
+%%done:
+%else
+    RELOAD_BACKWARD_PARAMETER %1, %2
+%endif
 %endmacro
 
 %macro PERSIST_BACKWARD_PARAMETER 2
@@ -11442,6 +11486,13 @@ generation_reforward:
     ALLOC_FRONTIER_BUFFER 7, FRONTIER_HIDDEN_BUFFER_BYTES
     ALLOC_FRONTIER_BUFFER 8, FRONTIER_HIDDEN_BUFFER_BYTES
     ALLOC_FRONTIER_BUFFER 9, FRONTIER_HIDDEN_BUFFER_BYTES
+%ifdef FUSE_RACE
+    cld
+    lea rsi, [frontier_ptrs]
+    lea rdi, [frontier_owned_ptrs]
+    mov rcx, 10
+    rep movsq
+%endif
     lea rdi, [d_frontier_norm]
     mov rsi, [forward_residency_plan_in + FRONTIER_HIDDEN_BUFFER_BYTES * 8]
     call cuda_mem_alloc
@@ -12579,7 +12630,7 @@ recompute_backward_row:
     mov r13, [backward_forward_plan_offset]
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
     je .recompute_value_residual_done
-    RELOAD_BACKWARD_PARAMETER 6, 6
+    RELOAD_BACKWARD_PARAMETER_BIND 6, 6
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_VALUE_STREAM_SLOT * 8]
     mov rbx, [frontier_ptrs + 3 * 8]
     mov [d_ptrs + rax], rbx
@@ -13628,7 +13679,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
     je .backward_value_residual_recompute_done
-    RELOAD_BACKWARD_PARAMETER 6, 6
+    RELOAD_BACKWARD_PARAMETER_BIND 6, 6
 
     ; Recreate the terminal value-residual branch in place on projected V.
     mov rdi, [frontier_ptrs + 3 * 8]
@@ -15352,6 +15403,16 @@ backward_block_complete:
     mov dil, 'w'                        ; forward+head done, layer backward begins
     call kloop_prof_mark
 %endif
+%ifdef FUSE_RACE
+    ; direct binding leaves weight slots pointing into d_frontier_source from
+    ; the previous pass's last layer; the terminal block reads forward-staged
+    ; OWNED buffers, so restore all slots before any backward read
+    cld
+    lea rsi, [frontier_owned_ptrs]
+    lea rdi, [frontier_ptrs]
+    mov rcx, 10
+    rep movsq
+%endif
     mov qword [backward_reverse_current], FORWARD_RESIDENCY_ROWS - 2
 .backward_all_rows_loop:
     mov rax, [backward_reverse_current]
@@ -15788,6 +15849,14 @@ backward_block_complete:
 %endif
 
 generation_cleanup:
+%ifdef FUSE_RACE
+    ; free the owned allocations, not bound d_frontier_source slices
+    cld
+    lea rsi, [frontier_owned_ptrs]
+    lea rdi, [frontier_ptrs]
+    mov rcx, 10
+    rep movsq
+%endif
     mov r12, 10
 .frontier_free_loop:
     test r12, r12
