@@ -342,3 +342,21 @@ Until then the tiled-smem mma kernel is benchmarkable standalone
   split probe-dtoh/checksums vs sync-per-launch vs f32 attention/backward
   kernels vs CE host loop; then kill the top item. Also: wire the tiled kernel
   into the runtime's matmul launch sites (grid N/64 x M/64, block 128).
+
+## nsys attribution of the seq512 step (2026-07-08, K=1, bf16+lean, ~292s)
+GPU kernels TOTAL only ~24s. API: dtoh 83s/158K calls (probe mirrors — lean
+skips file writes but NOT the dtoh+checksums), ctxSync 25s/143K, htod 5.2s,
+alloc+free 9.6s/28K (per-pass workspace churn), launch 4.5s/617K(!) incl 393K
+kv_cache_append. Kernel top: naive mma 5.2s (tiled swap -> ~1.7s), f32
+matmul_transb 4.1s/4669 calls (non-bf16 sites incl LM head), kv_cache_decode_
+attention 3.7s (the training forward runs generation-style KV attention!),
+attention_scores_f32 3.3s, f32_to_bf16 0.9s/81K. Residual ~140s = host work
+(CE loop over 512x32768 logits/pass, staging logic) + serialization gaps.
+ATTACK ORDER: (1) FUSE_RACE gate for probe dtoh+checksum blocks (83s+syncs;
+blocks must be gated WHOLE — many probes 'jne fail' against expectations);
+(2) host CE/residual host work (move CE to device / skip val CE in race);
+(3) persistent per-pass workspaces (alloc once, 9.6s + gaps); (4) tiled-mma
+swap at launch sites (grid N/64 x M/64, block 128); (5) batch kv_cache_append
+(393K launches) / question KV machinery in training forward; (6) bf16 the
+remaining f32 matmul sites. Per-pass split (p/w/b marks): fwd+head 2.85s/pass,
+bwd+reduce 6.29s/pass.
