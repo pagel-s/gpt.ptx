@@ -388,3 +388,15 @@ BACKWARD still uses the naive one-warp backward_a/b wmma kernels — tiled
 backward variants are a further win later. dtoh census per macro: the heavy
 per-layer-per-pass probe dtoh's live in 15 RUN_* stage macros (26 sites) + 92
 top-level; FUSE_RACE gates the macro bodies first (max coverage, min edits).
+
+## FUSE_RACE progress (2026-07-09): 5/114 blocks gated, full site map
+-DFUSE_RACE threaded (env FUSE_RACE=1); 5 probe_out->RECORD_* blocks wrapped.
+dtoh site classification (123 total): 71 write_output-feeds, 19 validate
+(cmp/jne fail), 13 checksum->summary, 6 other-checksum, 5 record (DONE),
+7 sample_store (KEEP: feed backward_all_* -> adamw means), 2 adamw_mean_feed
+(KEEP). Remaining work: wrap the 109 skippable blocks class-by-class with
+tight per-class regexes (window-bounded, non-greedy, REVIEW match counts —
+blocks vary; over-greedy wrapping can swallow live code between dtoh and the
+consumer). Validate: RACE K=1 completes + CE plausible; non-RACE build byte-
+unchanged; kloop_verify uses non-RACE (unaffected). Expected: ~800GB/step
+dtoh -> near zero for probe classes; F 243 -> ~120-150s.

@@ -3841,6 +3841,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r11]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
@@ -3856,6 +3857,7 @@ extern adamw_kloop_d_state
     jmp %%ln2_checksum_loop
 %%ln2_checksum_done:
     RECORD_FORWARD_MLP_CHECKSUM 0, frontier_ln2_disabled_output_file, frontier_ln2_enabled_output_file, RMS_PROBE_BYTES
+%endif
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -4021,6 +4023,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_BYTE_COUNT * 8]
@@ -4036,6 +4039,7 @@ extern adamw_kloop_d_state
     jmp %%fc_checksum_loop
 %%fc_checksum_done:
     RECORD_FORWARD_MLP_CHECKSUM 1, frontier_mlp_fc_disabled_output_file, frontier_mlp_fc_enabled_output_file, MLP_PROBE_BYTES
+%endif
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -4067,6 +4071,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r11]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_BYTE_COUNT * 8]
@@ -4082,6 +4087,7 @@ extern adamw_kloop_d_state
     jmp %%activation_checksum_loop
 %%activation_checksum_done:
     RECORD_FORWARD_MLP_CHECKSUM 2, frontier_mlp_activation_disabled_output_file, frontier_mlp_activation_enabled_output_file, MLP_PROBE_BYTES
+%endif
 
     cmp qword [forward_recompute_mode], 0
     jne %%done
@@ -4250,6 +4256,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
@@ -4265,6 +4272,7 @@ extern adamw_kloop_d_state
     jmp %%proj_checksum_loop
 %%proj_checksum_done:
     RECORD_FORWARD_MLP_CHECKSUM 3, frontier_mlp_projection_disabled_output_file, frontier_mlp_projection_enabled_output_file, RMS_PROBE_BYTES
+%endif
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -4299,6 +4307,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES2_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
@@ -4314,6 +4323,7 @@ extern adamw_kloop_d_state
     jmp %%res2_checksum_loop
 %%res2_checksum_done:
     RECORD_FORWARD_MLP_CHECKSUM 4, frontier_res2_disabled_output_file, frontier_res2_enabled_output_file, RMS_PROBE_BYTES
+%endif
 %%done:
 %endmacro
 

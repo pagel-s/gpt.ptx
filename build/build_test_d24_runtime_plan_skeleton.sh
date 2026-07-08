@@ -47,6 +47,11 @@ PY
   if [ "${FUSE_PROFILE:-0}" = "1" ]; then
     FUSE_DEFINES+=("-DFUSE_PROFILE")
   fi
+  if [ "${FUSE_RACE:-0}" = "1" ]; then
+    # race trim: compile out probe dtoh+checksum blocks (verification builds
+    # keep them; correctness is held by the bit-exact kloop_verify harness)
+    FUSE_DEFINES+=("-DFUSE_RACE")
+  fi
   if [ "${FUSE_KLOOP_DUMP:-0}" = "1" ]; then
     # diagnostic: dump step-2 head-end host params at the loop re-entry
     FUSE_DEFINES+=("-DFUSE_KLOOP_DUMP")
