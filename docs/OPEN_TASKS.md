@@ -528,3 +528,18 @@ backward_a one-warp 44.553ms (0.223ms/launch) vs tiled 15.597ms
 12.286ms (0.061ms/launch). Next: wire these into the runtime backward launch
 sites (`grid K/64 x M-or-N/64`, `block 128`) and verify d24 reduced-gradient /
 checkpoint identity on maddog.
+
+## Runtime tiled backward MMA wiring (2026-07-08)
+The d24 runtime now loads `matmul_transb_mma_backward_a_tiled` /
+`matmul_transb_mma_backward_b_tiled` for the bf16 frontier backward branches and
+uses the matching 64x64 launch geometry (`grid ceil(K/64) x ceil(M-or-N/64)`,
+`block.x=128`) at all six backward_a/b sites: macro projection pair, MLP proj
+pair, MLP fc pair, attention-output pair. F32 fallback paths are untouched.
+Verification: local `bash build/build_test_all_ptx.sh` passed. On maddog, a
+clean worktree ran `nanochat_d24_speedrun_seq512` with `D24_FORWARD_BF16=1`,
+`D24_FRONTIER_BF16=1`, `D24_INRUNTIME_REDUCE=1`, `D24_LEAN=1`: first the
+one-warp runtime baseline, then the tiled-backward candidate. The 2.8GB reduced
+gradient, all AdamW handoff means (`x0`, transition scalars, value-stream,
+LM-head), and CE mean were byte-identical (`TILED_BACKWARD_RUNTIME_SEQ512_VERIFIED`).
+Because the optimizers and their inputs are unchanged byte-for-byte, downstream
+checkpoints are unchanged by construction.

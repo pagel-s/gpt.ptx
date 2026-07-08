@@ -1101,8 +1101,8 @@ section .data
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
-    matmul_transb_mma_backward_a_kernel_name db "matmul_transb_mma_backward_a", 0
-    matmul_transb_mma_backward_b_kernel_name db "matmul_transb_mma_backward_b", 0
+    matmul_transb_mma_backward_a_kernel_name db "matmul_transb_mma_backward_a_tiled", 0
+    matmul_transb_mma_backward_b_kernel_name db "matmul_transb_mma_backward_b_tiled", 0
     ce_grad_kernel_name db "softmax_cross_entropy_grad", 0
     ce_loss_rows_kernel_name db "ce_loss_rows", 0
     relu_squared_kernel_name db "relu_squared_f32", 0
@@ -2635,13 +2635,13 @@ extern adamw_kloop_d_state
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_a]
     push 0
@@ -2774,13 +2774,13 @@ extern adamw_kloop_d_state
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_b]
     push 0
@@ -12851,13 +12851,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_a]
     push 0
@@ -12992,13 +12992,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_b]
     push 0
@@ -13231,13 +13231,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_a]
     push 0
@@ -13377,13 +13377,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_b]
     push 0
@@ -13781,13 +13781,13 @@ run_backward_block:
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_a]
     push 0
@@ -13920,13 +13920,13 @@ run_backward_block:
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     mov rdi, [cu_func_matmul_transb_mma_backward_b]
     push 0
