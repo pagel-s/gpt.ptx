@@ -635,8 +635,11 @@ so far.
 
 ## Cumulative measurement at HEAD (2026-07-08, tiled_run config, device 0 Ada)
 seq512 race K=1 wall: 334s (campaign start) -> 283 -> 192/194 -> 130s at
-1f3fab3 (fwd bf16 + all RACE slices; fail-lines 0). ~126 tok/s. K=3 marginal
-measurement in flight (checkpoint writeback amortizes across K).
+1f3fab3 (fwd bf16 + all RACE slices; fail-lines 0). ~126 tok/s.
+K=3 wall: 273s, fail-lines 0 -> MARGINAL STEP = (273-130)/2 = 71.5s
+(~229 tok/s at 16384 tok/step); fixed per-process overhead (staging +
+one-time checkpoint writeback) = ~58.5s, amortizes across K. Campaign
+marginal progression: ~334s/step start -> 71.5s/step = 4.7x.
 
 ## NEXT SLICE MAPPED: backward reload direct-binding (ownership audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
