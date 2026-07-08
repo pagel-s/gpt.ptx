@@ -324,3 +324,21 @@ Until then the tiled-smem mma kernel is benchmarkable standalone
   per pass, 48GB allows it) -> targets the 203s; (3) wire the tiled kernel into
   the runtime launch sites; (4) async/streamed launches. (1)+(2) are the
   orders-of-magnitude items.
+
+## Session 2026-07-08 part 3 (all verified + pushed)
+- **HARD RULE: no nvcc.** All 3 nvcc-generated kernels replaced with hand-written
+  PTX; .cu files deleted; kernels.ptx is 100% hand-authored. The hand-written
+  tiled matmul is 20% FASTER than nvcc's codegen: 0.0611ms at 1024x768x3072
+  (3.1x naive, ~40% of 4080 bf16 peak). Backward pair fixture-verified.
+- **FUSE_PROFILE** phase timers (P<F|A|M> ns lines). Real split of the seq512
+  step: F(fwd/bwd+reduce) ~89%, AdamW ~20-26s, Muon+promote ~4s. The old
+  "203s optimizer" attribution was wrong — optimizers are nearly free.
+- **Persist gate** (skip per-microstep grad-image dtoh+pwrite, ~93GB/step,
+  K-loop only): F 356->284s, marginal step ~334->~308s (bf16). REVERIFIED
+  bit-exact (KLOOP VERIFIED; K=1 also VERIFIED). NOTE: first re-verify gave a
+  false MISMATCH from stale shared d24_* files after seq512 runs — the two
+  profiles share prefix-independent filenames; always rerun cleanly.
+- NEXT (the remaining 284s F): finer FUSE_PROFILE marks inside the pass to
+  split probe-dtoh/checksums vs sync-per-launch vs f32 attention/backward
+  kernels vs CE host loop; then kill the top item. Also: wire the tiled kernel
+  into the runtime's matmul launch sites (grid N/64 x M/64, block 128).
