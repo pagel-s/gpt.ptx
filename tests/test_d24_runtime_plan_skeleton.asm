@@ -2990,6 +2990,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + %3 * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -3020,6 +3021,7 @@ extern adamw_kloop_d_state
 %%frontier_summary:
     mov r12, [forward_loop_index]
     mov [summary_buf + 1013 * 8 + %6 * 8], rbx
+%endif
     inc qword [summary_buf + 1012 * 8]
     inc qword [summary_buf + 1016 * 8]
     cmp r12, FORWARD_RESIDENCY_ROWS - 1
@@ -3076,6 +3078,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + %1 * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -3106,6 +3109,7 @@ extern adamw_kloop_d_state
 %%frontier_summary:
     mov r12, [forward_loop_index]
     mov [summary_buf + 1018 * 8 + %2 * 8], rbx
+%endif
     inc qword [summary_buf + 1017 * 8]
     inc qword [summary_buf + 1020 * 8]
     cmp r12, FORWARD_RESIDENCY_ROWS - 1
@@ -6716,6 +6720,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_probs]
     mov rdx, [all_layer_forward_plan_in + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
@@ -6744,6 +6749,7 @@ generation_reforward:
     mov [summary_buf + 1277 * 8], rax
     mov qword [summary_buf + 1278 * 8], 1
     mov [summary_buf + 1279 * 8], rbx
+%endif
     WRITE_OUTPUT microbatch_probs_output_file, probe_out, [all_layer_forward_plan_in + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
 
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
@@ -6860,6 +6866,7 @@ generation_reforward:
 
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, PROBE_BYTES
@@ -6883,6 +6890,7 @@ generation_reforward:
     mov qword [summary_buf + 29 * 8], PROBE_BYTES
     mov qword [summary_buf + 30 * 8], 1
     mov [summary_buf + 31 * 8], rbx
+%endif
 
     mov rax, [parameter_probe_in + PARAM_PROBE_TOPOLOGY_ROW * 8]
     cmp rax, 0
@@ -6960,6 +6968,7 @@ generation_reforward:
 
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, PROBE_BYTES
@@ -6988,6 +6997,7 @@ generation_reforward:
     mov qword [summary_buf + 37 * 8], PROBE_BYTES
     mov qword [summary_buf + 38 * 8], 1
     mov [summary_buf + 39 * 8], rbx
+%endif
 
     xor r12, r12 ; stage row index
     xor r13, r13 ; staged byte total
@@ -7046,6 +7056,7 @@ generation_reforward:
 
     mov r10, r12
     imul r10, PARAMETER_STAGE_PLAN_ROW_BYTES
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rbx, [parameter_stage_plan_in + r10 + PARAM_PROBE_PARAM_SLOT * 8]
     mov rsi, [d_ptrs + rbx]
@@ -7065,6 +7076,7 @@ generation_reforward:
     xor r15d, eax
     inc rcx
     jmp .parameter_stage_verify_loop
+%endif
 .parameter_stage_verify_done:
     mov rax, [parameter_stage_plan_in + r10 + PARAM_PROBE_VALUES * 8]
     shl rax, 2
@@ -7236,6 +7248,7 @@ generation_reforward:
     add rsp, 8
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, [layer_probe_in + LAYER_PROBE_VALUES * 8]
@@ -7265,6 +7278,7 @@ generation_reforward:
     mov [summary_buf + 51 * 8], rax
     mov rax, [layer_probe_in + LAYER_PROBE_VALUES * 8]
     mov [summary_buf + 52 * 8], rax
+%endif
     mov qword [summary_buf + 53 * 8], 1
     mov [summary_buf + 54 * 8], rbx
     mov rax, [layer_probe_in + LAYER_PROBE_HEAD_COUNT * 8]
@@ -7403,6 +7417,7 @@ generation_reforward:
     add rsp, 8
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, [value_stream_in + VALUE_STREAM_VALUES * 8]
@@ -7431,6 +7446,7 @@ generation_reforward:
     mov [summary_buf + 63 * 8], rax
     mov rax, [value_stream_in + VALUE_STREAM_MODEL_DIM * 8]
     mov [summary_buf + 64 * 8], rax
+%endif
     mov rax, [value_stream_in + VALUE_STREAM_SOURCE_VALUES * 8]
     mov [summary_buf + 65 * 8], rax
     mov rax, [value_stream_in + VALUE_STREAM_SOURCE_BYTE_COUNT * 8]
@@ -7524,6 +7540,8 @@ generation_reforward:
     add rsp, 8
     call cuda_ctx_synchronize
 
+    xor rbx, rbx
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [value_stream_in + VALUE_STREAM_ACCUM_VALUES * 8]
@@ -7531,7 +7549,6 @@ generation_reforward:
     call cuda_memcpy_dtoh
 
     xor rcx, rcx
-    xor rbx, rbx
 .accum_verify_loop:
     cmp rcx, [value_stream_in + VALUE_STREAM_ACCUM_VALUES * 8]
     jge .accum_verify_done
@@ -7557,6 +7574,7 @@ generation_reforward:
     xor ebx, r10d
     inc rcx
     jmp .accum_verify_loop
+%endif
 .accum_verify_done:
     mov rax, [value_stream_in + VALUE_STREAM_ACCUM_ACTIVATION_ROW * 8]
     mov [summary_buf + 76 * 8], rax
@@ -7709,6 +7727,8 @@ generation_reforward:
     add rsp, 8
     call cuda_ctx_synchronize
 
+    xor rbx, rbx
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [value_stream_in + VALUE_STREAM_RESIDUAL_VALUES * 8]
@@ -7716,7 +7736,6 @@ generation_reforward:
     call cuda_memcpy_dtoh
 
     xor rcx, rcx
-    xor rbx, rbx
 .residual_verify_loop:
     cmp rcx, [value_stream_in + VALUE_STREAM_RESIDUAL_VALUES * 8]
     jge .residual_verify_done
@@ -7742,6 +7761,7 @@ generation_reforward:
     xor ebx, r10d
     inc rcx
     jmp .residual_verify_loop
+%endif
 .residual_verify_done:
     mov rax, [value_stream_in + VALUE_STREAM_RESIDUAL_ATTENTION_ROW * 8]
     mov [summary_buf + 92 * 8], rax
@@ -7855,6 +7875,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [value_stream_in + VALUE_STREAM_RMS_BYTE_COUNT * 8]
@@ -7883,6 +7904,7 @@ generation_reforward:
     mov rax, [value_stream_in + VALUE_STREAM_RMS_BYTE_COUNT * 8]
     mov [summary_buf + 114 * 8], rax
     mov qword [summary_buf + 115 * 8], 1
+%endif
     mov [summary_buf + 116 * 8], rbx
     mov rax, [value_stream_in + VALUE_STREAM_RMS_THREAD_COUNT * 8]
     mov [summary_buf + 117 * 8], rax
@@ -10977,6 +10999,7 @@ generation_reforward:
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN1_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r11]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -10997,6 +11020,7 @@ generation_reforward:
 .forward_layer_checksum_done:
     mov [summary_buf + 936 * 8 + r12 * 8], rbx
     inc qword [summary_buf + 935 * 8]
+%endif
 
     RUN_FORWARD_PROJECTION FORWARD_PLAN_Q_PARAM_SLOT, FORWARD_PLAN_Q_OUTPUT_ROW, FORWARD_PLAN_Q_OUTPUT_SLOT, ACT_Q_KIND, attention_q_weight_seed_in, 0, attention_q_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, attention_k_output_file
@@ -11087,6 +11111,7 @@ generation_reforward:
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r15, [layer_forward_plan_in + r13 + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, [forward_value_count]
@@ -11105,6 +11130,7 @@ generation_reforward:
     mov r12, [forward_loop_index]
     mov [summary_buf + 947 * 8 + r12 * 8], rbx
     inc qword [summary_buf + 945 * 8]
+%endif
     jmp .forward_value_residual_done
 
 .forward_value_residual_skip:
