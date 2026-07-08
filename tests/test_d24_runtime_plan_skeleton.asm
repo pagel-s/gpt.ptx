@@ -5750,6 +5750,10 @@ _start:
 .real_workspace_alloc_done:
 
 generation_reforward:
+%ifdef FUSE_PROFILE
+    mov dil, 'p'                        ; pass start
+    call kloop_prof_mark
+%endif
     mov r14, [activation_workspace_plan_in + ACT_TOKENS_ROW * ACTIVATION_WORKSPACE_PLAN_ROW_BYTES + ACT_WORKSPACE_SLOT * 8]
     mov r15, [activation_workspace_plan_in + ACT_TARGETS_ROW * ACTIVATION_WORKSPACE_PLAN_ROW_BYTES + ACT_WORKSPACE_SLOT * 8]
     cmp r14, PTR_TABLE_BYTES
@@ -15074,6 +15078,10 @@ backward_block_complete:
     mov rcx, SUMMARY_VALUES
     rep movsq
 
+%ifdef FUSE_PROFILE
+    mov dil, 'w'                        ; forward+head done, layer backward begins
+    call kloop_prof_mark
+%endif
     mov qword [backward_reverse_current], FORWARD_RESIDENCY_ROWS - 2
 .backward_all_rows_loop:
     mov rax, [backward_reverse_current]
@@ -15207,6 +15215,10 @@ backward_block_complete:
     movss xmm0, [train_ce_loss_sum]
     addss xmm0, [ce_loss_record + 24]
     movss [train_ce_loss_sum], xmm0
+%ifdef FUSE_PROFILE
+    mov dil, 'b'                        ; pass end (backward + reduce folded)
+    call kloop_prof_mark
+%endif
     mov rax, [train_microstep]
     inc rax
     mov [train_microstep], rax
