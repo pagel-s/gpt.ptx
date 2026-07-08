@@ -360,3 +360,23 @@ swap at launch sites (grid N/64 x M/64, block 128); (5) batch kv_cache_append
 (393K launches) / question KV machinery in training forward; (6) bf16 the
 remaining f32 matmul sites. Per-pass split (p/w/b marks): fwd+head 2.85s/pass,
 bwd+reduce 6.29s/pass.
+
+## FUSE_RACE probe-mirror gate — the 83s/800GB item (mapped, ready to build)
+nsys mem: **799.5GB dtoh per seq512 step** (158,619 copies, avg 5MB, max 201MB)
+= 62.6s GPU memcpy + API overhead -> the 83s. dtod (staging/reloads) is only
+1.2s — fine. The runtime has **123 `call cuda_memcpy_dtoh` sites**: 34x
+RMS_PROBE_BYTES, 4x MLP_PROBE, 2x LM_HEAD_LOGIT(67MB), 1x LM_HEAD_SAMPLE(201MB),
+2x QKV_WEIGHT_SAMPLE, ~70 dynamic-size (mov rdx,[...]) — the dynamic per-slice
+ones carry the bulk. PLAN: -DFUSE_RACE gates each probe dtoh BLOCK (the dtoh +
+its dependent checksum/copy/cmp-jne-fail consumers must be skipped together;
+many probes fail-check against expectations). KEEP alive under FUSE_RACE: the
+CE-loss logits dtoh (training loss; later move CE to device), ce_loss_record,
+the 4 AdamW mean-grad accum feeds (adamw_grad_accumulate sources — needed each
+step by the fused AdamW reread), kloop seed-feedback dtoh's, ve-gather dtoh's,
+prof marks. Approach: go site-by-site (123), python-transform where blocks are
+regular; verify with (a) K=1 seq512 run completing + loss identical to
+non-race build, (b) kloop bit-exact verify runs the NON-race build (unaffected).
+Expected: F 284s -> ~100-140s (dtoh 83s + sync share + fewer gaps).
+Then: host-CE + workspace persistence (alloc/free 9.6s + gaps) + kv_append
+batching (393K launches) + bf16 the 4.1s f32 matmul sites; then AMORTIZATION
+(more microsteps/step once per-pass cost is lean).
