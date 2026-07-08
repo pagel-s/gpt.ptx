@@ -2224,6 +2224,7 @@ extern adamw_kloop_d_state
     call cuda_ctx_synchronize
 
     mov r12, [%1 + %7 * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [%1 + ATTN_OUTPUT_VALUES * 8]
@@ -2242,6 +2243,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + %11 * 8], 1
     mov [summary_buf + %12 * 8], rbx
     WRITE_OUTPUT %10, probe_out, RMS_PROBE_BYTES
+%endif
 %endmacro
 
 %macro STREAM_FRONTIER_PARAMETER 1
@@ -2631,6 +2633,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
 %%bwd_a_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [%3]
     mov rdx, RMS_PROBE_BYTES
@@ -2650,6 +2653,7 @@ extern adamw_kloop_d_state
     mov [summary_buf + (%7 + 2) * 8], rbx
     mov qword [summary_buf + (%7 + 3) * 8], 1
     WRITE_OUTPUT %5, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
@@ -3446,16 +3450,20 @@ extern adamw_kloop_d_state
     mov r12, [forward_loop_index]
     cmp r12, FORWARD_RESIDENCY_ROWS - 1
     jne %%kv_cache_dump_done
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_kv_k_cache]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_kv_k_cache_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
+%endif
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_kv_v_cache]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_kv_v_cache_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
+%endif
 %%kv_cache_dump_done:
 
     lea rax, [d_kv_q_token]
@@ -3497,11 +3505,13 @@ extern adamw_kloop_d_state
     mov r12, [forward_loop_index]
     cmp r12, FORWARD_RESIDENCY_ROWS - 1
     jne %%kv_done
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_kv_decode_out]
     mov rdx, D24_HIDDEN_DIM * 4
     call cuda_memcpy_dtoh
     WRITE_OUTPUT %1, probe_out, D24_HIDDEN_DIM * 4
+%endif
 %%kv_done:
 %endmacro
 
@@ -4398,6 +4408,7 @@ extern adamw_kloop_d_state
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_SUCCESSOR_SAVED_HIDDEN_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r10]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
@@ -4421,6 +4432,7 @@ extern adamw_kloop_d_state
     jne %%blend_summary_done
     mov [summary_buf + 1067 * 8], rbx
     WRITE_OUTPUT frontier_transition_blend_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 %%blend_summary_done:
 
     mov r12, [forward_loop_index]
@@ -4536,6 +4548,7 @@ extern adamw_kloop_d_state
     call cuda_ctx_synchronize
 
     mov r12, [%1 + %2 * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [%1 + ROTARY_OUTPUT_VALUES * 8]
@@ -4554,6 +4567,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + %4 * 8], 1
     mov [summary_buf + %5 * 8], rbx
     WRITE_OUTPUT %3, probe_out, RMS_PROBE_BYTES
+%endif
 %endmacro
 
 %macro RUN_ATTENTION_OUTPUT 6
@@ -4687,6 +4701,7 @@ extern adamw_kloop_d_state
     call cuda_ctx_synchronize
 
     mov r12, [%1 + OUTPUT_PROJECTION_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [%1 + OUTPUT_VALUES * 8]
@@ -4705,6 +4720,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + %4 * 8], 1
     mov [summary_buf + (%4 + 1) * 8], rbx
     WRITE_OUTPUT %5, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r12, [%1 + OUTPUT_PROJECTION_SLOT * 8]
     mov r13, [%1 + OUTPUT_RESIDUAL_INPUT_SLOT * 8]
@@ -4735,6 +4751,7 @@ extern adamw_kloop_d_state
     call cuda_ctx_synchronize
 
     mov r14, [%1 + OUTPUT_RES1_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [%1 + OUTPUT_VALUES * 8]
@@ -4753,6 +4770,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + (%4 + 2) * 8], 1
     mov [summary_buf + (%4 + 3) * 8], rbx
     WRITE_OUTPUT %6, probe_out, RMS_PROBE_BYTES
+%endif
 %endmacro
 
 %macro RUN_BLOCK_MLP 9
@@ -4828,6 +4846,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
     mov r12, [%1 + BLOCK_LN2_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [%1 + BLOCK_MODEL_BYTE_COUNT * 8]
@@ -4845,6 +4864,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + %4 * 8], 1
     mov [summary_buf + (%4 + 1) * 8], rbx
     WRITE_OUTPUT %5, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r10, [%1 + BLOCK_FC_PARAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
@@ -4884,6 +4904,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
     mov r12, [%1 + BLOCK_FC_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [%1 + BLOCK_MLP_BYTE_COUNT * 8]
@@ -4901,6 +4922,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + (%4 + 2) * 8], 1
     mov [summary_buf + (%4 + 3) * 8], rbx
     WRITE_OUTPUT %6, probe_out, MLP_PROBE_BYTES
+%endif
 
     mov r12, [%1 + BLOCK_FC_OUTPUT_SLOT * 8]
     mov r13, [%1 + BLOCK_ACTIVATION_OUTPUT_SLOT * 8]
@@ -4926,6 +4948,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
     mov r13, [%1 + BLOCK_ACTIVATION_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r13]
     mov rdx, [%1 + BLOCK_MLP_BYTE_COUNT * 8]
@@ -4943,6 +4966,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + (%4 + 4) * 8], 1
     mov [summary_buf + (%4 + 5) * 8], rbx
     WRITE_OUTPUT %7, probe_out, MLP_PROBE_BYTES
+%endif
 
     mov r10, [%1 + BLOCK_PROJ_PARAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
@@ -4982,6 +5006,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
     mov r12, [%1 + BLOCK_PROJ_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [%1 + BLOCK_MODEL_BYTE_COUNT * 8]
@@ -4999,6 +5024,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + (%4 + 6) * 8], 1
     mov [summary_buf + (%4 + 7) * 8], rbx
     WRITE_OUTPUT %8, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r12, [%1 + BLOCK_PROJ_OUTPUT_SLOT * 8]
     mov r13, [%1 + BLOCK_RES1_INPUT_SLOT * 8]
@@ -5027,6 +5053,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
     mov r14, [%1 + BLOCK_RES2_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [%1 + BLOCK_MODEL_BYTE_COUNT * 8]
@@ -5044,6 +5071,7 @@ extern adamw_kloop_d_state
     mov qword [summary_buf + (%4 + 8) * 8], 1
     mov [summary_buf + (%4 + 9) * 8], rbx
     WRITE_OUTPUT %9, probe_out, RMS_PROBE_BYTES
+%endif
 %endmacro
 
 _start:
@@ -6167,11 +6195,13 @@ generation_reforward:
 
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_SAVED_HIDDEN_SLOT * 8]
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_LN1_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r11]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT microbatch_embedding_norm_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     xor rcx, rcx
     xor rbx, rbx
 .embedding_norm_sample_xor_loop:
@@ -6253,11 +6283,13 @@ generation_reforward:
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_Q_PARAM_SLOT * 8]
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_LN1_SLOT * 8]
     mov r14, [all_layer_forward_plan_in + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT microbatch_q_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     xor rcx, rcx
     xor rbx, rbx
 .embedding_q_sample_xor_loop:
@@ -6334,11 +6366,13 @@ generation_reforward:
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_K_PARAM_SLOT * 8]
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_LN1_SLOT * 8]
     mov r14, [all_layer_forward_plan_in + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT microbatch_k_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     xor rcx, rcx
     xor rbx, rbx
 .embedding_k_sample_xor_loop:
@@ -6415,11 +6449,13 @@ generation_reforward:
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_V_PARAM_SLOT * 8]
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_LN1_SLOT * 8]
     mov r14, [all_layer_forward_plan_in + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT microbatch_v_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     xor rcx, rcx
     xor rbx, rbx
 .embedding_v_sample_xor_loop:
@@ -7991,6 +8027,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r12, [value_stream_in + VALUE_STREAM_MLP_FC_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, MLP_PROBE_BYTES
@@ -8007,6 +8044,7 @@ generation_reforward:
 .mlp_fc_checksum_done:
     mov [summary_buf + 138 * 8], rbx
     WRITE_OUTPUT mlp_fc_output_file, probe_out, MLP_PROBE_BYTES
+%endif
 
     mov r12, [value_stream_in + VALUE_STREAM_MLP_FC_OUTPUT_SLOT * 8]
     mov r13, [value_stream_in + VALUE_STREAM_MLP_ACTIVATION_OUTPUT_SLOT * 8]
@@ -8038,6 +8076,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r13, [value_stream_in + VALUE_STREAM_MLP_ACTIVATION_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r13]
     mov rdx, MLP_PROBE_BYTES
@@ -8054,6 +8093,7 @@ generation_reforward:
 .mlp_activation_checksum_done:
     mov [summary_buf + 142 * 8], rbx
     WRITE_OUTPUT mlp_activation_output_file, probe_out, MLP_PROBE_BYTES
+%endif
 
     mov rax, [value_stream_in + VALUE_STREAM_MLP_FC_TOPOLOGY_ROW * 8]
     mov [summary_buf + 122 * 8], rax
@@ -8225,6 +8265,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r12, [value_stream_in + VALUE_STREAM_MLP_PROJ_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [value_stream_in + VALUE_STREAM_MLP_PROJ_OUTPUT_VALUES * 8]
@@ -8242,6 +8283,7 @@ generation_reforward:
 .mlp_proj_checksum_done:
     mov [summary_buf + 164 * 8], rbx
     WRITE_OUTPUT mlp_proj_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r12, [value_stream_in + VALUE_STREAM_MLP_PROJ_OUTPUT_SLOT * 8]
     mov r13, [value_stream_in + VALUE_STREAM_MLP_RESIDUAL_INPUT_SLOT * 8]
@@ -8272,6 +8314,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r14, [value_stream_in + VALUE_STREAM_MLP_RES2_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [value_stream_in + VALUE_STREAM_MLP_PROJ_OUTPUT_VALUES * 8]
@@ -8289,6 +8332,7 @@ generation_reforward:
 .res2_checksum_done:
     mov [summary_buf + 168 * 8], rbx
     WRITE_OUTPUT res2_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rax, [value_stream_in + VALUE_STREAM_MLP_PROJ_TOPOLOGY_ROW * 8]
     mov [summary_buf + 146 * 8], rax
@@ -8466,6 +8510,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r14, [interlayer_probe_in + INTERLAYER_BLEND_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [interlayer_probe_in + INTERLAYER_BYTE_COUNT * 8]
@@ -8482,6 +8527,7 @@ generation_reforward:
 .interlayer_blend_checksum_done:
     mov [summary_buf + 203 * 8], rbx
     WRITE_OUTPUT interlayer_blend_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r15, [interlayer_probe_in + INTERLAYER_NORM_OUTPUT_SLOT * 8]
     mov rax, [interlayer_probe_in + INTERLAYER_NORM_OUTPUT_ROW * 8]
@@ -8523,6 +8569,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r15, [interlayer_probe_in + INTERLAYER_NORM_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, [interlayer_probe_in + INTERLAYER_BYTE_COUNT * 8]
@@ -8539,6 +8586,7 @@ generation_reforward:
 .interlayer_norm_checksum_done:
     mov [summary_buf + 205 * 8], rbx
     WRITE_OUTPUT interlayer_norm_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     xor rcx, rcx
 .interlayer_summary_copy_loop:
@@ -8822,6 +8870,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_scores]
     mov rdx, [attention_score_in + SCORE_PROBE_BYTE_COUNT * 8]
@@ -8839,6 +8888,7 @@ generation_reforward:
     mov qword [summary_buf + 287 * 8], 1
     mov [summary_buf + 288 * 8], rbx
     WRITE_OUTPUT attention_scores_output_file, probe_out, [attention_score_in + SCORE_PROBE_BYTE_COUNT * 8]
+%endif
 
     mov rax, [attention_value_in + VALUE_LAYER_IDX * 8]
     cmp rax, [attention_score_in + SCORE_LAYER_IDX * 8]
@@ -8970,6 +9020,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_probs]
     mov rdx, [attention_value_in + VALUE_PROBS_PROBE_BYTE_COUNT * 8]
@@ -8987,6 +9038,7 @@ generation_reforward:
     mov qword [summary_buf + 317 * 8], 1
     mov [summary_buf + 318 * 8], rbx
     WRITE_OUTPUT attention_probs_output_file, probe_out, [attention_value_in + VALUE_PROBS_PROBE_BYTE_COUNT * 8]
+%endif
 
     mov r13, [attention_value_in + VALUE_V_OUTPUT_SLOT * 8]
     mov r14, [attention_value_in + VALUE_ATTN_OUTPUT_SLOT * 8]
@@ -9021,6 +9073,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [attention_value_in + VALUE_OUTPUT_BYTE_COUNT * 8]
@@ -9038,6 +9091,7 @@ generation_reforward:
     mov qword [summary_buf + 319 * 8], 1
     mov [summary_buf + 320 * 8], rbx
     WRITE_OUTPUT attention_value_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rdi, [d_attention_probs]
     call cuda_mem_free
@@ -9111,6 +9165,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_probs]
     mov rdx, [layer3_attention_value_in + VALUE_PROBS_PROBE_BYTE_COUNT * 8]
@@ -9128,6 +9183,7 @@ generation_reforward:
     mov qword [summary_buf + 579 * 8], 1
     mov [summary_buf + 580 * 8], rbx
     WRITE_OUTPUT layer3_probs_output_file, probe_out, [layer3_attention_value_in + VALUE_PROBS_PROBE_BYTE_COUNT * 8]
+%endif
 
     mov r13, [layer3_attention_value_in + VALUE_V_OUTPUT_SLOT * 8]
     mov r14, [layer3_attention_value_in + VALUE_ATTN_OUTPUT_SLOT * 8]
@@ -9163,6 +9219,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r14, [layer3_attention_value_in + VALUE_ATTN_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [layer3_attention_value_in + VALUE_OUTPUT_BYTE_COUNT * 8]
@@ -9180,6 +9237,7 @@ generation_reforward:
     mov qword [summary_buf + 581 * 8], 1
     mov [summary_buf + 582 * 8], rbx
     WRITE_OUTPUT layer3_attention_value_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rdi, [d_attention_probs]
     call cuda_mem_free
@@ -9316,6 +9374,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [attention_output_in + OUTPUT_VALUES * 8]
@@ -9334,6 +9393,7 @@ generation_reforward:
     mov qword [summary_buf + 345 * 8], 1
     mov [summary_buf + 346 * 8], rbx
     WRITE_OUTPUT attention_output_projection_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r13, [attention_output_in + OUTPUT_RESIDUAL_INPUT_SLOT * 8]
     mov r14, [attention_output_in + OUTPUT_RES1_SLOT * 8]
@@ -9362,6 +9422,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [attention_output_in + OUTPUT_VALUES * 8]
@@ -9380,6 +9441,7 @@ generation_reforward:
     mov qword [summary_buf + 347 * 8], 1
     mov [summary_buf + 348 * 8], rbx
     WRITE_OUTPUT layer2_res1_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rax, [block_mlp_in + BLOCK_LAYER_IDX * 8]
     cmp rax, [attention_output_in + OUTPUT_LAYER_IDX * 8]
@@ -9462,6 +9524,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
     mov r12, [block_mlp_in + BLOCK_LN2_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [block_mlp_in + BLOCK_MODEL_BYTE_COUNT * 8]
@@ -9479,6 +9542,7 @@ generation_reforward:
     mov qword [summary_buf + 393 * 8], 1
     mov [summary_buf + 394 * 8], rbx
     WRITE_OUTPUT layer2_ln2_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r10, [block_mlp_in + BLOCK_FC_PARAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
@@ -9518,6 +9582,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
     mov r12, [block_mlp_in + BLOCK_FC_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [block_mlp_in + BLOCK_MLP_BYTE_COUNT * 8]
@@ -9535,6 +9600,7 @@ generation_reforward:
     mov qword [summary_buf + 395 * 8], 1
     mov [summary_buf + 396 * 8], rbx
     WRITE_OUTPUT layer2_mlp_fc_output_file, probe_out, MLP_PROBE_BYTES
+%endif
 
     mov r12, [block_mlp_in + BLOCK_FC_OUTPUT_SLOT * 8]
     mov r13, [block_mlp_in + BLOCK_ACTIVATION_OUTPUT_SLOT * 8]
@@ -9560,6 +9626,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
     mov r13, [block_mlp_in + BLOCK_ACTIVATION_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r13]
     mov rdx, [block_mlp_in + BLOCK_MLP_BYTE_COUNT * 8]
@@ -9577,6 +9644,7 @@ generation_reforward:
     mov qword [summary_buf + 397 * 8], 1
     mov [summary_buf + 398 * 8], rbx
     WRITE_OUTPUT layer2_mlp_activation_output_file, probe_out, MLP_PROBE_BYTES
+%endif
 
     mov r10, [block_mlp_in + BLOCK_PROJ_PARAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
@@ -9616,6 +9684,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
     mov r12, [block_mlp_in + BLOCK_PROJ_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, [block_mlp_in + BLOCK_MODEL_BYTE_COUNT * 8]
@@ -9633,6 +9702,7 @@ generation_reforward:
     mov qword [summary_buf + 399 * 8], 1
     mov [summary_buf + 400 * 8], rbx
     WRITE_OUTPUT layer2_mlp_proj_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r12, [block_mlp_in + BLOCK_PROJ_OUTPUT_SLOT * 8]
     mov r13, [block_mlp_in + BLOCK_RES1_INPUT_SLOT * 8]
@@ -9661,6 +9731,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
     mov r14, [block_mlp_in + BLOCK_RES2_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r14]
     mov rdx, [block_mlp_in + BLOCK_MODEL_BYTE_COUNT * 8]
@@ -9678,6 +9749,7 @@ generation_reforward:
     mov qword [summary_buf + 401 * 8], 1
     mov [summary_buf + 402 * 8], rbx
     WRITE_OUTPUT layer2_res2_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rax, [block_transition_in + INTERLAYER_SOURCE_LAYER_IDX * 8]
     cmp rax, [block_mlp_in + BLOCK_LAYER_IDX * 8]
@@ -9811,6 +9883,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r15, [block_transition_in + INTERLAYER_BLEND_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, [block_transition_in + INTERLAYER_BYTE_COUNT * 8]
@@ -9828,6 +9901,7 @@ generation_reforward:
     mov qword [summary_buf + 433 * 8], 1
     mov [summary_buf + 434 * 8], rbx
     WRITE_OUTPUT layer3_blend_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r14, [block_transition_in + INTERLAYER_BLEND_OUTPUT_SLOT * 8]
     mov r15, [block_transition_in + INTERLAYER_NORM_OUTPUT_SLOT * 8]
@@ -9870,6 +9944,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r15, [block_transition_in + INTERLAYER_NORM_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, [block_transition_in + INTERLAYER_BYTE_COUNT * 8]
@@ -9887,6 +9962,7 @@ generation_reforward:
     mov qword [summary_buf + 435 * 8], 1
     mov [summary_buf + 436 * 8], rbx
     WRITE_OUTPUT layer3_ln1_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     xor rcx, rcx
 .block_transition_summary_copy_loop:
@@ -10108,6 +10184,7 @@ generation_reforward:
     call cuda_ctx_synchronize
 
     mov r13, [layer3_value_residual_in + VR_V_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r13]
     mov rdx, [layer3_value_residual_in + VR_STREAM_BYTE_COUNT * 8]
@@ -10125,6 +10202,7 @@ generation_reforward:
     mov qword [summary_buf + 504 * 8], 1
     mov [summary_buf + 505 * 8], rbx
     WRITE_OUTPUT layer3_v_residual_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rax, [layer3_rotary_qk_in + ROTARY_LAYER_IDX * 8]
     cmp rax, [layer3_attention_projection_in + ATTN_LAYER_IDX * 8]
@@ -10288,6 +10366,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_scores]
     mov rdx, [layer3_attention_score_in + SCORE_PROBE_BYTE_COUNT * 8]
@@ -10305,6 +10384,7 @@ generation_reforward:
     mov qword [summary_buf + 549 * 8], 1
     mov [summary_buf + 550 * 8], rbx
     WRITE_OUTPUT layer3_scores_output_file, probe_out, [layer3_attention_score_in + SCORE_PROBE_BYTE_COUNT * 8]
+%endif
 
     call .layer3_value_stage
 
@@ -11346,6 +11426,7 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_frontier_norm]
     mov rdx, [summary_buf + 1007 * 8]
@@ -11369,6 +11450,7 @@ generation_reforward:
     inc qword [summary_buf + 1008 * 8]
     inc qword [summary_buf + 1010 * 8]
     WRITE_OUTPUT frontier_norm_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 .frontier_chained_input_ready:
     mov r12, [summary_buf + 1001 * 8]
     mov [forward_loop_index], r12
@@ -11466,6 +11548,7 @@ generation_reforward:
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r15, [layer_forward_plan_in + r13 + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
@@ -11485,6 +11568,7 @@ generation_reforward:
     jne .frontier_value_residual_enabled
     mov [summary_buf + 1030 * 8], rbx
     WRITE_OUTPUT frontier_v_disabled_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     jmp .frontier_value_residual_matched
 .frontier_value_residual_enabled:
     mov [summary_buf + 1031 * 8], rbx
@@ -11936,11 +12020,13 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_lm_head_dres2]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT lm_head_dres2_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     lea rax, [frontier_ptrs + 1 * 8]
     mov [kernel_args + 0 * 8], rax
@@ -12217,16 +12303,20 @@ recompute_backward_row:
     mov r14, [backward_residency_offset]
     mov rbx, [forward_residency_plan_in + r14 + FRONTIER_CURRENT_HIDDEN_PHYSICAL_ID * 8]
     add rbx, 7
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [frontier_ptrs + rbx * 8]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_hidden_output_file, probe_out, RMS_PROBE_BYTES
+%endif
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_frontier_norm]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_ln1_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     RELOAD_BACKWARD_PARAMETER 0, 0
     RELOAD_BACKWARD_PARAMETER 1, 1
@@ -12237,11 +12327,13 @@ recompute_backward_row:
 
     mov r13, [backward_forward_plan_offset]
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r10]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_q_projected_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rdi, [d_rotary_cos]
     lea rsi, [rotary_cos_seed_in]
@@ -12257,22 +12349,28 @@ recompute_backward_row:
     RUN_FORWARD_SCORE attention_scores_output_file
     mov r13, [backward_forward_plan_offset]
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r10]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_q_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r10]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_k_output_file, probe_out, RMS_PROBE_BYTES
+%endif
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_scores]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_scores_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
+%endif
 
     mov r13, [backward_forward_plan_offset]
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
@@ -12328,16 +12426,20 @@ recompute_backward_row:
 
     mov r13, [backward_forward_plan_offset]
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r10]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_v_output_file, probe_out, RMS_PROBE_BYTES
+%endif
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_probs]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_recompute_probs_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
+%endif
 
     RELOAD_BACKWARD_PARAMETER 3, 3
     RUN_FORWARD_ATTENTION_OUTPUT
@@ -12648,6 +12750,7 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 .mlpproj_bwd_a_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_mlp_activation]
     mov rdx, MLP_PROBE_BYTES
@@ -12666,6 +12769,7 @@ run_backward_block:
     mov qword [summary_buf + 1078 * 8], 1
     mov [summary_buf + 1079 * 8], rbx
     WRITE_OUTPUT frontier_backward_mlp_output_file, probe_out, MLP_PROBE_BYTES
+%endif
 
     lea rax, [frontier_ptrs + 2 * 8]
     mov [kernel_args + 0 * 8], rax
@@ -12864,6 +12968,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_mlp_activation]
     mov rdx, MLP_PROBE_BYTES
@@ -12883,6 +12988,7 @@ run_backward_block:
     mov [summary_buf + 1087 * 8], rbx
     mov qword [summary_buf + 1088 * 8], 1
     WRITE_OUTPUT frontier_backward_mlp_fc_output_file, probe_out, MLP_PROBE_BYTES
+%endif
 
     lea rdi, [d_backward_ln2]
     mov rsi, RMS_PROBE_BYTES
@@ -13026,6 +13132,7 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 .mlpfc_bwd_a_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_ln2]
     mov rdx, RMS_PROBE_BYTES
@@ -13045,6 +13152,7 @@ run_backward_block:
     mov [summary_buf + 1091 * 8], rbx
     mov qword [summary_buf + 1092 * 8], 1
     WRITE_OUTPUT frontier_backward_ln2_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     ; FC parameter gradient into the generated terminal scratch slot.
     mov r13, [backward_forward_plan_offset]
@@ -13242,6 +13350,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_ln2]
     mov rdx, RMS_PROBE_BYTES
@@ -13261,6 +13370,7 @@ run_backward_block:
     mov [summary_buf + 1099 * 8], rbx
     mov qword [summary_buf + 1100 * 8], 2
     WRITE_OUTPUT frontier_backward_res1_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     ; Recompute terminal LN1 from the retained hidden ping-pong row.
     mov r13, [backward_forward_plan_offset]
@@ -13409,6 +13519,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [frontier_ptrs + 4 * 8]
     mov rdx, RMS_PROBE_BYTES
@@ -13428,6 +13539,7 @@ run_backward_block:
     mov [summary_buf + 1103 * 8], rbx
     mov qword [summary_buf + 1104 * 8], 3
     WRITE_OUTPUT frontier_backward_attention_recompute_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     ; Reload output projection and differentiate it in both directions.
     RELOAD_BACKWARD_PARAMETER 3, 3
@@ -13568,6 +13680,7 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 .attnout_bwd_a_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_attention]
     mov rdx, RMS_PROBE_BYTES
@@ -13587,6 +13700,7 @@ run_backward_block:
     mov [summary_buf + 1107 * 8], rbx
     mov qword [summary_buf + 1108 * 8], 1
     WRITE_OUTPUT frontier_backward_attention_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [frontier_ptrs + 4 * 8]
@@ -13774,6 +13888,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_probs]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
@@ -13794,6 +13909,7 @@ run_backward_block:
     mov [summary_buf + 1115 * 8], rbx
     mov qword [summary_buf + 1116 * 8], 1
     WRITE_OUTPUT frontier_backward_probs_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_probs]
@@ -13829,6 +13945,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_v]
     mov rdx, RMS_PROBE_BYTES
@@ -13848,6 +13965,7 @@ run_backward_block:
     mov [summary_buf + 1119 * 8], rbx
     mov qword [summary_buf + 1120 * 8], 1
     WRITE_OUTPUT frontier_backward_v_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     ; Softmax backward followed by exact sliding-window causal scale routing.
     mov r13, [backward_forward_plan_offset]
@@ -13910,6 +14028,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_attention_scores]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
@@ -13930,6 +14049,7 @@ run_backward_block:
     mov [summary_buf + 1123 * 8], rbx
     mov qword [summary_buf + 1124 * 8], 2
     WRITE_OUTPUT frontier_backward_scores_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
+%endif
 
     mov rdi, [d_backward_probs]
     call cuda_mem_free
@@ -14109,6 +14229,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_q]
     mov rdx, RMS_PROBE_BYTES
@@ -14128,6 +14249,7 @@ run_backward_block:
     mov [summary_buf + 1127 * 8], rbx
     mov qword [summary_buf + 1128 * 8], 1
     WRITE_OUTPUT frontier_backward_q_rotary_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
@@ -14163,6 +14285,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_k]
     mov rdx, RMS_PROBE_BYTES
@@ -14182,6 +14305,7 @@ run_backward_block:
     mov [summary_buf + 1131 * 8], rbx
     mov qword [summary_buf + 1132 * 8], 1
     WRITE_OUTPUT frontier_backward_k_rotary_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     ; Recompute pre-rotary projections, then route gradients through rotary RMSNorm.
     mov r13, [backward_forward_plan_offset]
@@ -14280,6 +14404,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_q]
     mov rdx, RMS_PROBE_BYTES
@@ -14299,6 +14424,7 @@ run_backward_block:
     mov [summary_buf + 1135 * 8], rbx
     mov qword [summary_buf + 1136 * 8], 1
     WRITE_OUTPUT frontier_backward_q_projection_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [frontier_ptrs + 3 * 8]
@@ -14336,6 +14462,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_k]
     mov rdx, RMS_PROBE_BYTES
@@ -14355,6 +14482,7 @@ run_backward_block:
     mov [summary_buf + 1139 * 8], rbx
     mov qword [summary_buf + 1140 * 8], 1
     WRITE_OUTPUT frontier_backward_k_projection_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     ; Route Q/K/V projection gradients through one reusable parameter scratch.
     lea rdi, [d_backward_ln1]
@@ -14429,6 +14557,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_ln1]
     mov rdx, RMS_PROBE_BYTES
@@ -14448,6 +14577,7 @@ run_backward_block:
     mov [summary_buf + 1167 * 8], rbx
     mov qword [summary_buf + 1168 * 8], 3
     WRITE_OUTPUT frontier_backward_qkv_ln1_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
@@ -14526,6 +14656,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_gate_logits]
     mov rdx, BACKWARD_GATE_LOGIT_BYTES
@@ -14545,6 +14676,7 @@ run_backward_block:
     mov [summary_buf + 1171 * 8], rbx
     mov qword [summary_buf + 1172 * 8], 1
     WRITE_OUTPUT frontier_backward_gate_logits_output_file, probe_out, BACKWARD_GATE_LOGIT_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_backward_gate_logits]
@@ -14579,6 +14711,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_gate_ln1]
     mov rdx, RMS_PROBE_BYTES
@@ -14598,6 +14731,7 @@ run_backward_block:
     mov [summary_buf + 1175 * 8], rbx
     mov qword [summary_buf + 1176 * 8], 1
     WRITE_OUTPUT frontier_backward_gate_ln1_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
@@ -14736,6 +14870,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_ln1]
     mov rdx, RMS_PROBE_BYTES
@@ -14755,6 +14890,7 @@ run_backward_block:
     mov [summary_buf + 1187 * 8], rbx
     mov qword [summary_buf + 1188 * 8], 1
     WRITE_OUTPUT frontier_backward_attention_ln1_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov rdi, [d_backward_value_stream]
     call cuda_mem_free
@@ -14825,6 +14961,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_ln1]
     mov rdx, RMS_PROBE_BYTES
@@ -14844,6 +14981,7 @@ run_backward_block:
     mov [summary_buf + 1191 * 8], rbx
     mov qword [summary_buf + 1192 * 8], 1
     WRITE_OUTPUT frontier_backward_hidden_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     add rsp, 8
     ret
 
@@ -14896,6 +15034,7 @@ backward_block_complete:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_transition_res2]
     mov rdx, RMS_PROBE_BYTES
@@ -14915,7 +15054,9 @@ backward_block_complete:
     mov [summary_buf + 1195 * 8], rbx
     mov qword [summary_buf + 1196 * 8], 1
     WRITE_OUTPUT frontier_backward_transition_res2_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_transition_x0]
     mov rdx, RMS_PROBE_BYTES
@@ -14935,6 +15076,7 @@ backward_block_complete:
     mov [summary_buf + 1199 * 8], rbx
     mov qword [summary_buf + 1200 * 8], 1
     WRITE_OUTPUT frontier_backward_transition_x0_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     mov r14, [backward_residency_offset]
     mov rbx, [forward_residency_plan_in + r14 + FRONTIER_CURRENT_HIDDEN_PHYSICAL_ID * 8]
@@ -14970,6 +15112,7 @@ backward_block_complete:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_transition_scalars]
     mov rdx, 8
@@ -14981,6 +15124,7 @@ backward_block_complete:
     mov [summary_buf + 1203 * 8], rax
     mov qword [summary_buf + 1204 * 8], 1
     WRITE_OUTPUT frontier_backward_transition_scalars_output_file, probe_out, 8
+%endif
     mov rax, [probe_out]
     mov [backward_transition_scalar_host + (FORWARD_RESIDENCY_ROWS - 2) * 8], rax
 
@@ -15076,11 +15220,13 @@ backward_block_complete:
     mov qword [suppress_output], 1
     call run_backward_block
     mov qword [suppress_output], 0
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_ln1]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_row22_hidden_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     mov qword [suppress_output], 1
 
     cld
@@ -15169,11 +15315,13 @@ backward_block_complete:
     call cuda_ctx_synchronize
 
     mov qword [suppress_output], 0
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_x0_accum]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT frontier_backward_x0_output_file, probe_out, RMS_PROBE_BYTES
+%endif
     WRITE_OUTPUT frontier_backward_all_transition_scalars_output_file, backward_transition_scalar_host, BACKWARD_TRANSITION_SCALAR_BYTES
     cmp qword [train_microstep_count], 1
     je .adamw_grads_accumulated
