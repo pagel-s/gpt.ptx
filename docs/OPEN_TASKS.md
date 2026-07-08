@@ -543,3 +543,26 @@ gradient, all AdamW handoff means (`x0`, transition scalars, value-stream,
 LM-head), and CE mean were byte-identical (`TILED_BACKWARD_RUNTIME_SEQ512_VERIFIED`).
 Because the optimizers and their inputs are unchanged byte-for-byte, downstream
 checkpoints are unchanged by construction.
+
+## RACE backward workspace persistence (2026-07-08)
+Under `FUSE_RACE`, row-local backward scratch now allocates once and persists
+across the step's backward rows/microsteps, then is freed before reduce/optimizer
+handoff. Persisted buffers are only true scratch/gradient workspaces
+(`d_backward_mlp_activation`, MLP/FC/output/projection weight-gradient scratch,
+LN/attention/QKV/probs/value-gate scratch). Ownership handoff buffers remain
+per-pass/per-row (`d_backward_res2`, `d_backward_transition_*`,
+`d_backward_x0_accum`) to avoid aliasing semantic gradients.
+
+Verification: local non-RACE `bash build/build_test_d24_runtime_plan_skeleton.sh`
+passed (`runtime_train_ce_loss_mean=68.989494`), local
+`bash build/build_test_all_ptx.sh` passed, and a local RACE fused-runtime object
+set compiled+linked. On maddog, a clean worktree compared origin `5c12eb5`
+against the candidate at `nanochat_d24_speedrun_seq512` with
+`D24_FORWARD_BF16=1`, `D24_FRONTIER_BF16=1`, `D24_INRUNTIME_REDUCE=1`,
+`D24_LEAN=1`, `FUSE_KLOOP=1`, `FUSE_RACE=1`, `FUSE_PROFILE=1`. The verifier
+linked the standalone runtime with an `adamw_kloop_d_state` data stub so it
+exercised forward/backward/reduce and emitted handoff artifacts without writing
+the 25GB optimizer checkpoints. Baseline runtime elapsed 88.92s; candidate
+elapsed 81.93s. SHA-256/cmp matched for the 2.8GB reduced gradient, x0 mean,
+transition-scalar mean, value-stream mean, LM-head mean, and CE mean
+(`BACKWARD_WORKSPACE_RACE_SEQ512_VERIFIED`).

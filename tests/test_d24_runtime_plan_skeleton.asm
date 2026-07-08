@@ -2122,6 +2122,38 @@ extern adamw_kloop_d_state
     mov qword [%1], 0
 %endmacro
 
+%macro FREE_DEVICE_PTR_IF_ALLOCATED 1
+    cmp qword [%1], 0
+    je %%done
+    FREE_DEVICE_PTR %1
+%%done:
+%endmacro
+
+%macro FREE_DEVICE_PTR_UNLESS_RACE 1
+%ifndef FUSE_RACE
+    FREE_DEVICE_PTR %1
+%endif
+%endmacro
+
+%macro FREE_DEVICE_PTR_IF_RACE 1
+%ifdef FUSE_RACE
+    FREE_DEVICE_PTR_IF_ALLOCATED %1
+%endif
+%endmacro
+
+%macro ALLOC_ONCE_DEVICE_PTR 2
+%ifdef FUSE_RACE
+    cmp qword [%1], 0
+    jne %%done
+%endif
+    lea rdi, [%1]
+    mov rsi, %2
+    call cuda_mem_alloc
+    cmp qword [%1], 0
+    je fail
+%%done:
+%endmacro
+
 %ifdef FUSE_KLOOP
 ; Zero an f32 accumulator buffer (%1 = label, %2 = value count) so each outer
 ; training step re-accumulates the AdamW-side gradient means from scratch.
@@ -12753,17 +12785,9 @@ run_backward_transition:
 
 run_backward_block:
     sub rsp, 8
-    lea rdi, [d_backward_mlp_activation]
-    mov rsi, MLP_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_mlp_activation], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_mlp_activation, MLP_PROBE_BYTES
     mov r13, [backward_forward_plan_offset]
-    lea rdi, [d_backward_mlp_weight]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_WEIGHT_BYTE_COUNT * 8]
-    call cuda_mem_alloc
-    cmp qword [d_backward_mlp_weight], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_mlp_weight, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_WEIGHT_BYTE_COUNT * 8]
     mov r10, [backward_plan_offset]
     mov rax, [backward_plan_in + r10 + BACKWARD_PLAN_MLP_PROJ_SCRATCH_SLOT * 8]
     mov rbx, [d_backward_mlp_weight]
@@ -13130,17 +13154,9 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_mlp_fc_output_file, probe_out, MLP_PROBE_BYTES
 %endif
 
-    lea rdi, [d_backward_ln2]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_ln2], 0
-    je fail
-    lea rdi, [d_backward_mlp_fc_weight]
     mov r13, [backward_forward_plan_offset]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_WEIGHT_BYTE_COUNT * 8]
-    call cuda_mem_alloc
-    cmp qword [d_backward_mlp_fc_weight], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_ln2, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_mlp_fc_weight, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_WEIGHT_BYTE_COUNT * 8]
     mov r10, [backward_plan_offset]
     mov rax, [backward_plan_in + r10 + BACKWARD_PLAN_MLP_FC_SCRATCH_SLOT * 8]
     mov rbx, [d_backward_mlp_fc_weight]
@@ -13683,17 +13699,9 @@ run_backward_block:
 
     ; Reload output projection and differentiate it in both directions.
     RELOAD_BACKWARD_PARAMETER 3, 3
-    lea rdi, [d_backward_attention]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_attention], 0
-    je fail
-    lea rdi, [d_backward_output_weight]
     mov r13, [backward_forward_plan_offset]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_WEIGHT_BYTE_COUNT * 8]
-    call cuda_mem_alloc
-    cmp qword [d_backward_output_weight], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_attention, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_output_weight, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_WEIGHT_BYTE_COUNT * 8]
     mov r10, [backward_plan_offset]
     mov rax, [backward_plan_in + r10 + BACKWARD_PLAN_PROJ_SCRATCH_SLOT * 8]
     mov rbx, [d_backward_output_weight]
@@ -13982,17 +13990,9 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_output_weight_file, probe_out, QKV_WEIGHT_SAMPLE_BYTES
 
     ; Differentiate token-major attention aggregation without layout transposes.
-    lea rdi, [d_backward_probs]
     mov r13, [backward_forward_plan_offset]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
-    call cuda_mem_alloc
-    cmp qword [d_backward_probs], 0
-    je fail
-    lea rdi, [d_backward_v]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_v], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_probs, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
+    ALLOC_ONCE_DEVICE_PTR d_backward_v, RMS_PROBE_BYTES
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_backward_attention]
@@ -14191,9 +14191,7 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_scores_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
 %endif
 
-    mov rdi, [d_backward_probs]
-    call cuda_mem_free
-    mov qword [d_backward_probs], 0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_probs
 
     ; Recompute terminal rotary-normalized Q/K from retained LN1.
     RELOAD_BACKWARD_PARAMETER 0, 0
@@ -14324,16 +14322,8 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 
-    lea rdi, [d_backward_q]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_q], 0
-    je fail
-    lea rdi, [d_backward_k]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_k], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_q, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_k, RMS_PROBE_BYTES
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
@@ -14625,22 +14615,10 @@ run_backward_block:
 %endif
 
     ; Route Q/K/V projection gradients through one reusable parameter scratch.
-    lea rdi, [d_backward_ln1]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_ln1], 0
-    je fail
-    lea rdi, [d_backward_projection_temp]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_projection_temp], 0
-    je fail
-    lea rdi, [d_backward_projection_weight]
     mov r13, [backward_forward_plan_offset]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_WEIGHT_BYTE_COUNT * 8]
-    call cuda_mem_alloc
-    cmp qword [d_backward_projection_weight], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_ln1, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_projection_temp, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_projection_weight, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_WEIGHT_BYTE_COUNT * 8]
 
     RUN_BACKWARD_PROJECTION d_backward_q, 0, d_backward_ln1, BACKWARD_PLAN_Q_SCRATCH_SLOT, frontier_backward_q_ln1_output_file, frontier_backward_q_weight_output_file, 1141, backward_all_q_samples
     RUN_BACKWARD_PROJECTION d_backward_k, 1, d_backward_projection_temp, BACKWARD_PLAN_K_SCRATCH_SLOT, frontier_backward_k_ln1_output_file, frontier_backward_k_weight_output_file, 1149, backward_all_k_samples
@@ -14728,26 +14706,10 @@ run_backward_block:
     LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_htod
-    lea rdi, [d_backward_gate_logits]
-    mov rsi, BACKWARD_GATE_LOGIT_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_gate_logits], 0
-    je fail
-    lea rdi, [d_backward_gate_ln1]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_gate_ln1], 0
-    je fail
-    lea rdi, [d_backward_gate_weight]
-    mov rsi, BACKWARD_GATE_SAMPLE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_gate_weight], 0
-    je fail
-    lea rdi, [d_backward_value_stream]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_value_stream], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_gate_logits, BACKWARD_GATE_LOGIT_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_gate_ln1, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_gate_weight, BACKWARD_GATE_SAMPLE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_value_stream, RMS_PROBE_BYTES
     mov r10, [backward_plan_offset]
     mov rax, [backward_plan_in + r10 + BACKWARD_PLAN_VE_GATE_SCRATCH_SLOT * 8]
     mov rbx, [d_backward_gate_weight]
@@ -15032,18 +14994,10 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_attention_ln1_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
-    mov rdi, [d_backward_value_stream]
-    call cuda_mem_free
-    mov qword [d_backward_value_stream], 0
-    mov rdi, [d_backward_gate_weight]
-    call cuda_mem_free
-    mov qword [d_backward_gate_weight], 0
-    mov rdi, [d_backward_gate_ln1]
-    call cuda_mem_free
-    mov qword [d_backward_gate_ln1], 0
-    mov rdi, [d_backward_gate_logits]
-    call cuda_mem_free
-    mov qword [d_backward_gate_logits], 0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_value_stream
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_gate_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_gate_ln1
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_gate_logits
 
 .backward_gate_done:
 
@@ -15305,45 +15259,25 @@ backward_block_complete:
     mov rdi, [d_backward_transition_x0]
     call cuda_mem_free
     mov qword [d_backward_transition_x0], 0
-    mov rdi, [d_backward_ln1]
-    call cuda_mem_free
-    mov qword [d_backward_ln1], 0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln1
 
-    mov rdi, [d_backward_projection_weight]
-    call cuda_mem_free
-    mov qword [d_backward_projection_weight], 0
-    mov rdi, [d_backward_projection_temp]
-    call cuda_mem_free
-    mov qword [d_backward_projection_temp], 0
-    mov rdi, [d_backward_v]
-    call cuda_mem_free
-    mov qword [d_backward_v], 0
-    mov rdi, [d_backward_k]
-    call cuda_mem_free
-    mov qword [d_backward_k], 0
-    mov rdi, [d_backward_q]
-    call cuda_mem_free
-    mov qword [d_backward_q], 0
-    mov rdi, [d_backward_output_weight]
-    call cuda_mem_free
-    mov qword [d_backward_output_weight], 0
-    mov rdi, [d_backward_attention]
-    call cuda_mem_free
-    mov qword [d_backward_attention], 0
-    mov rdi, [d_backward_mlp_fc_weight]
-    call cuda_mem_free
-    mov qword [d_backward_mlp_fc_weight], 0
-    mov rdi, [d_backward_ln2]
-    call cuda_mem_free
-    mov qword [d_backward_ln2], 0
-    mov rdi, [d_backward_mlp_weight]
-    call cuda_mem_free
-    mov qword [d_backward_mlp_weight], 0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_temp
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_v
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_k
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_q
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_output_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_attention
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_fc_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln2
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_weight
+%ifndef FUSE_RACE
     inc qword [summary_buf + 1084 * 8]
-    mov rdi, [d_backward_mlp_activation]
-    call cuda_mem_free
-    mov qword [d_backward_mlp_activation], 0
+%endif
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_activation
+%ifndef FUSE_RACE
     inc qword [summary_buf + 1080 * 8]
+%endif
     mov rdi, [d_backward_res2]
     call cuda_mem_free
     mov qword [d_backward_res2], 0
@@ -15395,18 +15329,18 @@ backward_block_complete:
     mov [backward_transition_predecessor], rax
     call run_backward_transition
 
-    FREE_DEVICE_PTR d_backward_ln1
-    FREE_DEVICE_PTR d_backward_projection_weight
-    FREE_DEVICE_PTR d_backward_projection_temp
-    FREE_DEVICE_PTR d_backward_v
-    FREE_DEVICE_PTR d_backward_k
-    FREE_DEVICE_PTR d_backward_q
-    FREE_DEVICE_PTR d_backward_output_weight
-    FREE_DEVICE_PTR d_backward_attention
-    FREE_DEVICE_PTR d_backward_mlp_fc_weight
-    FREE_DEVICE_PTR d_backward_ln2
-    FREE_DEVICE_PTR d_backward_mlp_weight
-    FREE_DEVICE_PTR d_backward_mlp_activation
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln1
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_temp
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_v
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_k
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_q
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_output_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_attention
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_fc_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln2
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_activation
     FREE_DEVICE_PTR d_backward_res2
 
     mov rax, [d_backward_transition_res2]
@@ -15492,18 +15426,18 @@ backward_block_complete:
     WRITE_OUTPUT_PTR frontier_backward_all_value_stream_samples_output_file, backward_all_value_stream_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     mov qword [suppress_output], 1
 
-    FREE_DEVICE_PTR d_backward_ln1
-    FREE_DEVICE_PTR d_backward_projection_weight
-    FREE_DEVICE_PTR d_backward_projection_temp
-    FREE_DEVICE_PTR d_backward_v
-    FREE_DEVICE_PTR d_backward_k
-    FREE_DEVICE_PTR d_backward_q
-    FREE_DEVICE_PTR d_backward_output_weight
-    FREE_DEVICE_PTR d_backward_attention
-    FREE_DEVICE_PTR d_backward_mlp_fc_weight
-    FREE_DEVICE_PTR d_backward_ln2
-    FREE_DEVICE_PTR d_backward_mlp_weight
-    FREE_DEVICE_PTR d_backward_mlp_activation
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln1
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_temp
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_v
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_k
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_q
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_output_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_attention
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_fc_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln2
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_weight
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_activation
     FREE_DEVICE_PTR d_backward_res2
     FREE_DEVICE_PTR d_backward_x0_accum
 
@@ -15567,6 +15501,26 @@ backward_block_complete:
     mov byte [accum_replay], 1
     jmp generation_reforward
 .microsteps_done:
+    ; RACE builds keep row-local backward scratch resident across the step's
+    ; microsteps to avoid thousands of alloc/free calls, but release it before
+    ; reduce/optimizer handoff so peak optimizer memory stays unchanged.
+    FREE_DEVICE_PTR_IF_RACE d_backward_value_stream
+    FREE_DEVICE_PTR_IF_RACE d_backward_gate_weight
+    FREE_DEVICE_PTR_IF_RACE d_backward_gate_ln1
+    FREE_DEVICE_PTR_IF_RACE d_backward_gate_logits
+    FREE_DEVICE_PTR_IF_RACE d_backward_projection_weight
+    FREE_DEVICE_PTR_IF_RACE d_backward_projection_temp
+    FREE_DEVICE_PTR_IF_RACE d_backward_ln1
+    FREE_DEVICE_PTR_IF_RACE d_backward_k
+    FREE_DEVICE_PTR_IF_RACE d_backward_q
+    FREE_DEVICE_PTR_IF_RACE d_backward_v
+    FREE_DEVICE_PTR_IF_RACE d_backward_probs
+    FREE_DEVICE_PTR_IF_RACE d_backward_output_weight
+    FREE_DEVICE_PTR_IF_RACE d_backward_attention
+    FREE_DEVICE_PTR_IF_RACE d_backward_mlp_fc_weight
+    FREE_DEVICE_PTR_IF_RACE d_backward_ln2
+    FREE_DEVICE_PTR_IF_RACE d_backward_mlp_weight
+    FREE_DEVICE_PTR_IF_RACE d_backward_mlp_activation
     cmp byte [accum_summary_saved], 0
     je .accum_restore_done
     cld
