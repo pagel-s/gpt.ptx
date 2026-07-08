@@ -1293,18 +1293,19 @@ SCHEDULE_CASES = [
         real_gradient_contributions=True,
     ),
     ScheduleConfig(
-        # full-width d24 profile: the transformer window spans the whole
-        # 2048-token sequence, making the step matmul-dominated (real training
-        # shape) and wmma-eligible (2048 % 16 == 0). Used for throughput
-        # benchmarking of the fused K-loop against nanochat; the bounded 2-row
-        # speedrun profile remains the bit-exact verification vehicle.
-        name="nanochat_d24_speedrun_seq2048",
+        # wide d24 profile: 512-token window makes the step matmul-dominated
+        # (real training shape) and wmma-eligible (512 % 16 == 0) while keeping
+        # the runtime's host buffers under the 2GB .bss relocation limit
+        # (bss scales ~1.6MB/row; 2048 rows -> 4.1GB bss -> link failure). Used
+        # for fused K-loop throughput benchmarking; the bounded 2-row speedrun
+        # profile remains the bit-exact verification vehicle.
+        name="nanochat_d24_speedrun_seq512",
         depth=24,
         target_param_data_ratio=8.0,
         device_batch_size=16,
         world_size=8,
         real_gradient_contributions=True,
-        bounded_token_rows=2048,
+        bounded_token_rows=512,
     ),
 ]
 

@@ -289,3 +289,15 @@ profile (token_rows=2) is optimizer/IO-dominated, NOT a nanochat throughput
 comparison; bf16 wmma impossible here (needs token_rows %16). Next for the
 nanochat race: full-token-rows profile + the tiled-smem mma kernel (current
 matmul ~13% of peak) + gate the per-step 2.9GB reduced-grad emit.
+
+## Full-width profile blocker (2026-07-08)
+`nanochat_d24_speedrun_seq512` added (bounded_token_rows=512), but the bounded
+runtime CANNOT link wide profiles: its host-side .bss scales ~1.64MB/token-row
+(probe/staging mirrors), so rows=2048 -> 4.1GB bss, rows=512 -> 1.61GB + 0.33GB
+data + ~0.9GB optimizer .o buffers = ~2.8GB total image, overflowing x86-64
+R_X86_64_32S (+-2GB) relocations. Max linkable is ~112 rows — useless for a
+matmul-dominated benchmark. Fix = "bss diet": convert the ~10 rows-scaled host
+buffers (rows x vocab logits mirrors, probe/value-stream staging) to runtime
+mmap allocations (pointer indirection instead of absolute [buf] addressing).
+Until then the tiled-smem mma kernel is benchmarkable standalone
+(bench_mma_matmul.asm) and its win transfers directly.
