@@ -1092,6 +1092,7 @@ section .data
     matmul_transb_kernel_name db "matmul_transb", 0
     matmul_transb_bf16_kernel_name db "matmul_transb_bf16", 0
     matmul_transb_mma_kernel_name db "matmul_transb_mma", 0
+    matmul_transb_mma_tiled_kernel_name db "matmul_transb_mma_tiled", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
@@ -1803,6 +1804,7 @@ section .bss
     cu_func_matmul_transb resq 1
     cu_func_matmul_transb_bf16 resq 1
     cu_func_matmul_transb_mma resq 1
+    cu_func_matmul_transb_mma_tiled resq 1
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a resq 1
     cu_func_matmul_transb_backward_b resq 1
@@ -2940,15 +2942,15 @@ extern adamw_kloop_d_state
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma]
+    mov rdi, [cu_func_matmul_transb_mma_tiled]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -3630,15 +3632,15 @@ extern adamw_kloop_d_state
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma]
+    mov rdi, [cu_func_matmul_transb_mma_tiled]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -3976,15 +3978,15 @@ extern adamw_kloop_d_state
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma]
+    mov rdi, [cu_func_matmul_transb_mma_tiled]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -4205,15 +4207,15 @@ extern adamw_kloop_d_state
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 5 * 8], rax
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
+    add rsi, 63
+    shr rsi, 6
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma]
+    mov rdi, [cu_func_matmul_transb_mma_tiled]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -5477,6 +5479,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_mma]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_mma_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_mma_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_mma_tiled_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_f32_to_bf16]
     mov rsi, [cu_module]
@@ -11736,11 +11742,11 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb_mma]
-    mov rsi, LM_HEAD_VOCAB_BLOCKS
-    mov rdx, LM_HEAD_TOKEN_BLOCKS
+    mov rdi, [cu_func_matmul_transb_mma_tiled]
+    mov rsi, (LM_HEAD_BOUND_VOCAB + 63) / 64
+    mov rdx, (D24_BOUNDED_TOKEN_ROWS + 63) / 64
     mov rcx, 1
-    mov r8, 32
+    mov r8, 128
     mov r9, 1
     push 0
     lea rax, [kernel_args]
