@@ -2285,6 +2285,28 @@ extern adamw_kloop_d_state
     jne fail
 
 %ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+    ; The forward only reads matrix params. Bind its logical slot directly to
+    ; the resident checkpoint slice; the owned frontier_ptrs scratch remains
+    ; available for backward reloads and activation outputs. The terminal
+    ; layer is the exception: its backward block starts before any reload, so
+    ; leave that layer resident in the owned physical buffers.
+    cmp qword [forward_loop_index], FORWARD_RESIDENCY_ROWS - 1
+    je %%stage_terminal_owned
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [d_ptrs + rax], rsi
+    jmp %%stage_ready
+%%stage_terminal_owned:
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
+    mov rdi, [d_ptrs + rax]
+    mov rsi, [d_frontier_source]
+    add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    call cuda_memcpy_dtod
+%%stage_ready:
+%else
     ; stage this matrix param from the resident frontier source (checkpoint
     ; layout) device-to-device — no disk read in the loop.
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
@@ -2293,8 +2315,9 @@ extern adamw_kloop_d_state
     add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_dtod
+%endif
     ; mirror the first probe words into the host staging buffer so the host-vs-
-    ; device self-check below still compares equal copies (the dtod skipped it).
+    ; device self-check below still compares equal copies (the disk read is gone).
     mov r15, [frontier_stream_index]
     mov r10, r15
     imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
@@ -2391,6 +2414,14 @@ extern adamw_kloop_d_state
     ; K-loop: the backward's weight reloads must see the CURRENT resident source
     ; (the promote updates it each outer step) — the disk file holds stale step-0
     ; params. Same dtod swap as the forward staging (3a).
+%ifdef FUSE_RACE
+    ; Forward direct binding leaves shared logical parameter slots on the last
+    ; streamed layer. Backward reuses owned frontier scratch, so restore the
+    ; matching logical slot before filling that physical buffer.
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
+    mov rbx, [frontier_ptrs + %2 * 8]
+    mov [d_ptrs + rax], rbx
+%endif
     mov rdi, [frontier_ptrs + %2 * 8]
     mov rsi, [d_frontier_source]
     add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]

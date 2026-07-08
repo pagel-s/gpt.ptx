@@ -472,6 +472,21 @@ as are CE and the full 13.9GB AdamW checkpoint. Steady-state fwd+head profiling
 drops ~85->41ms/pass (~1.4s/32 passes); whole-process wall stays ~115.6s because
 the bounded run is dominated by ~25GB of final optimizer checkpoint writeback.
 
+## Direct forward parameter binding (RACE, 2026-07-08)
+For the first 23 layers, STREAM_FRONTIER_PARAMETER now points each read-only
+logical weight slot directly at d_frontier_source+checkpoint_off instead of
+copying into frontier scratch. The terminal layer still stages its seven rows:
+its backward block begins before any RELOAD_BACKWARD_PARAMETER, so those owned
+physical buffers must contain the terminal weights. Each later backward reload
+also restores the shared logical slot to owned scratch (the first candidate
+missed both lifetime rules: CE matched but matrix gradients did not).
+This removes 2.604GB/pass, 83.35GB + 4,768 DtoD calls per 32-pass step. Bounded
+steady-state fwd+head drops ~40.6->36.8ms/pass. The 2.9GB reduced gradient and
+201MB LM-head mean are byte-identical; SHA-256 matches for both the 13.9GB AdamW
+and 11.3GB Muon checkpoints. The remaining majority of the measured ~650GB
+DtoD is backward reload/recompute traffic and needs a separate ownership-safe
+slice.
+
 Sized attack list (all now landed):
 - DONE — host CE loop: compute_ce_loss does 512x32768 elements with a CALL to x87
   gen_exp_f32 PER ELEMENT = 16.7M calls/pass, 537M/step, plus the 64MB/pass
