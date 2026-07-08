@@ -1765,6 +1765,7 @@ section .bss
     kloop_ve_row resq 1                 ; value-embed gather counters (bss:
     kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
     kloop_dump_replay_save resb 1       ; FUSE_KLOOP_DUMP accum_replay save
+    kloop_skip_emit resb 1              ; 1 = intermediate step, skip the grad emit
     alignb 8
     kloop_dump_fd resq 1                ; FUSE_KLOOP_DUMP dfs dump fd
 %endif
@@ -15193,6 +15194,18 @@ backward_block_complete:
     jne .reduce_finalize_done
     cmp qword [d_reduced], 0
     je .reduce_finalize_done
+%ifdef FUSE_KLOOP
+    ; K-loop: the ~2.9GB reduced-grad disk emit is only needed once (external
+    ; consumers/verification read the final step's gradient); intermediate steps
+    ; keep the on-device anchor merge but skip the dtoh+pwrite round trip.
+    mov byte [kloop_skip_emit], 0
+    mov rax, [kloop_step]
+    cmp rax, FUSE_KLOOP_STEPS
+    jge .kloop_emit_open
+    mov byte [kloop_skip_emit], 1
+    jmp .kloop_emit_opened
+.kloop_emit_open:
+%endif
     mov rdi, frontier_reduced_grad_emit_path
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
@@ -15200,6 +15213,9 @@ backward_block_complete:
     test rax, rax
     js fail
     mov [reduce_fd], rax
+%ifdef FUSE_KLOOP
+.kloop_emit_opened:
+%endif
     xor r15, r15
 .reduce_write_loop:
     cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
@@ -15227,6 +15243,10 @@ backward_block_complete:
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
     REDUCE_LAUNCH_1D cu_func_accum
+%ifdef FUSE_KLOOP
+    cmp byte [kloop_skip_emit], 0
+    jne .kloop_row_no_emit
+%endif
     mov rdi, [frontier_stream_host]
     mov rsi, [reduce_dst_ptr]
     mov r10, r15
@@ -15244,12 +15264,22 @@ backward_block_complete:
     imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
     cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     jne fail
+%ifdef FUSE_KLOOP
+.kloop_row_no_emit:
+%endif
     inc r15
     jmp .reduce_write_loop
 .reduce_write_done:
+%ifdef FUSE_KLOOP
+    cmp byte [kloop_skip_emit], 0
+    jne .kloop_emit_closed
+%endif
     mov rdi, [reduce_fd]
     call sys_close
     mov qword [reduce_fd], 0
+%ifdef FUSE_KLOOP
+.kloop_emit_closed:
+%endif
 %ifdef FUSE_MUON
     ; Phase 3 S3 Slice 2: instead of freeing d_reduced + tearing down, keep the
     ; reduced gradient + context + module resident and hand off to the fused Muon
