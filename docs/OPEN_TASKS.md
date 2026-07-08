@@ -462,16 +462,26 @@ the matching runtime refreshes those files. On maddog, bounded RACE K=2 now
 completes (146.76s), and its 13.9GB AdamW + 11.3GB Muon checkpoints are both
 byte-identical to a fresh non-RACE K=2 run (154.46s).
 
-NEXT (sized by reading the hot path):
-- host CE loop: compute_ce_loss does 512x32768 elements with a CALL to x87
+## Device LM-head gradient accumulation (RACE, 2026-07-08)
+The existing hand-written PTX accum_add_div_f32 now sums each 201MB LM-head
+gradient into a device accumulator; scalar_mul computes the mean in place.
+Only the final mean crosses DtoH once per step for the fused AdamW handoff
+(6.4GB/step -> 201MB/step), and the 32 host loops over 50M floats are gone.
+Bounded K=1: the 201MB mean image is byte-identical to the non-RACE host path,
+as are CE and the full 13.9GB AdamW checkpoint. Steady-state fwd+head profiling
+drops ~85->41ms/pass (~1.4s/32 passes); whole-process wall stays ~115.6s because
+the bounded run is dominated by ~25GB of final optimizer checkpoint writeback.
+
+Sized attack list (all now landed):
+- DONE — host CE loop: compute_ce_loss does 512x32768 elements with a CALL to x87
   gen_exp_f32 PER ELEMENT = 16.7M calls/pass, 537M/step, plus the 64MB/pass
   logits dtoh that feeds it. Fix: hand-written PTX ce_loss kernel (per-row
   logsumexp + target gather, per-row losses out, host sums 512 floats).
-- LM-head grad host accumulation: 201MB/pass dtoh (d_lm_head_grad) +
+- DONE — LM-head grad host accumulation: 201MB/pass dtoh (d_lm_head_grad) +
   adamw_grad_accumulate host loop over 50M floats/pass. AdamW side never got
   the S1 on-device treatment. Fix: device-side accumulate kernel.
-- LM-head workspace churn: d_lm_head_{targets,grad,dlogits,logits,weight}
+- DONE — LM-head workspace churn: d_lm_head_{targets,grad,dlogits,logits,weight}
   (~730MB incl. 201MB weight) FREE_DEVICE_PTR'd every pass and re-alloc'd +
   weight re-uploaded HtoD. Fix: persist across passes (workspace persistence).
-- dlogits 64MB/pass dtoh gated under FUSE_RACE (only fed a lean-suppressed
+- DONE — dlogits 64MB/pass dtoh gated under FUSE_RACE (only fed a lean-suppressed
   write; backward reads d_lm_head_dlogits on device) — in pass 3 commit.

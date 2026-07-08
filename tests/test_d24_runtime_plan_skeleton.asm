@@ -901,6 +901,11 @@ extern sys_print
 %ifndef D24_INRUNTIME_REDUCE
 %define D24_INRUNTIME_REDUCE 0
 %endif
+%if D24_INRUNTIME_REDUCE
+%ifdef FUSE_RACE
+%define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
+%endif
+%endif
 ; Phase 3 S3 Slice 3a-ii: the K-step resident training loop. FUSE_KLOOP_STEPS is
 ; the outer step count K (default 1 = one fused step = today's verified path).
 %ifndef FUSE_KLOOP_STEPS
@@ -1871,6 +1876,9 @@ section .bss
     d_lm_head_dres2 resq 1
     d_lm_head_grad resq 1
     d_lm_head_targets resq 1
+%ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
+    d_lm_head_grad_accum resq 1
+%endif
     d_microbatch_slice resq 1
     d_embedding_wte resq 1
     d_embedding_pos resq 1
@@ -11807,6 +11815,19 @@ generation_reforward:
     call cuda_mem_alloc
     cmp qword [d_lm_head_grad], 0
     je fail
+%ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
+    ; AdamW consumes the mean over every microstep. Keep the running sum on
+    ; device so only the final 201MB mean crosses to the host once per step.
+    lea rdi, [d_lm_head_grad_accum]
+    mov rsi, LM_HEAD_WEIGHT_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_lm_head_grad_accum], 0
+    je fail
+    mov rdi, [d_lm_head_grad_accum]
+    xor rsi, rsi
+    mov rdx, LM_HEAD_WEIGHT_BYTES
+    call cuda_mem_set_d8
+%endif
     lea rdi, [d_lm_head_targets]
     mov rsi, LM_HEAD_TARGET_BYTES
     call cuda_mem_alloc
@@ -12118,18 +12139,41 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+    ; Per-microstep AdamW-side accumulation (mean written after the loop).
+    ; Race builds keep the 201MB running sum on device; single-microstep
+    ; profiles retain the existing sample output contract.
+%ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
+    cmp qword [train_microstep_count], 1
+    jne .lm_head_grad_accumulate_device
+%endif
     mov rdi, [lm_head_grad_out_ptr]
     mov rsi, [d_lm_head_grad]
     mov rdx, LM_HEAD_SAMPLE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT_PTR lm_head_weight_grad_sample_output_file, lm_head_grad_out_ptr, LM_HEAD_SAMPLE_BYTES
-    ; per-microstep AdamW-side accumulation (mean written after the loop)
     cmp qword [train_microstep_count], 1
     je .lm_head_grad_accumulated
     mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rsi, [lm_head_grad_out_ptr]
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_accumulate
+%ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
+    jmp .lm_head_grad_accumulated
+.lm_head_grad_accumulate_device:
+    mov rax, [d_lm_head_grad_accum]
+    mov [reduce_dst_ptr], rax
+    mov qword [reduce_divisor], 1
+    mov qword [reduce_value_count], LM_HEAD_SAMPLE_VALUES
+    lea rax, [reduce_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_lm_head_grad]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_accum
+%endif
 .lm_head_grad_accumulated:
 
 %ifndef FUSE_RACE
@@ -15533,9 +15577,31 @@ backward_block_complete:
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
     call adamw_grad_scale
+%ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
+    ; Scale the device sum in place, then transfer the final mean once for the
+    ; fused AdamW entry's existing host-file handoff.
+    movss [reduce_scale_bits], xmm1
+    mov rax, [d_lm_head_grad_accum]
+    mov [reduce_grad_ptr], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 2 * 8], rax
+    mov qword [reduce_value_count], LM_HEAD_SAMPLE_VALUES
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_scalar_mul
+    mov rdi, [adamw_lm_head_grad_accum_ptr]
+    mov rsi, [d_lm_head_grad_accum]
+    mov rdx, LM_HEAD_SAMPLE_BYTES
+    call cuda_memcpy_dtoh
+%else
     mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_scale
+%endif
     WRITE_OUTPUT_KEEP backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
     WRITE_OUTPUT_KEEP transition_scalars_mean_output_file, adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_BYTES
     WRITE_OUTPUT_KEEP_PTR value_stream_samples_mean_output_file, adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
@@ -17729,6 +17795,9 @@ kloop_reenter:
     ; lm-head weights, so drop the device copy to force a fresh upload
     ; (and bf16 reconvert) on the next step's first pass
     FREE_DEVICE_PTR d_lm_head_weight
+%ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
+    FREE_DEVICE_PTR d_lm_head_grad_accum
+%endif
 %if D24_FORWARD_BF16
     FREE_DEVICE_PTR d_lm_head_weight_bf16
     FREE_DEVICE_PTR d_lm_head_res2_bf16
@@ -17789,7 +17858,9 @@ kloop_reenter:
     ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
     ZERO_ADAMW_ACCUM_PTR adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+%ifndef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
     ZERO_ADAMW_ACCUM_PTR adamw_lm_head_grad_accum_ptr, LM_HEAD_SAMPLE_VALUES
+%endif
     ; rebind the replay workspace (the real token/embedding workspace was freed
     ; before the frontier pass) and re-run the forward from d_frontier_source
     call ensure_replay_workspace
