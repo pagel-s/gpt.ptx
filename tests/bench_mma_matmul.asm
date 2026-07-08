@@ -9,7 +9,7 @@ extern print_uint
 ; Benchmark: C[M,N] = A[M,K] @ B[N,K]^T at M=1024 K=768 N=3072 (a seq1024 MLP
 ; matmul), timing matmul_transb (f32 tiled), matmul_transb_bf16 (scalar bf16),
 ; and matmul_transb_mma (tensor-core bf16). ITERS launches each, synced, and
-; prints elapsed nanoseconds per kernel.
+; prints total elapsed nanoseconds for the launch loop.
 
 %define BM_M 1024
 %define BM_K 768
@@ -20,6 +20,9 @@ extern print_uint
 %define A_BF16 (BM_M * BM_K * 2)
 %define B_BF16 (BM_N * BM_K * 2)
 %define C_BYTES (BM_M * BM_N * 4)
+%define DC_BF16 (BM_M * BM_N * 2)
+%define DA_BYTES (BM_M * BM_K * 4)
+%define DB_BYTES (BM_N * BM_K * 4)
 
 section .data
     ptx_src incbin "ptx/kernels.ptx"
@@ -28,6 +31,8 @@ section .data
     name_bf16 db "matmul_transb_bf16", 0
     name_mma db "matmul_transb_mma", 0
     name_strip db "matmul_transb_mma_strip", 0
+    name_bwd_a db "matmul_transb_mma_backward_a", 0
+    name_bwd_b db "matmul_transb_mma_backward_b", 0
     msg_f32 db "f32_tiled_ns="
     msg_f32_len equ $ - msg_f32
     msg_bf16 db "bf16_scalar_ns="
@@ -39,6 +44,10 @@ section .data
     name_tiled db "matmul_transb_mma_tiled", 0
     msg_tiled db "bf16_mma_tiled_ns="
     msg_tiled_len equ $ - msg_tiled
+    msg_bwd_a db "bf16_mma_backward_a_ns="
+    msg_bwd_a_len equ $ - msg_bwd_a
+    msg_bwd_b db "bf16_mma_backward_b_ns="
+    msg_bwd_b_len equ $ - msg_bwd_b
 
 section .bss
     cu_device resq 1
@@ -49,6 +58,9 @@ section .bss
     d_a resq 1
     d_b resq 1
     d_c resq 1
+    d_dc resq 1
+    d_da resq 1
+    d_db resq 1
     dim_m resd 1
     dim_k resd 1
     dim_n resd 1
@@ -80,6 +92,15 @@ _start:
     call cuda_mem_alloc
     lea rdi, [d_c]
     mov rsi, C_BYTES
+    call cuda_mem_alloc
+    lea rdi, [d_dc]
+    mov rsi, DC_BF16
+    call cuda_mem_alloc
+    lea rdi, [d_da]
+    mov rsi, DA_BYTES
+    call cuda_mem_alloc
+    lea rdi, [d_db]
+    mov rsi, DB_BYTES
     call cuda_mem_alloc
 
     mov dword [dim_m], BM_M
@@ -166,6 +187,58 @@ _start:
     call bench_kernel
     lea rdi, [msg_tiled]
     mov rsi, msg_tiled_len
+    call print_elapsed
+
+    ; --- bf16 tensor-core backward_a: dA[M,K] = dC[M,N] @ B[N,K] ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [name_bwd_a]
+    call cuda_module_get_function
+    lea rax, [d_dc]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_b]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_da]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [dim_m]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [dim_n]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [dim_k]
+    mov [kernel_args + 5 * 8], rax
+    mov r14, (BM_K + 15) / 16
+    mov r15, (BM_M + 15) / 16
+    mov r13, 32
+    mov r12, 1
+    call bench_kernel
+    lea rdi, [msg_bwd_a]
+    mov rsi, msg_bwd_a_len
+    call print_elapsed
+
+    ; --- bf16 tensor-core backward_b: dB[N,K] = dC^T[N,M] @ A[M,K] ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [name_bwd_b]
+    call cuda_module_get_function
+    lea rax, [d_a]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_dc]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_db]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [dim_m]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [dim_n]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [dim_k]
+    mov [kernel_args + 5 * 8], rax
+    mov r14, (BM_K + 15) / 16
+    mov r15, (BM_N + 15) / 16
+    mov r13, 32
+    mov r12, 1
+    call bench_kernel
+    lea rdi, [msg_bwd_b]
+    mov rsi, msg_bwd_b_len
     call print_elapsed
 
     mov rdi, 0

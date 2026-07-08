@@ -500,3 +500,17 @@ Sized attack list (all now landed):
   weight re-uploaded HtoD. Fix: persist across passes (workspace persistence).
 - DONE — dlogits 64MB/pass dtoh gated under FUSE_RACE (only fed a lean-suppressed
   write; backward reads d_lm_head_dlogits on device) — in pass 3 commit.
+
+## Backward MMA benchmark baseline (2026-07-08)
+`bench_mma_matmul.asm` now times the existing hand-written one-warp backward
+tensor-core kernels (`matmul_transb_mma_backward_a/b`) at the same
+1024x768x3072 shape as the forward benchmark. Verification:
+`bash build/build_test_mma_matmul.sh` passes the correctness fixture for forward
+wmma/strip/tiled plus backward_a/backward_b. Measured 200-launch totals on the
+local CUDA path: f32_tiled 370.737ms (1.854ms/launch), bf16_scalar 357.393ms
+(1.787ms/launch), bf16_mma 38.647ms (0.193ms/launch), bf16_mma_strip 30.363ms
+(0.152ms/launch), bf16_mma_tiled 12.280ms (0.0614ms/launch),
+bf16_mma_backward_a 44.500ms (0.222ms/launch), bf16_mma_backward_b 45.320ms
+(0.227ms/launch). Finding: the backward pair is still one-warp/16x16 and ~3.6x
+slower than the smem-tiled forward kernel on the same geometry, so tiled
+backward variants are the next kernel-side improvement candidate.
