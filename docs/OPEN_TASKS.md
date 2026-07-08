@@ -588,3 +588,26 @@ gradient, x0 mean, transition-scalar mean, value-stream mean, LM-head mean, and
 CE mean (`RACE_SKIP_SYNC_SEQ512_VERIFIED`). Finding: the explicit syncs are not
 the remaining dominant wall item in this runtime-only path; much of their cost
 is already hidden/replaced by nearby blocking copies/frees.
+
+## RACE KV-cache sidecar skip (2026-07-08)
+The full-window frontier forward rebuilt a generation-style KV-cache sidecar in
+training runs: preserve the final Q row, append every in-window K/V token, then
+decode final-token attention and (in non-RACE) compare it to normal full-window
+attention. Search confirmed the training/backward path does not consume
+`d_kv_*`; normal attention/backward uses `d_attention_scores`,
+`d_attention_probs`, and frontier buffers. Under `FUSE_RACE`, the runtime now
+skips `RUN_FORWARD_KV_PRESERVE_Q`, `RUN_FORWARD_KV_CACHE_DECODE`, and the four
+sidecar allocations/frees. Non-RACE keeps the sidecar and its equivalence output
+checks. Incremental generation decode uses the separate `d_dec_*` path and is not
+changed.
+
+Verification: local `bash build/build_test_all_ptx.sh` passed, local non-RACE
+`bash build/build_test_d24_runtime_plan_skeleton.sh` passed with unchanged
+`runtime_train_ce_loss_mean=68.989494`, and the local RACE fused object set
+compiled+linked. On maddog, a clean worktree compared origin `1309fd0` against
+the candidate at `nanochat_d24_speedrun_seq512` with `D24_FORWARD_BF16=1`,
+`D24_FRONTIER_BF16=1`, `D24_INRUNTIME_REDUCE=1`, `D24_LEAN=1`, `FUSE_KLOOP=1`,
+`FUSE_RACE=1`. The standalone-runtime verifier reported baseline 89.86s vs
+candidate 81.43s. SHA-256/cmp matched for the 2.8GB reduced gradient, x0 mean,
+transition-scalar mean, value-stream mean, LM-head mean, and CE mean
+(`RACE_SKIP_KV_SIDECAR_SEQ512_VERIFIED`).

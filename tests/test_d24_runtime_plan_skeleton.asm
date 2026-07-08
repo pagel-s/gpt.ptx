@@ -3420,6 +3420,9 @@ extern adamw_kloop_d_state
 %endmacro
 
 %macro RUN_FORWARD_KV_PRESERVE_Q 0
+%ifdef FUSE_RACE
+    jmp %%preserve_done
+%endif
     cmp qword [forward_projection_frontier_mode], 0
     je %%preserve_done
     mov r12, [forward_loop_index]
@@ -3461,6 +3464,9 @@ extern adamw_kloop_d_state
 %endmacro
 
 %macro RUN_FORWARD_KV_CACHE_DECODE 1
+%ifdef FUSE_RACE
+    jmp %%kv_done
+%endif
     cmp qword [forward_projection_frontier_mode], 0
     je %%kv_done
 
@@ -11378,6 +11384,7 @@ generation_reforward:
     je fail
     mov rax, [layer_forward_plan_in + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
     mov [summary_buf + 1033 * 8], rax
+%ifndef FUSE_RACE
     lea rdi, [d_kv_k_cache]
     mov rsi, [layer_forward_plan_in + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
     call cuda_mem_alloc
@@ -11398,6 +11405,7 @@ generation_reforward:
     call cuda_mem_alloc
     cmp qword [d_kv_decode_out], 0
     je fail
+%endif
     lea rdi, [d_transition_resid]
     mov rsi, D24_LAYER_SCALAR_BYTES
     call cuda_mem_alloc
@@ -15789,18 +15797,10 @@ generation_cleanup:
     call cuda_mem_free
     mov qword [d_attention_probs], 0
     inc qword [summary_buf + 1034 * 8]
-    mov rdi, [d_kv_decode_out]
-    call cuda_mem_free
-    mov qword [d_kv_decode_out], 0
-    mov rdi, [d_kv_v_cache]
-    call cuda_mem_free
-    mov qword [d_kv_v_cache], 0
-    mov rdi, [d_kv_q_token]
-    call cuda_mem_free
-    mov qword [d_kv_q_token], 0
-    mov rdi, [d_kv_k_cache]
-    call cuda_mem_free
-    mov qword [d_kv_k_cache], 0
+    FREE_DEVICE_PTR_UNLESS_RACE d_kv_decode_out
+    FREE_DEVICE_PTR_UNLESS_RACE d_kv_v_cache
+    FREE_DEVICE_PTR_UNLESS_RACE d_kv_q_token
+    FREE_DEVICE_PTR_UNLESS_RACE d_kv_k_cache
     mov rdi, [d_attention_scores]
     call cuda_mem_free
     mov qword [d_attention_scores], 0
