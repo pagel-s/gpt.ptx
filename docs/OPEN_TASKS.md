@@ -697,3 +697,16 @@ dedicated persistent RACE-gated activation buffers for the recompute writes
 value-resid ~12648/13696->slot5 + matmul ~13654 + bf16 ~12882), repoint the
 downstream reads, THEN switch the remaining reload sites to BIND. Resolve
 slot 0's activation alias while there (likely the same recompute family).
+STRUCTURAL NOTE (2026-07-09): recompute_backward_row re-runs the FORWARD
+MACROS (RUN_FORWARD_ATTENTION_OUTPUT / RUN_FORWARD_MLP / RUN_FORWARD_
+TRANSITION at ~12699-12715) against the reloaded weights, with RELOAD order
+depending on backward_replay_mode (proj reloaded after MLP in recompute
+mode, before it in complete mode). The slots 1-5 writes therefore flow
+through the macro expansions' plan-driven logical-slot indirection, not just
+the literal frontier_ptrs sites listed above. The slice must walk each
+window WITH the macro expansions (RUN_FORWARD_* read weights via d_ptrs
+logical slots, which is why RELOAD's RACE line restores d_ptrs[logical];
+under D24_FRONTIER_BF16 they convert weights into the shared FRONTIER_BF16
+scratch, not in place). Do it one slot at a time, slot 5 (proj, 37.7MB,
+2 reloads/layer) first, byte-identity verify each increment with the
+/tmp/verify_bind6.sh pattern (swap SHAs + tag).
