@@ -223,6 +223,9 @@ extern fuse_grad_devptr
 extern d_frontier_source
 extern kloop_step
 extern kloop_reenter
+%ifdef FUSE_PROFILE
+extern kloop_prof_mark
+%endif
 %endif
 %elifdef COMBINED_OPTIMIZER
 global muon_optimizer_entry
@@ -1327,6 +1330,10 @@ _start:
     inc qword [current_row]
     jmp .kloop_promote_loop
 .kloop_promote_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'M'
+    call kloop_prof_mark
+%endif
     mov rax, [kloop_step]
     cmp rax, FUSE_KLOOP_STEPS
     jge .res_steps_done                ; final step: writeback + free + exit below

@@ -1765,6 +1765,13 @@ section .bss
     kloop_ve_row resq 1                 ; value-embed gather counters (bss:
     kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
     kloop_dump_replay_save resb 1       ; FUSE_KLOOP_DUMP accum_replay save
+%ifdef FUSE_PROFILE
+    global kloop_prof_last
+    kloop_prof_last resq 1
+    kloop_prof_ts resq 2
+    kloop_prof_char resb 1
+    kloop_prof_line resb 48
+%endif
     kloop_skip_emit resb 1              ; 1 = intermediate step, skip the grad emit
     alignb 8
     kloop_dump_fd resq 1                ; FUSE_KLOOP_DUMP dfs dump fd
@@ -1962,6 +1969,9 @@ extern muon_fused_entry
 %ifdef FUSE_KLOOP
 ; the Muon phase jmp's here after its step + promote to run the next outer step
 global kloop_reenter
+%ifdef FUSE_PROFILE
+extern sys_clock_gettime
+%endif
 ; the resident AdamW state (exported by the AdamW phase); the per-window value-
 ; embed gather reads the updated kind-9 tables straight from it on steps >= 2.
 extern adamw_kloop_d_state
@@ -15385,6 +15395,10 @@ backward_block_complete:
     mov [fuse_ctx], rax
     mov rax, [cu_module]
     mov [fuse_module], rax
+%ifdef FUSE_PROFILE
+    mov dil, 'F'                        ; fwd+bwd+reduce phase ends here
+    call kloop_prof_mark
+%endif
 %ifdef FUSE_ADAMW
     ; chain: resident AdamW first (reuses this context; assembles its own grad on
     ; device), then it jmp's to the resident Muon phase which consumes d_reduced.
@@ -17559,4 +17573,38 @@ kloop_gather_value_embedding_rows:
 .dump_skip:
 %endif
     ret
+
+%ifdef FUSE_PROFILE
+; kloop_prof_mark: print "P<dil> <ns since last mark>\n" to stdout and reset the
+; stamp. Coarse per-phase wall clock for the fused loop (dil = phase char).
+global kloop_prof_mark
+kloop_prof_mark:
+    mov [kloop_prof_char], dil
+    mov rdi, 1                          ; CLOCK_MONOTONIC
+    lea rsi, [kloop_prof_ts]
+    call sys_clock_gettime
+    mov rax, [kloop_prof_ts]
+    imul rax, 1000000000
+    add rax, [kloop_prof_ts + 8]
+    mov r8, rax
+    sub rax, [kloop_prof_last]
+    mov [kloop_prof_last], r8
+    lea rdi, [kloop_prof_line]
+    mov byte [rdi], 'P'
+    inc rdi
+    mov cl, [kloop_prof_char]
+    mov [rdi], cl
+    inc rdi
+    mov byte [rdi], ' '
+    inc rdi
+    call itoa_dec
+    mov byte [rdi], 10
+    inc rdi
+    lea rsi, [kloop_prof_line]
+    mov rdx, rdi
+    sub rdx, rsi
+    mov rdi, 1
+    call sys_write
+    ret
+%endif
 %endif

@@ -307,6 +307,9 @@ extern fuse_module
 extern muon_fused_entry
 %ifdef FUSE_KLOOP
 extern kloop_step               ; shared outer-step counter (1..K)
+%ifdef FUSE_PROFILE
+extern kloop_prof_mark
+%endif
 ; K-loop: after each step, dtoh the updated seed-kind params from d_state into the
 ; runtime's seed buffers (keyed by the plan's PLAN_KIND) so the next forward uses
 ; the updated embeddings/head/lambdas. The head is UNTIED: wte (kind 0) goes to
@@ -1302,6 +1305,10 @@ _start:
     call sys_print
 %ifdef FUSE_ADAMW_CHAIN
     ; AdamW phase done; context stays alive for the resident Muon phase
+%ifdef FUSE_PROFILE
+    mov dil, 'A'
+    call kloop_prof_mark
+%endif
     jmp muon_fused_entry
 %elifdef COMBINED_OPTIMIZER
     ; AdamW phase done + context destroyed; fall through to the resident Muon phase
