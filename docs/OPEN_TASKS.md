@@ -408,3 +408,26 @@ seq512 K=1 race trim: fwd+head 52.3->43.4s, bwd+reduce 191.2->117.5s; pass work
 the 160.9s: validate-class dtoh blocks (19; per-layer full-activation verify
 loops ending jne fail), checksum-summary (13+6), host CE loop, 393K kv_append
 launches, alloc/free churn, naive backward mma kernels.
+
+## FUSE_RACE pass 2 measurement (2026-07-08): -91s/step, K=1 wall 192s
+13 more blocks gated (validate/checksum classes; the three verify-loop gates
+widened past the loop back-edge so RACE builds don't reference compiled-out
+labels; rbx checksum init hoisted out for deterministic summaries). Measured
+seq512 race K=1 (commit 0b372eb): wall 283->192s; fwd+head 43.4->27.9s
+(avg 0.87), bwd+reduce 117.5->61.9s (avg 1.94); fails none. Pass work now
+89.8s; ~102s non-pass (staging + optimizer + promote + one-time verifies).
+~85 tok/s. 31 dtoh sites remain ungated (mostly small/one-time or entangled).
+
+NEXT (sized by reading the hot path):
+- host CE loop: compute_ce_loss does 512x32768 elements with a CALL to x87
+  gen_exp_f32 PER ELEMENT = 16.7M calls/pass, 537M/step, plus the 64MB/pass
+  logits dtoh that feeds it. Fix: hand-written PTX ce_loss kernel (per-row
+  logsumexp + target gather, per-row losses out, host sums 512 floats).
+- LM-head grad host accumulation: 201MB/pass dtoh (d_lm_head_grad) +
+  adamw_grad_accumulate host loop over 50M floats/pass. AdamW side never got
+  the S1 on-device treatment. Fix: device-side accumulate kernel.
+- LM-head workspace churn: d_lm_head_{targets,grad,dlogits,logits,weight}
+  (~730MB incl. 201MB weight) FREE_DEVICE_PTR'd every pass and re-alloc'd +
+  weight re-uploaded HtoD. Fix: persist across passes (workspace persistence).
+- dlogits 64MB/pass dtoh gated under FUSE_RACE (only fed a lean-suppressed
+  write; backward reads d_lm_head_dlogits on device) — in pass 3 commit.

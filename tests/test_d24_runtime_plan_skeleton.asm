@@ -12013,11 +12013,15 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
+    ; dlogits mirror only feeds the (lean-suppressed) file write; the backward
+    ; consumes d_lm_head_dlogits on device
     mov rdi, [lm_head_logit_out_ptr]
     mov rsi, [d_lm_head_dlogits]
     mov rdx, LM_HEAD_LOGIT_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT_PTR lm_head_dlogits_output_file, lm_head_logit_out_ptr, LM_HEAD_LOGIT_BYTES
+%endif
 
     lea rax, [d_lm_head_dlogits]
     mov [kernel_args + 0 * 8], rax
