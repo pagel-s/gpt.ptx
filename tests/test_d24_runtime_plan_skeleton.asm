@@ -1646,7 +1646,7 @@ section .bss
     manifest_buf resb MANIFEST_BYTES
     manifest_read_probe resb 1
     frontier_source_path_buf resb MANIFEST_ENTRY_BYTES
-    value_stream_carried_seed_buf resb D24_LAYER_COUNT * layer3_value_stream_seed_in_size
+    value_stream_carried_seed_ptr resq 1  ; mmap'd: 24 x bounded value-stream slice
     dl_manifest_buf resb DL_MANIFEST_BYTES
     dl_cursor_buf resq 5
     dl_active resb 1
@@ -1714,8 +1714,8 @@ section .bss
     accum_summary_backup resq SUMMARY_VALUES
     adamw_x0_grad_accum resd RMS_PROBE_VALUES
     adamw_transition_scalar_accum resd BACKWARD_TRANSITION_SCALAR_VALUES
-    adamw_value_stream_accum resd (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
-    adamw_lm_head_grad_accum resd LM_HEAD_SAMPLE_VALUES
+    adamw_value_stream_accum_ptr resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
+    adamw_lm_head_grad_accum_ptr resq 1   ; mmap'd (201MB fixed)
     gen_top_k resq 1
     gen_temperature resd 1
     gen_rng_state resq 1
@@ -1760,8 +1760,8 @@ section .bss
     ; at init but diverge after step 1. The AdamW phase writes the updated wte
     ; here and the updated lm_head into lm_head_seed_in; wte_active_seed_ptr is
     ; repointed here at loop init.
-    global kloop_wte_seed_buf
-    kloop_wte_seed_buf resb LM_HEAD_WEIGHT_VALUES * 4
+    global kloop_wte_seed_ptr
+    kloop_wte_seed_ptr resq 1             ; mmap'd (201MB fixed)
     kloop_ve_row resq 1                 ; value-embed gather counters (bss:
     kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
     kloop_dump_replay_save resb 1       ; FUSE_KLOOP_DUMP accum_replay save
@@ -1876,8 +1876,8 @@ section .bss
     embedding_norm_row_stride resd 1
     embedding_norm_epsilon_bits resd 1
     embedding_q_token_rows resd 1
-    lm_head_logit_out resd LM_HEAD_LOGIT_VALUES
-    lm_head_grad_out resd LM_HEAD_SAMPLE_VALUES
+    lm_head_logit_out_ptr resq 1          ; mmap'd (rows x vocab)
+    lm_head_grad_out_ptr resq 1           ; mmap'd (201MB fixed)
     d_frontier_probe_src resq 1
     d_frontier_probe_dst resq 1
     forward_loop_index resq 1
@@ -1910,13 +1910,13 @@ section .bss
     backward_persisted_parameter_rows resq 1
     backward_persisted_parameter_bytes resq 1
     backward_all_mlp_proj_samples resd (FORWARD_RESIDENCY_ROWS * MLP_WEIGHT_SAMPLE_VALUES)
-    backward_all_mlp_fc_samples resd (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+    backward_all_mlp_fc_samples_ptr resq 1  ; mmap'd (rows-scaled)
     backward_all_output_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_q_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_k_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_v_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_gate_samples resd (FORWARD_RESIDENCY_ROWS * BACKWARD_GATE_SAMPLE_VALUES)
-    backward_all_value_stream_samples resd (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+    backward_all_value_stream_samples_ptr resq 1  ; mmap'd (rows-scaled)
     frontier_ptrs resq 10
     kernel_args resq 12
 %if D24_INRUNTIME_REDUCE
@@ -1993,6 +1993,69 @@ extern adamw_kloop_d_state
 %%done:
 %endmacro
 
+; pointer-buffer variants for the mmap'd host buffers (.bss 2GB diet): the
+; buffer argument is a resq holding the mmap base, not a label.
+%macro WRITE_OUTPUT_PTR 3
+    cmp qword [suppress_output], 0
+    jne %%done
+    cmp byte [accum_replay], 0
+    jne %%done
+    cmp byte [lean_mode], 0
+    jne %%done
+    mov rdi, %1
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [fd], rax
+    mov rdi, [fd]
+    mov rsi, [%2]
+    mov rdx, %3
+    call sys_write
+    cmp rax, %3
+    jne fail
+    mov rdi, [fd]
+    call sys_close
+%%done:
+%endmacro
+
+%macro WRITE_OUTPUT_KEEP_PTR 3
+    cmp qword [suppress_output], 0
+    jne %%done
+    cmp byte [accum_replay], 0
+    jne %%done
+    mov rdi, %1
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    cmp rax, 0
+    jl fail
+    mov [fd], rax
+    mov rdi, [fd]
+    mov rsi, [%2]
+    mov rdx, %3
+    call sys_write
+    cmp rax, %3
+    jne fail
+    mov rdi, [fd]
+    call sys_close
+%%done:
+%endmacro
+
+%macro MMAP_HOST_BUF 2
+    xor rdi, rdi
+    mov rsi, %2
+    mov rdx, PROT_READ | PROT_WRITE
+    mov rcx, MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9, r9
+    call sys_mmap
+    test rax, rax
+    js fail
+    mov [%1], rax
+%endmacro
+
 %macro WRITE_OUTPUT 3
     cmp qword [suppress_output], 0
     jne %%done
@@ -2040,6 +2103,13 @@ extern adamw_kloop_d_state
 %ifdef FUSE_KLOOP
 ; Zero an f32 accumulator buffer (%1 = label, %2 = value count) so each outer
 ; training step re-accumulates the AdamW-side gradient means from scratch.
+%macro ZERO_ADAMW_ACCUM_PTR 2
+    mov rdi, [%1]
+    mov rcx, %2
+    xor eax, eax
+    rep stosd
+%endmacro
+
 %macro ZERO_ADAMW_ACCUM 2
     lea rdi, [%1]
     mov rcx, %2
@@ -2047,6 +2117,17 @@ extern adamw_kloop_d_state
     rep stosd
 %endmacro
 %endif
+
+%macro STORE_BACKWARD_ROW_SAMPLE_PTR 3
+    cld
+    mov rax, [backward_forward_index]
+    imul rax, (%3 * 4)
+    mov rdi, [%1]
+    add rdi, rax
+    lea rsi, [probe_out]
+    mov rcx, %2
+    rep movsd
+%endmacro
 
 %macro STORE_BACKWARD_ROW_SAMPLE 3
     cld
@@ -4935,6 +5016,18 @@ extern adamw_kloop_d_state
 %endmacro
 
 _start:
+    ; .bss 2GB diet: the large host mirrors live in anonymous mmaps (zero-filled
+    ; like bss) so wide token-row profiles stay under the R_X86_64_32S limit.
+    MMAP_HOST_BUF value_stream_carried_seed_ptr, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
+    MMAP_HOST_BUF adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES * 4)
+    MMAP_HOST_BUF adamw_lm_head_grad_accum_ptr, (LM_HEAD_SAMPLE_VALUES * 4)
+    MMAP_HOST_BUF lm_head_logit_out_ptr, (LM_HEAD_LOGIT_VALUES * 4)
+    MMAP_HOST_BUF lm_head_grad_out_ptr, (LM_HEAD_SAMPLE_VALUES * 4)
+    MMAP_HOST_BUF backward_all_mlp_fc_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES * 4)
+    MMAP_HOST_BUF backward_all_value_stream_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES * 4)
+%ifdef FUSE_KLOOP
+    MMAP_HOST_BUF kloop_wte_seed_ptr, (LM_HEAD_WEIGHT_VALUES * 4)
+%endif
     ; lean training mode: when the launcher drops a marker file, skip the
     ; verification-only probe/sample file writes (kept: gradient images, CE
     ; losses, AdamW-side mean gradients). dtoh readbacks and checksums still
@@ -11011,10 +11104,10 @@ generation_reforward:
     ; after step 1 — give it its own buffer so each phase's feedback stays separate.
     cld
     lea rsi, [lm_head_seed_in]
-    lea rdi, [kloop_wte_seed_buf]
+    mov rdi, [kloop_wte_seed_ptr]
     mov rcx, (LM_HEAD_WEIGHT_VALUES * 4) / 8
     rep movsq
-    lea rax, [kloop_wte_seed_buf]
+    mov rax, [kloop_wte_seed_ptr]
     mov [wte_active_seed_ptr], rax
 %endif
 
@@ -11664,13 +11757,13 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 %endif
-    lea rdi, [lm_head_logit_out]
+    mov rdi, [lm_head_logit_out_ptr]
     mov rsi, [d_lm_head_logits]
     mov rdx, LM_HEAD_LOGIT_BYTES
     call cuda_memcpy_dtoh
     cmp byte [val_active], 0
     jne .val_pass_outputs
-    WRITE_OUTPUT lm_head_logits_output_file, lm_head_logit_out, LM_HEAD_LOGIT_BYTES
+    WRITE_OUTPUT_PTR lm_head_logits_output_file, lm_head_logit_out_ptr, LM_HEAD_LOGIT_BYTES
 
     ; in generation mode the runtime owns token selection and the multi-token
     ; loop; gradients are not produced on generation invocations
@@ -11701,7 +11794,7 @@ generation_reforward:
     jae fail                     ; single-digit indexed val-logits filenames
     add al, '0'
     mov [val_logits_win_digit], al
-    WRITE_OUTPUT val_logits_win_path, lm_head_logit_out, LM_HEAD_LOGIT_BYTES
+    WRITE_OUTPUT_PTR val_logits_win_path, lm_head_logit_out_ptr, LM_HEAD_LOGIT_BYTES
     call compute_ce_loss
     movss xmm0, [val_ce_sum]
     addss xmm0, [ce_loss_record + 24]
@@ -11771,11 +11864,11 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
-    lea rdi, [lm_head_logit_out]
+    mov rdi, [lm_head_logit_out_ptr]
     mov rsi, [d_lm_head_dlogits]
     mov rdx, LM_HEAD_LOGIT_BYTES
     call cuda_memcpy_dtoh
-    WRITE_OUTPUT lm_head_dlogits_output_file, lm_head_logit_out, LM_HEAD_LOGIT_BYTES
+    WRITE_OUTPUT_PTR lm_head_dlogits_output_file, lm_head_logit_out_ptr, LM_HEAD_LOGIT_BYTES
 
     lea rax, [d_lm_head_dlogits]
     mov [kernel_args + 0 * 8], rax
@@ -11837,16 +11930,16 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
-    lea rdi, [lm_head_grad_out]
+    mov rdi, [lm_head_grad_out_ptr]
     mov rsi, [d_lm_head_grad]
     mov rdx, LM_HEAD_SAMPLE_BYTES
     call cuda_memcpy_dtoh
-    WRITE_OUTPUT lm_head_weight_grad_sample_output_file, lm_head_grad_out, LM_HEAD_SAMPLE_BYTES
+    WRITE_OUTPUT_PTR lm_head_weight_grad_sample_output_file, lm_head_grad_out_ptr, LM_HEAD_SAMPLE_BYTES
     ; per-microstep AdamW-side accumulation (mean written after the loop)
     cmp qword [train_microstep_count], 1
     je .lm_head_grad_accumulated
-    lea rdi, [adamw_lm_head_grad_accum]
-    lea rsi, [lm_head_grad_out]
+    mov rdi, [adamw_lm_head_grad_accum_ptr]
+    mov rsi, [lm_head_grad_out_ptr]
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_accumulate
 .lm_head_grad_accumulated:
@@ -13052,7 +13145,7 @@ run_backward_block:
     inc rcx
     jmp .frontier_backward_mlp_fc_weight_checksum_loop
 .frontier_backward_mlp_fc_weight_checksum_done:
-    STORE_BACKWARD_ROW_SAMPLE backward_all_mlp_fc_samples, RMS_PROBE_VALUES, RMS_PROBE_VALUES
+    STORE_BACKWARD_ROW_SAMPLE_PTR backward_all_mlp_fc_samples_ptr, RMS_PROBE_VALUES, RMS_PROBE_VALUES
     PERSIST_BACKWARD_PARAMETER d_backward_mlp_fc_weight, 4
     mov qword [summary_buf + 1093 * 8], RMS_PROBE_BYTES
     mov qword [summary_buf + 1094 * 8], 1
@@ -14573,7 +14666,7 @@ run_backward_block:
     inc rcx
     jmp .frontier_backward_value_stream_checksum_loop
 .frontier_backward_value_stream_checksum_done:
-    STORE_BACKWARD_ROW_SAMPLE backward_all_value_stream_samples, RMS_PROBE_VALUES, RMS_PROBE_VALUES
+    STORE_BACKWARD_ROW_SAMPLE_PTR backward_all_value_stream_samples_ptr, RMS_PROBE_VALUES, RMS_PROBE_VALUES
     mov qword [summary_buf + 1181 * 8], RMS_PROBE_BYTES
     mov qword [summary_buf + 1182 * 8], 1
     mov [summary_buf + 1183 * 8], rbx
@@ -15049,19 +15142,19 @@ backward_block_complete:
     lea rsi, [backward_transition_scalar_host]
     mov rcx, BACKWARD_TRANSITION_SCALAR_VALUES
     call adamw_grad_accumulate
-    lea rdi, [adamw_value_stream_accum]
-    lea rsi, [backward_all_value_stream_samples]
+    mov rdi, [adamw_value_stream_accum_ptr]
+    mov rsi, [backward_all_value_stream_samples_ptr]
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
     call adamw_grad_accumulate
 .adamw_grads_accumulated:
     WRITE_OUTPUT frontier_backward_all_mlp_proj_samples_output_file, backward_all_mlp_proj_samples, (FORWARD_RESIDENCY_ROWS * MLP_WEIGHT_SAMPLE_BYTES)
-    WRITE_OUTPUT frontier_backward_all_mlp_fc_samples_output_file, backward_all_mlp_fc_samples, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+    WRITE_OUTPUT_PTR frontier_backward_all_mlp_fc_samples_output_file, backward_all_mlp_fc_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     WRITE_OUTPUT frontier_backward_all_output_samples_output_file, backward_all_output_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT frontier_backward_all_q_samples_output_file, backward_all_q_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT frontier_backward_all_k_samples_output_file, backward_all_k_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT frontier_backward_all_v_samples_output_file, backward_all_v_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT frontier_backward_all_gate_samples_output_file, backward_all_gate_samples, (FORWARD_RESIDENCY_ROWS * BACKWARD_GATE_SAMPLE_BYTES)
-    WRITE_OUTPUT frontier_backward_all_value_stream_samples_output_file, backward_all_value_stream_samples, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+    WRITE_OUTPUT_PTR frontier_backward_all_value_stream_samples_output_file, backward_all_value_stream_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     mov qword [suppress_output], 1
 
     FREE_DEVICE_PTR d_backward_ln1
@@ -15173,16 +15266,16 @@ backward_block_complete:
     lea rdi, [adamw_transition_scalar_accum]
     mov rcx, BACKWARD_TRANSITION_SCALAR_VALUES
     call adamw_grad_scale
-    lea rdi, [adamw_value_stream_accum]
+    mov rdi, [adamw_value_stream_accum_ptr]
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
     call adamw_grad_scale
-    lea rdi, [adamw_lm_head_grad_accum]
+    mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_scale
     WRITE_OUTPUT_KEEP backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
     WRITE_OUTPUT_KEEP transition_scalars_mean_output_file, adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_BYTES
-    WRITE_OUTPUT_KEEP value_stream_samples_mean_output_file, adamw_value_stream_accum, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
-    WRITE_OUTPUT_KEEP lm_head_grad_mean_output_file, adamw_lm_head_grad_accum, LM_HEAD_SAMPLE_BYTES
+    WRITE_OUTPUT_KEEP_PTR value_stream_samples_mean_output_file, adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+    WRITE_OUTPUT_KEEP_PTR lm_head_grad_mean_output_file, adamw_lm_head_grad_accum_ptr, LM_HEAD_SAMPLE_BYTES
 .adamw_mean_done:
 .accum_mean_done:
 %if D24_INRUNTIME_REDUCE
@@ -15709,7 +15802,7 @@ load_runtime_manifest:
     je .next_layer
     mov rsi, r12
     imul rsi, layer3_value_stream_seed_in_size
-    lea rax, [value_stream_carried_seed_buf]
+    mov rax, [value_stream_carried_seed_ptr]
     add rsi, rax
     mov rdx, layer3_value_stream_seed_in_size
     push rsi
@@ -16436,7 +16529,8 @@ dec_forward_token:
     call dec_matmul
     call cuda_ctx_synchronize
     ; land the row where the shared sampler reads it
-    lea rdi, [lm_head_logit_out + (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4]
+    mov rdi, [lm_head_logit_out_ptr]
+    add rdi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
     mov rsi, [d_lm_head_logits]
     mov rdx, LM_HEAD_BOUND_VOCAB * 4
     call cuda_memcpy_dtoh
@@ -16751,7 +16845,7 @@ gather_value_embedding_rows:
     jne fail
     mov r15, r14
     imul r15, layer3_value_stream_seed_in_size
-    lea rax, [value_stream_carried_seed_buf]
+    mov rax, [value_stream_carried_seed_ptr]
     add r15, rax
     xor rbx, rbx
 .token_loop:
@@ -16939,7 +17033,8 @@ gen_uniform:
 ; called after each LM head pass in generation mode; returns rax = 0 to
 ; replay the forward with the slid window, rax = 1 when generation is done
 generation_step:
-    lea rsi, [lm_head_logit_out + (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4]
+    mov rsi, [lm_head_logit_out_ptr]
+    add rsi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
     ; top-k selection by repeated masked argmax over the real vocab; slot 0
     ; is the global argmax, so greedy is the k=1 special case of this loop
     xor r13, r13                ; selected slot count
@@ -17034,7 +17129,8 @@ generation_step:
     mov [gen_tokens_out + rax * 8 + GEN_TOKENS_HEADER_BYTES], r12
     ; append this step's final-row logits for the Python verifier
     mov rdi, [gen_logits_fd]
-    lea rsi, [lm_head_logit_out + (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4]
+    mov rsi, [lm_head_logit_out_ptr]
+    add rsi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
     mov rdx, LM_HEAD_BOUND_VOCAB * 4
     mov rcx, [gen_count]
     imul rcx, LM_HEAD_BOUND_VOCAB * 4
@@ -17145,7 +17241,8 @@ compute_ce_loss:
     jge .rows_done
     mov rax, r12
     imul rax, LM_HEAD_BOUND_VOCAB
-    lea rsi, [lm_head_logit_out + rax * 4]
+    mov rsi, [lm_head_logit_out_ptr]
+    lea rsi, [rsi + rax * 4]
     movss xmm0, [rsi]               ; running row max
     mov rcx, 1
 .max_loop:
@@ -17310,7 +17407,7 @@ kloop_reenter:
 %ifdef FUSE_KLOOP_DUMP
     ; diagnostic: dump the step-2 head-end host params for comparison against the
     ; staged promote's carried seeds (wte/lm_head/lambdas)
-    WRITE_OUTPUT kloop_dump_wte_file, kloop_wte_seed_buf, LM_HEAD_WEIGHT_VALUES * 4
+    WRITE_OUTPUT_PTR kloop_dump_wte_file, kloop_wte_seed_ptr, LM_HEAD_WEIGHT_VALUES * 4
     WRITE_OUTPUT kloop_dump_lmh_file, lm_head_seed_in, LM_HEAD_WEIGHT_VALUES * 4
     WRITE_OUTPUT kloop_dump_resid_file, resid_lambda_seed_in, resid_lambda_seed_in_size
     WRITE_OUTPUT kloop_dump_x0l_file, x0_lambda_seed_in, x0_lambda_seed_in_size
@@ -17357,8 +17454,8 @@ kloop_reenter:
     mov byte [accum_summary_saved], 0
     ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
-    ZERO_ADAMW_ACCUM adamw_value_stream_accum, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
-    ZERO_ADAMW_ACCUM adamw_lm_head_grad_accum, LM_HEAD_SAMPLE_VALUES
+    ZERO_ADAMW_ACCUM_PTR adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+    ZERO_ADAMW_ACCUM_PTR adamw_lm_head_grad_accum_ptr, LM_HEAD_SAMPLE_VALUES
     ; rebind the replay workspace (the real token/embedding workspace was freed
     ; before the frontier pass) and re-run the forward from d_frontier_source
     call ensure_replay_workspace
@@ -17413,7 +17510,7 @@ kloop_gather_value_embedding_rows:
     add rsi, rax
     mov rdi, [r10 + KLOOP_ADAMW_LAYER * 8]
     imul rdi, layer3_value_stream_seed_in_size
-    lea rax, [value_stream_carried_seed_buf]
+    mov rax, [value_stream_carried_seed_ptr]
     add rdi, rax
     mov rax, [kloop_ve_tok]
     imul rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
@@ -17433,7 +17530,7 @@ kloop_gather_value_embedding_rows:
     mov r11, [r10 + KLOOP_ADAMW_LAYER * 8]
     mov rax, r11
     imul rax, layer3_value_stream_seed_in_size
-    lea rcx, [value_stream_carried_seed_buf]
+    mov rcx, [value_stream_carried_seed_ptr]
     add rax, rcx
     mov [value_stream_seed_layer_table + r11 * 8], rax
     cmp r11, [layer3_value_residual_in + VR_LAYER_IDX * 8]
@@ -17455,7 +17552,7 @@ kloop_gather_value_embedding_rows:
     mov al, [accum_replay]
     mov [kloop_dump_replay_save], al
     mov byte [accum_replay], 0
-    WRITE_OUTPUT kloop_dump_ve_file, value_stream_carried_seed_buf, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
+    WRITE_OUTPUT_PTR kloop_dump_ve_file, value_stream_carried_seed_ptr, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
     WRITE_OUTPUT kloop_dump_win_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
     mov al, [kloop_dump_replay_save]
     mov [accum_replay], al

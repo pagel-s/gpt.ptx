@@ -312,7 +312,7 @@ extern kloop_step               ; shared outer-step counter (1..K)
 ; the updated embeddings/head/lambdas. The head is UNTIED: wte (kind 0) goes to
 ; its own runtime buffer, lm_head (kind 1) to the incbin seed.
 extern lm_head_seed_in
-extern kloop_wte_seed_buf
+extern kloop_wte_seed_ptr
 extern resid_lambda_seed_in
 extern x0_lambda_seed_in
 ; the runtime's per-window value-embed gather reads the kind-9 tables straight
@@ -1508,7 +1508,7 @@ _start:
     je .kloop_seed_x0
     jmp .kloop_seed_next
 .kloop_seed_wte:
-    lea rdi, [kloop_wte_seed_buf]
+    mov rdi, [kloop_wte_seed_ptr]
     jmp .kloop_seed_copy
 .kloop_seed_lm_head:
     lea rdi, [lm_head_seed_in]
