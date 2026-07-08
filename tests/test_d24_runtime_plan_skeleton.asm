@@ -1099,6 +1099,7 @@ section .data
     matmul_transb_mma_backward_a_kernel_name db "matmul_transb_mma_backward_a", 0
     matmul_transb_mma_backward_b_kernel_name db "matmul_transb_mma_backward_b", 0
     ce_grad_kernel_name db "softmax_cross_entropy_grad", 0
+    ce_loss_rows_kernel_name db "ce_loss_rows", 0
     relu_squared_kernel_name db "relu_squared_f32", 0
     relu_squared_backward_kernel_name db "relu_squared_backward_f32", 0
     rmsnorm_backward_kernel_name db "rmsnorm_backward_f32", 0
@@ -1811,6 +1812,7 @@ section .bss
     cu_func_matmul_transb_mma_backward_a resq 1
     cu_func_matmul_transb_mma_backward_b resq 1
     cu_func_ce_grad resq 1
+    cu_func_ce_loss_rows resq 1
     cu_func_relu_squared resq 1
     cu_func_relu_squared_backward resq 1
     cu_func_rmsnorm_backward resq 1
@@ -5549,6 +5551,10 @@ _start:
     lea rdi, [cu_func_ce_grad]
     mov rsi, [cu_module]
     lea rdx, [ce_grad_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_ce_loss_rows]
+    mov rsi, [cu_module]
+    lea rdx, [ce_loss_rows_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_relu_squared]
     mov rsi, [cu_module]
@@ -11906,13 +11912,29 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 %endif
+%ifdef FUSE_RACE
+    ; train passes keep the logits on device (ce_loss_rows consumes them
+    ; there); val/gen replays still need the host mirror for window commits
+    ; and token selection
+    cmp byte [val_active], 0
+    jne .lm_head_logits_dtoh
+    cmp byte [gen_active], 0
+    jne .lm_head_logits_dtoh
+    jmp .lm_head_logits_resident
+.lm_head_logits_dtoh:
+%endif
     mov rdi, [lm_head_logit_out_ptr]
     mov rsi, [d_lm_head_logits]
     mov rdx, LM_HEAD_LOGIT_BYTES
     call cuda_memcpy_dtoh
+%ifdef FUSE_RACE
+.lm_head_logits_resident:
+%endif
     cmp byte [val_active], 0
     jne .val_pass_outputs
+%ifndef FUSE_RACE
     WRITE_OUTPUT_PTR lm_head_logits_output_file, lm_head_logit_out_ptr, LM_HEAD_LOGIT_BYTES
+%endif
 
     ; in generation mode the runtime owns token selection and the multi-token
     ; loop; gradients are not produced on generation invocations
@@ -11929,7 +11951,11 @@ generation_reforward:
     jmp generation_cleanup
 .generation_hook_done:
 
+%ifdef FUSE_RACE
+    call compute_ce_loss_device
+%else
     call compute_ce_loss
+%endif
     WRITE_OUTPUT_KEEP ce_loss_output_file, ce_loss_record, CE_LOSS_RECORD_BYTES
     jmp .train_loss_committed
 
@@ -17521,6 +17547,62 @@ compute_ce_loss:
     mov dword [ce_loss_record + 28], 0
     pop r12
     ret
+
+%ifdef FUSE_RACE
+; device CE for train passes: ce_loss_rows reduces each logits row on device
+; and writes per-row losses into the dlogits buffer (scratch here; ce_grad
+; overwrites it immediately after), so only rows*4 bytes cross the bus and
+; the 16.7M host exp calls per pass disappear
+compute_ce_loss_device:
+    lea rax, [d_lm_head_logits]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_lm_head_targets]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_lm_head_dlogits]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [lm_head_token_rows]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [lm_head_vocab_rows]
+    mov [kernel_args + 4 * 8], rax
+    mov rdi, [cu_func_ce_loss_rows]
+    mov rsi, D24_BOUNDED_TOKEN_ROWS
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [probe_out]
+    mov rsi, [d_lm_head_dlogits]
+    mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
+    call cuda_memcpy_dtoh
+    fldz
+    xor rcx, rcx
+.sum_rows:
+    cmp rcx, D24_BOUNDED_TOKEN_ROWS
+    jge .rows_done
+    fadd dword [probe_out + rcx * 4]
+    inc rcx
+    jmp .sum_rows
+.rows_done:
+    fild qword [lm_head_token_rows]
+    fdivp st1, st0
+    fstp dword [ce_loss_record + 24]
+    mov rax, [ce_loss_magic_ref]
+    mov [ce_loss_record], rax
+    mov qword [ce_loss_record + 8], 1
+    mov rax, [lm_head_token_rows]
+    mov [ce_loss_record + 16], rax
+    mov dword [ce_loss_record + 28], 0
+    ret
+%endif
 
 ; load one validation window (rbx = global token offset) from the val corpus
 ; into microbatch_host; clobbers rax/rcx/rdi/rsi/rdx/r12

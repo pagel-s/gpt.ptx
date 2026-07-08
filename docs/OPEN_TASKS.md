@@ -418,6 +418,23 @@ seq512 race K=1 (commit 0b372eb): wall 283->192s; fwd+head 43.4->27.9s
 89.8s; ~102s non-pass (staging + optimizer + promote + one-time verifies).
 ~85 tok/s. 31 dtoh sites remain ungated (mostly small/one-time or entangled).
 
+## Fresh nsys attribution on the pass-2 RACE build (2026-07-08, wall 209s under nsys)
+GPU kernels are only ~19.6s of the ~192s step. API totals: dtoh 21.9s/248GB/
+49K calls (max single 201MB = lm-head grad; med 3.1MB = per-layer probes
+still ungated), ctxSync 20.3s/147,759 calls, alloc+free 6.7s/14K each,
+htod 3.5s/51.5GB (incl. 201MB lm-head weight re-upload per pass), launches
+2.8s/621,678 (kv_cache_append alone 393K at 981ns GPU each). DtoD: 650GB/step
+(39K copies avg 16.6MB) = the per-pass parameter staging from d_frontier_source
+-- weights only change once per step, so 31/32 of that traffic is redundant.
+GPU kernel whales: naive f32 matmul_transb 3.9s/4669 calls, kv_cache_decode_
+attention 3.4s/768, attention_scores_f32 3.0s, attention_value_f32 1.5s,
+f32_to_bf16 0.9s/81K launches. Residual ~115s is host work between calls
+(CE x87 loop = 537M gen_exp_f32 calls/step, sample stores, plan loops).
+BIG STRUCTURAL CANDIDATE: zero-copy staging -- point d_ptrs slots at
+d_frontier_source + checkpoint_off instead of dtod-staging read-only weights
+per pass (weights are read-only in fwd/bwd; optimizer updates frontier source
+in place). Kills 650GB DtoD + its launches/syncs.
+
 NEXT (sized by reading the hot path):
 - host CE loop: compute_ce_loss does 512x32768 elements with a CALL to x87
   gen_exp_f32 PER ELEMENT = 16.7M calls/pass, 537M/step, plus the 64MB/pass

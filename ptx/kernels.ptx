@@ -4624,6 +4624,146 @@ $L_ce_ret:
     ret;
 }
 
+// CE row losses (loss reporting without the logits round-trip):
+// losses[row] = logsumexp(logits[row,:]) - logits[row, targets[row]]
+// Grid: rows, Block: 256 (power of two, matches 1024B smem)
+.visible .entry ce_loss_rows(
+    .param .u64 logits,
+    .param .u64 targets,
+    .param .u64 losses,
+    .param .u32 rows,
+    .param .u32 vocab
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<16>;
+    .shared .align 4 .b8 cel_smem[1024];
+
+    ld.param.u64 %rd1, [logits];
+    ld.param.u64 %rd2, [targets];
+    ld.param.u64 %rd3, [losses];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [vocab];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra $L_cel_ret;
+
+    mul.lo.u32 %r7, %r3, %r2; // row * vocab
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %rd1, %rd4; // logits row
+
+    mul.wide.u32 %rd7, %r3, 4;
+    add.s64 %rd8, %rd2, %rd7;
+    ld.global.u32 %r5, [%rd8]; // target
+
+    // max(logits[row])
+    mov.f32 %f1, 0fff800000; // -inf
+    mov.u32 %r7, %r6;
+$L_cel_max_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_cel_max_end;
+    mul.wide.u32 %rd9, %r7, 4;
+    add.s64 %rd10, %rd5, %rd9;
+    ld.global.f32 %f2, [%rd10];
+    max.f32 %f1, %f1, %f2;
+    add.u32 %r7, %r7, %r4;
+    bra $L_cel_max_loop;
+$L_cel_max_end:
+
+    mov.u32 %r8, cel_smem;
+    mul.lo.u32 %r9, %r6, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_cel_max_reduce:
+    setp.eq.u32 %p4, %r11, 0;
+    @%p4 bra $L_cel_max_ready;
+    setp.ge.u32 %p5, %r6, %r11;
+    @%p5 bra $L_cel_max_reduce_sync;
+
+    add.u32 %r12, %r6, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f1, [%r10];
+    ld.shared.f32 %f6, [%r14];
+    max.f32 %f1, %f1, %f6;
+    st.shared.f32 [%r10], %f1;
+
+$L_cel_max_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_cel_max_reduce;
+
+$L_cel_max_ready:
+    ld.shared.f32 %f1, [cel_smem];
+    bar.sync 0;
+
+    // sum(exp(logits - max))
+    mov.f32 %f3, 0f00000000;
+    mov.u32 %r7, %r6;
+$L_cel_sum_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_cel_sum_end;
+    mul.wide.u32 %rd9, %r7, 4;
+    add.s64 %rd10, %rd5, %rd9;
+    ld.global.f32 %f2, [%rd10];
+    sub.f32 %f2, %f2, %f1;
+    mul.f32 %f2, %f2, 0f3fb8aa3b; // log2(e)
+    ex2.approx.f32 %f2, %f2;
+    add.f32 %f3, %f3, %f2;
+    add.u32 %r7, %r7, %r4;
+    bra $L_cel_sum_loop;
+$L_cel_sum_end:
+
+    st.shared.f32 [%r10], %f3;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_cel_sum_reduce:
+    setp.eq.u32 %p4, %r11, 0;
+    @%p4 bra $L_cel_sum_ready;
+    setp.ge.u32 %p5, %r6, %r11;
+    @%p5 bra $L_cel_sum_reduce_sync;
+
+    add.u32 %r12, %r6, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f3, [%r10];
+    ld.shared.f32 %f6, [%r14];
+    add.f32 %f3, %f3, %f6;
+    st.shared.f32 [%r10], %f3;
+
+$L_cel_sum_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_cel_sum_reduce;
+
+$L_cel_sum_ready:
+    setp.ne.u32 %p6, %r6, 0;
+    @%p6 bra $L_cel_ret;
+    ld.shared.f32 %f3, [cel_smem];
+    // loss = ln(sum) + max - logits[target]
+    lg2.approx.f32 %f4, %f3;
+    mul.f32 %f4, %f4, 0f3f317218; // ln(2)
+    add.f32 %f4, %f4, %f1;
+    mul.wide.u32 %rd9, %r5, 4;
+    add.s64 %rd10, %rd5, %rd9;
+    ld.global.f32 %f2, [%rd10];
+    sub.f32 %f4, %f4, %f2;
+    add.s64 %rd11, %rd3, %rd7;
+    st.global.f32 [%rd11], %f4;
+
+$L_cel_ret:
+    ret;
+}
+
 // 18. SGD update
 // Params: [N], Grads: [N]
 // Grid: ceil(N / blockDim.x), Block: any positive x dimension
