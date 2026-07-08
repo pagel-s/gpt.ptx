@@ -673,3 +673,27 @@ value_residual_f32->3, relu_squared->1, rotary_qk_rmsnorm->0 (IN PLACE),
 softmax->0+1, attention_scores->2, attention_value->2, residual_add->2,
 interlayer_blend->4, f32_to_bf16->1, vec_copy->1, scalar_mul->1, *_backward
 grads->their dX/dB/dV arg.
+
+## Slice A LANDED + VERIFIED (2026-07-08, commit 40d8432): slot-6 direct bind
+RELOAD_BACKWARD_PARAMETER_BIND points frontier_ptrs[6] (value-gate weights,
+9.4MB x 2 reloads/layer) at d_frontier_source+checkpoint_off instead of dtod
+(~13.8GB/step). Mechanism installed for the bigger slots: frontier_owned_ptrs
+(bss, RACE) captured after the 10 ALLOC_FRONTIER_BUFFERs, restored (a) before
+each pass's backward loop at the 'w' mark (terminal block reads forward-staged
+OWNED buffers) and (b) before generation_cleanup's free loop; the BIND macro
+sets d_ptrs[logical]=owned so the terminal forward-staging invariant holds.
+SLOT 0 EXCLUDED on purpose: rmsnorm_backward reads frontier_ptrs[0] as an
+ACTIVATION input mid-block ("Route dLN2 through RMSNorm", ~13544) before the
+next (0,0) reload — slot 0 content is phase-multiplexed via an alias the
+static audit can't track; it stays on dtod until the recompute-scratch slice.
+Verified: local bounded RACE K=1 loss 68.989494 exact + K=2 exit 0; seq512
+stub verifier baseline 6b7e461 (28.47s) vs candidate 40d8432 (28.53s), all
+six artifacts byte-identical: RACE_BIND6_SEQ512_VERIFIED. Timing flat as
+expected — the win here is the proven mechanism.
+NEXT: recompute-scratch slice (slots 1-5, the ~170GB/step reload class):
+dedicated persistent RACE-gated activation buffers for the recompute writes
+(FC pre-act ~13117->slot1, Q ~14287/14529->slot2 + rotary in-place, K
+~14317/14559->slot3 + rotary, attn-value ~13736->slot4 + bf16 ~13254,
+value-resid ~12648/13696->slot5 + matmul ~13654 + bf16 ~12882), repoint the
+downstream reads, THEN switch the remaining reload sites to BIND. Resolve
+slot 0's activation alias while there (likely the same recompute family).
