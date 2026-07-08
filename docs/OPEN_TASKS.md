@@ -279,3 +279,13 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
   layer matmuls are the throughput-relevant ones and are already bf16.
 - #12 leftover audit: ~9 backward workspace buffers leak per microstep (MBs;
   audit before very large B / seq1024 B>4).
+
+## Benchmark (2026-07-08, RTX 6000 Ada, lean trim, bounded d24 profile)
+Fused K-loop (`build/bench_d24_kloop.sh`): K=1 284.8s, K=3 716.9s ->
+**marginal ~216s/step**, one-time init+writeback ~69s. Staged pipeline
+equivalent ~660-730s/step (runtime + AdamW + Muon + promote + checkpoint
+round-trips) -> **~3x per-step speedup from the fusion**. Caveats: bounded
+profile (token_rows=2) is optimizer/IO-dominated, NOT a nanochat throughput
+comparison; bf16 wmma impossible here (needs token_rows %16). Next for the
+nanochat race: full-token-rows profile + the tiled-smem mma kernel (current
+matmul ~13% of peak) + gate the per-step 2.9GB reduced-grad emit.
