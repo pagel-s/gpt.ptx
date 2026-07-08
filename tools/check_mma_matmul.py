@@ -13,7 +13,7 @@ def main() -> None:
     scale = max(1.0, float(np.abs(ref).max()))
     # both wmma kernels accumulate in fp32 but in a hardware-defined order, so
     # allow a small tolerance versus numpy's fp32 sum
-    for name, out in (("wmma", "mma_gpu.bin"), ("wmma_strip", "mma_strip_gpu.bin")):
+    for name, out in (("wmma", "mma_gpu.bin"), ("wmma_strip", "mma_strip_gpu.bin"), ("wmma_tiled", "mma_tiled_gpu.bin")):
         gpu = np.fromfile(ROOT / out, dtype=np.float32).reshape(m, n)
         if not np.isfinite(gpu).all():
             raise SystemExit(f"{name} matmul produced non-finite values")

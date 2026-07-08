@@ -36,6 +36,9 @@ section .data
     msg_mma_len equ $ - msg_mma
     msg_strip db "bf16_mma_strip_ns="
     msg_strip_len equ $ - msg_strip
+    name_tiled db "matmul_transb_mma_tiled", 0
+    msg_tiled db "bf16_mma_tiled_ns="
+    msg_tiled_len equ $ - msg_tiled
 
 section .bss
     cu_device resq 1
@@ -149,6 +152,20 @@ _start:
     call bench_kernel
     lea rdi, [msg_strip]
     mov rsi, msg_strip_len
+    call print_elapsed
+
+    ; --- bf16 tensor-core smem-tiled: 128-thread block per 64x64 tile ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [name_tiled]
+    call cuda_module_get_function
+    mov r14, (BM_N + 63) / 64
+    mov r15, (BM_M + 63) / 64
+    mov r13, 128
+    mov r12, 1
+    call bench_kernel
+    lea rdi, [msg_tiled]
+    mov rsi, msg_tiled_len
     call print_elapsed
 
     mov rdi, 0

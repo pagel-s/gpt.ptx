@@ -34,6 +34,8 @@ section .data
     strip_out_file db "tests/golden/mma_strip_gpu.bin", 0
     bwd_a_out_file db "tests/golden/mma_bwd_a_gpu.bin", 0
     bwd_b_out_file db "tests/golden/mma_bwd_b_gpu.bin", 0
+    tiled_name db "matmul_transb_mma_tiled", 0
+    tiled_out_file db "tests/golden/mma_tiled_gpu.bin", 0
 
 section .bss
     cu_device resq 1
@@ -129,6 +131,42 @@ _start:
     mov rdx, C_BYTES
     call cuda_memcpy_dtoh
     mov rdi, out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_out]
+    mov rdx, C_BYTES
+    call sys_write
+    mov rdi, [fd]
+    call sys_close
+
+    ; --- smem-tiled kernel: same inputs + args, 64x64 block tiles ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [tiled_name]
+    call cuda_module_get_function
+    mov rdi, [cu_func]
+    mov rsi, (MMA_N + 63) / 64      ; grid.x = 64-col tiles
+    mov rdx, (MMA_M + 63) / 64      ; grid.y = 64-row tiles
+    mov rcx, 1
+    mov r8, 128                     ; block.x = 4 warps
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [h_out]
+    mov rsi, [d_c]
+    mov rdx, C_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, tiled_out_file
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
     call sys_open
