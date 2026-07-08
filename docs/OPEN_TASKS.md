@@ -400,3 +400,11 @@ blocks vary; over-greedy wrapping can swallow live code between dtoh and the
 consumer). Validate: RACE K=1 completes + CE plausible; non-RACE build byte-
 unchanged; kloop_verify uses non-RACE (unaffected). Expected: ~800GB/step
 dtoh -> near zero for probe classes; F 243 -> ~120-150s.
+
+## FUSE_RACE first measurement (2026-07-09): -83s/step
+seq512 K=1 race trim: fwd+head 52.3->43.4s, bwd+reduce 191.2->117.5s; pass work
+243.5->160.9s (-83s == the dtoh attribution). Step ~334->~186s cumulative
+(persist gate + tiled kernel + 79-block probe gate); ~88 tok/s. Remaining in
+the 160.9s: validate-class dtoh blocks (19; per-layer full-activation verify
+loops ending jne fail), checksum-summary (13+6), host CE loop, 393K kv_append
+launches, alloc/free churn, naive backward mma kernels.
