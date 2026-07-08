@@ -641,18 +641,35 @@ K=3 wall: 273s, fail-lines 0 -> MARGINAL STEP = (273-130)/2 = 71.5s
 one-time checkpoint writeback) = ~58.5s, amortizes across K. Campaign
 marginal progression: ~334s/step start -> 71.5s/step = 4.7x.
 
-## NEXT SLICE MAPPED: backward reload direct-binding (ownership audit done)
+## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus
-recompute staging. AUDIT FINDING: physical slots are MULTIPLEXED — blind
-binding would corrupt the master: phys=1 receives kernel OUTPUT (terminal FC
-pre-activation recompute writes through frontier_ptrs+1*8, asm ~13117),
-phys=3 receives htod value-stream seeds (~12584, 13634, 14737), phys=7 htod
-(~12678). Read-only candidates: the phys=0,2,4,5,6 reload windows (verify each
-window has no write between reload and last read before binding). RELOAD
-sites: 12525(0) 12526(1) 12527(2) 12582(6) 12648(3) 12651(4) 12657/12661(5)
-13595(2) 13631(6) 13733(3) 14229(0) 14230(1) 14683(2). Approach per safe
-site: swap frontier_ptrs[slot] value to d_frontier_source+off for the window,
-restore the owned pointer before any write use / next stage; never let a
-kernel output or htod land while bound. Alternative for written slots: an
-owned once-per-step full-weight copy re-copied only for the written windows.
+recompute staging. DEFINITIVE AUDIT (PTX st.global param classification x
+launch-site cross-reference, 46 frontier_ptrs kernel uses in the backward
+region): only phys=0 and phys=6 are read-only. Slots 1-5 are deliberately
+CLOBBERED by activation recompute — the backward recomputes forward
+activations INTO the weight buffers after consuming the weights:
+  phys=1 <- matmul out (terminal FC pre-activation, ~13117)
+  phys=2 <- matmul out (recomputed Q, ~14236/14478) + rotary_qk IN-PLACE (~14292)
+  phys=3 <- matmul out (recomputed K, ~14266/14508) + rotary IN-PLACE (~14325)
+            + f32_to_bf16 out (~13747) + htod value seeds (12584/13634/14737)
+  phys=4 <- attention_value out (~13685) + f32_to_bf16 out (~13203)
+  phys=5 <- value_residual V out (12597/13645) + matmul out (13603) + bf16 out (12831)
+  phys=7 <- htod (12678)
+KEY INSIGHT: the recompute writes are ACTIVATION-sized (rows x dim/mlp_dim,
+~12MB max at seq512) while the buffers are WEIGHT-sized (~37MB) — the slots
+were reused as scratch to save allocations. THE CLEAN SLICE: (1) allocate
+dedicated persistent recompute scratch (~50MB total, RACE-gated), (2) repoint
+the recompute WRITE sites and their downstream READS at the new scratch,
+(3) then all 7 slots are read-only in backward -> RELOAD_BACKWARD_PARAMETER
+becomes a pointer swap (bind frontier_ptrs[slot]/d_ptrs[logical] at
+d_frontier_source+checkpoint_off) -> the whole backward reload DtoD class
+disappears. Gotcha: in-place rotary on recomputed Q/K stays fine (it targets
+the new scratch); the htod value-seed slot (3) needs its seed staged into
+scratch, not the bound weight pointer. Verify with the standalone+stub
+byte-identity pattern (all six artifacts) before and after.
+Write-direction table (kernel -> writing arg): matmul_transb->2, rmsnorm->1,
+value_residual_f32->3, relu_squared->1, rotary_qk_rmsnorm->0 (IN PLACE),
+softmax->0+1, attention_scores->2, attention_value->2, residual_add->2,
+interlayer_blend->4, f32_to_bf16->1, vec_copy->1, scalar_mul->1, *_backward
+grads->their dX/dB/dV arg.
