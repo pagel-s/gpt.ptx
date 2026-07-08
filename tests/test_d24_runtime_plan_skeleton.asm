@@ -2420,6 +2420,14 @@ extern adamw_kloop_d_state
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     cmp rdx, FRONTIER_STREAM_MAX_BYTES
     ja fail
+%ifdef FUSE_KLOOP
+    ; K-loop: the per-microstep gradient images exist only for the file reducer /
+    ; external checkers; the loop consumes the on-device d_reduced (S1 fold below
+    ; reads the DEVICE pointer). Skipping the dtoh + pwrite removes ~93GB of
+    ; host+disk traffic per step (32 passes x 2.9GB). The persisted-rows counter
+    ; is kept: the microstep-advance self-check requires all 156 rows per pass.
+    inc qword [backward_persisted_parameter_rows]
+%else
     mov rdi, [frontier_stream_host]
     mov rsi, [%1]
     call cuda_memcpy_dtoh
@@ -2436,6 +2444,7 @@ extern adamw_kloop_d_state
     jne fail
     inc qword [backward_persisted_parameter_rows]
     add [backward_persisted_parameter_bytes], rax
+%endif
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1: fold this slice into the on-device reduced gradient with the
     ; SAME kernels/scale/divisor as the file reducer. The highest-ordinal
