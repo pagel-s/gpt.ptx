@@ -33,6 +33,8 @@ section .data
     name_strip db "matmul_transb_mma_strip", 0
     name_bwd_a db "matmul_transb_mma_backward_a", 0
     name_bwd_b db "matmul_transb_mma_backward_b", 0
+    name_bwd_a_tiled db "matmul_transb_mma_backward_a_tiled", 0
+    name_bwd_b_tiled db "matmul_transb_mma_backward_b_tiled", 0
     msg_f32 db "f32_tiled_ns="
     msg_f32_len equ $ - msg_f32
     msg_bf16 db "bf16_scalar_ns="
@@ -48,6 +50,10 @@ section .data
     msg_bwd_a_len equ $ - msg_bwd_a
     msg_bwd_b db "bf16_mma_backward_b_ns="
     msg_bwd_b_len equ $ - msg_bwd_b
+    msg_bwd_a_tiled db "bf16_mma_backward_a_tiled_ns="
+    msg_bwd_a_tiled_len equ $ - msg_bwd_a_tiled
+    msg_bwd_b_tiled db "bf16_mma_backward_b_tiled_ns="
+    msg_bwd_b_tiled_len equ $ - msg_bwd_b_tiled
 
 section .bss
     cu_device resq 1
@@ -215,6 +221,20 @@ _start:
     mov rsi, msg_bwd_a_len
     call print_elapsed
 
+    ; --- bf16 tensor-core backward_a smem-tiled: 128-thread block per 64x64 tile ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [name_bwd_a_tiled]
+    call cuda_module_get_function
+    mov r14, (BM_K + 63) / 64
+    mov r15, (BM_M + 63) / 64
+    mov r13, 128
+    mov r12, 1
+    call bench_kernel
+    lea rdi, [msg_bwd_a_tiled]
+    mov rsi, msg_bwd_a_tiled_len
+    call print_elapsed
+
     ; --- bf16 tensor-core backward_b: dB[N,K] = dC^T[N,M] @ A[M,K] ---
     lea rdi, [cu_func]
     mov rsi, [cu_module]
@@ -239,6 +259,20 @@ _start:
     call bench_kernel
     lea rdi, [msg_bwd_b]
     mov rsi, msg_bwd_b_len
+    call print_elapsed
+
+    ; --- bf16 tensor-core backward_b smem-tiled: 128-thread block per 64x64 tile ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [name_bwd_b_tiled]
+    call cuda_module_get_function
+    mov r14, (BM_K + 63) / 64
+    mov r15, (BM_N + 63) / 64
+    mov r13, 128
+    mov r12, 1
+    call bench_kernel
+    lea rdi, [msg_bwd_b_tiled]
+    mov rsi, msg_bwd_b_tiled_len
     call print_elapsed
 
     mov rdi, 0

@@ -514,3 +514,17 @@ bf16_mma_backward_a 44.500ms (0.222ms/launch), bf16_mma_backward_b 45.320ms
 (0.227ms/launch). Finding: the backward pair is still one-warp/16x16 and ~3.6x
 slower than the smem-tiled forward kernel on the same geometry, so tiled
 backward variants are the next kernel-side improvement candidate.
+
+## Tiled backward MMA standalone kernels (2026-07-08)
+Added hand-written PTX smem-tiled backward kernels
+`matmul_transb_mma_backward_a_tiled` and `matmul_transb_mma_backward_b_tiled`.
+They use the same 128-thread / 64x64 CTA shape as the tiled forward kernel, with
+zero-fill guards for partial 64-wide contract/output chunks so the existing
+32x64x48 fixture verifies them without changing fixtures. Verification:
+`bash build/build_test_mma_matmul.sh` passes forward wmma/strip/tiled plus
+backward naive/tiled checks. Measured 200-launch totals on the local CUDA path:
+backward_a one-warp 44.553ms (0.223ms/launch) vs tiled 15.597ms
+(0.078ms/launch), backward_b one-warp 45.815ms (0.229ms/launch) vs tiled
+12.286ms (0.061ms/launch). Next: wire these into the runtime backward launch
+sites (`grid K/64 x M-or-N/64`, `block 128`) and verify d24 reduced-gradient /
+checkpoint identity on maddog.
