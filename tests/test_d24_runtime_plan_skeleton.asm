@@ -11745,7 +11745,7 @@ generation_reforward:
     jmp .frontier_rebind_loop
 .frontier_rebind_done:
     cmp qword [d_lm_head_weight], 0
-    jne .lm_head_allocs_ready
+    jne .lm_head_targets_refresh    ; buffers persist; targets are per-window
     lea rdi, [d_lm_head_weight]
     mov rsi, LM_HEAD_WEIGHT_BYTES
     call cuda_mem_alloc
@@ -11802,11 +11802,6 @@ generation_reforward:
     call cuda_mem_alloc
     cmp qword [d_lm_head_dlogits], 0
     je fail
-    lea rdi, [d_lm_head_dres2]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_lm_head_dres2], 0
-    je fail
     lea rdi, [d_lm_head_grad]
     mov rsi, LM_HEAD_WEIGHT_BYTES
     call cuda_mem_alloc
@@ -11822,6 +11817,18 @@ generation_reforward:
     ; scratch by the time the LM head runs). the val replay re-allocates
     ; these buffers but never consumes ce_grad targets, so the training
     ; target record must not be rewritten from the val window
+.lm_head_targets_refresh:
+    ; dres2 becomes d_backward_res2 and is freed by the backward pass, so it
+    ; remains per-train-pass even when the other LM-head buffers persist. Val
+    ; and generation replays do not consume it, so retain their live scratch.
+    cmp qword [d_lm_head_dres2], 0
+    jne .lm_head_dres2_ready
+    lea rdi, [d_lm_head_dres2]
+    mov rsi, RMS_PROBE_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_lm_head_dres2], 0
+    je fail
+.lm_head_dres2_ready:
     cmp byte [val_active], 0
     jne .lm_head_allocs_ready
     mov rdi, [d_lm_head_targets]
@@ -12125,11 +12132,13 @@ generation_reforward:
     call adamw_grad_accumulate
 .lm_head_grad_accumulated:
 
+%ifndef FUSE_RACE
     FREE_DEVICE_PTR d_lm_head_targets
     FREE_DEVICE_PTR d_lm_head_grad
     FREE_DEVICE_PTR d_lm_head_dlogits
     FREE_DEVICE_PTR d_lm_head_logits
     FREE_DEVICE_PTR d_lm_head_weight
+%endif
 
     ; single-train-row profiles keep the legacy image name; with gradient
     ; accumulation every pass writes the per-microstep contribution image
@@ -15168,11 +15177,13 @@ backward_block_complete:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
-%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_transition_scalars]
     mov rdx, 8
     call cuda_memcpy_dtoh
+    ; The scalar sample feeds the AdamW mean below; only its verification
+    ; checksum and output are disposable in race builds.
+%ifndef FUSE_RACE
     mov eax, [probe_out]
     xor eax, [probe_out + 4]
     mov qword [summary_buf + 1201 * 8], 8
@@ -15371,11 +15382,13 @@ backward_block_complete:
     call cuda_ctx_synchronize
 
     mov qword [suppress_output], 0
-%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_x0_accum]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
+    ; probe_out is the source for adamw_x0_grad_accum below; keep the DtoH
+    ; live in race builds and suppress only the verification-only file write.
+%ifndef FUSE_RACE
     WRITE_OUTPUT frontier_backward_x0_output_file, probe_out, RMS_PROBE_BYTES
 %endif
     WRITE_OUTPUT frontier_backward_all_transition_scalars_output_file, backward_transition_scalar_host, BACKWARD_TRANSITION_SCALAR_BYTES
@@ -17711,6 +17724,16 @@ kloop_reenter:
     FREE_DEVICE_PTR d_reduced
     FREE_DEVICE_PTR d_reduced_anchor
     FREE_DEVICE_PTR d_reduce_scratch
+%ifdef FUSE_RACE
+    ; head buffers persist across passes; the optimizer just rewrote the
+    ; lm-head weights, so drop the device copy to force a fresh upload
+    ; (and bf16 reconvert) on the next step's first pass
+    FREE_DEVICE_PTR d_lm_head_weight
+%if D24_FORWARD_BF16
+    FREE_DEVICE_PTR d_lm_head_weight_bf16
+    FREE_DEVICE_PTR d_lm_head_res2_bf16
+%endif
+%endif
     ; the lambdas were just updated by AdamW, so the baked-in probe bit patterns
     ; no longer apply (same semantics as manifest-carried lambda seeds)
     mov byte [resid_lambda_carried], 1

@@ -435,6 +435,33 @@ d_frontier_source + checkpoint_off instead of dtod-staging read-only weights
 per pass (weights are read-only in fwd/bwd; optimizer updates frontier source
 in place). Kills 650GB DtoD + its launches/syncs.
 
+## Device CE measured (2026-07-08, commit 03a4ee5): fwd+head 27.9->19.9s
+seq512 race K=1: wall 194s (flat vs 192 -- bwd segment bounced 61.9->69.3s,
+looks like run variance/GPU contention; the removed work was all in fwd).
+fwd+head avg 0.87->0.62s confirms the CE x87 loop + 64MB logits dtoh gone.
+
+## LM-head workspace persist (RACE): buffers survive passes
+The head allocs were already null-guarded; the per-pass FREE_DEVICE_PTRs
+defeated it. Under FUSE_RACE the five f32 head buffers now persist across
+passes (targets still re-uploaded per window via .lm_head_targets_refresh);
+kloop_reenter frees the weight copy (and bf16 mirrors when enabled) so each
+step re-uploads the optimizer-refreshed weights. Kills the 201MB/pass weight
+htod (6.4GB/step -> 201MB/step) + 4 alloc/free pairs per pass. Verified
+local bounded RACE K=1: loss identical pre/post (68.989494).
+
+## RACE K>=2 fixed + verified (2026-07-08)
+The persist build's error 700 was a real lifetime bug: d_lm_head_dres2 becomes
+d_backward_res2 and is freed every pass, but the persistent-allocation branch
+skipped recreating it after pass 1. It is per-pass again; the intended five
+head buffers still persist. Two probe gates also dropped live AdamW inputs
+(terminal transition scalars and the accumulated x0 gradient); their tiny DtoH
+copies now remain while only checksums/files are gated. The earlier base-build
+silent exit was a false lead from stale seq512 mean-gradient incbins sharing
+prefix-independent d24_* paths with the bounded profile: rebuild AdamW after
+the matching runtime refreshes those files. On maddog, bounded RACE K=2 now
+completes (146.76s), and its 13.9GB AdamW + 11.3GB Muon checkpoints are both
+byte-identical to a fresh non-RACE K=2 run (154.46s).
+
 NEXT (sized by reading the hot path):
 - host CE loop: compute_ce_loss does 512x32768 elements with a CALL to x87
   gen_exp_f32 PER ELEMENT = 16.7M calls/pass, 537M/step, plus the 64MB/pass
