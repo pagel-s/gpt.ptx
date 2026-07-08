@@ -632,3 +632,24 @@ RACE_FWD_DIAG_SEQ512_VERIFIED. Elapsed: baseline 98.64s -> candidate 36.51s —
 the six forward probe mirrors (score/probs/attn-value/attn-out/res1/transition-
 norm, MBs per layer per pass) were the largest single runtime wall item found
 so far.
+
+## Cumulative measurement at HEAD (2026-07-08, tiled_run config, device 0 Ada)
+seq512 race K=1 wall: 334s (campaign start) -> 283 -> 192/194 -> 130s at
+1f3fab3 (fwd bf16 + all RACE slices; fail-lines 0). ~126 tok/s. K=3 marginal
+measurement in flight (checkpoint writeback amortizes across K).
+
+## NEXT SLICE MAPPED: backward reload direct-binding (ownership audit done)
+The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
+d_frontier_source into 7 rotating physical buffers, per layer per pass) plus
+recompute staging. AUDIT FINDING: physical slots are MULTIPLEXED — blind
+binding would corrupt the master: phys=1 receives kernel OUTPUT (terminal FC
+pre-activation recompute writes through frontier_ptrs+1*8, asm ~13117),
+phys=3 receives htod value-stream seeds (~12584, 13634, 14737), phys=7 htod
+(~12678). Read-only candidates: the phys=0,2,4,5,6 reload windows (verify each
+window has no write between reload and last read before binding). RELOAD
+sites: 12525(0) 12526(1) 12527(2) 12582(6) 12648(3) 12651(4) 12657/12661(5)
+13595(2) 13631(6) 13733(3) 14229(0) 14230(1) 14683(2). Approach per safe
+site: swap frontier_ptrs[slot] value to d_frontier_source+off for the window,
+restore the owned pointer before any write use / next stage; never let a
+kernel output or htod land while bound. Alternative for written slots: an
+owned once-per-step full-weight copy re-copied only for the written windows.
