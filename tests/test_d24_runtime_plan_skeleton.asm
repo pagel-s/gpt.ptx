@@ -3242,6 +3242,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -3274,6 +3275,7 @@ extern adamw_kloop_d_state
     jne %%summary_done
     WRITE_OUTPUT %1, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
 %%summary_done:
+%endif
 %endmacro
 
 %macro RUN_FORWARD_ATTENTION_VALUE 2
@@ -3305,6 +3307,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -3337,6 +3340,7 @@ extern adamw_kloop_d_state
     jne %%probs_summary_done
     WRITE_OUTPUT %1, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
 %%probs_summary_done:
+%endif
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -3374,6 +3378,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -3417,6 +3422,7 @@ extern adamw_kloop_d_state
     jne %%attn_summary_done
     WRITE_OUTPUT %2, probe_out, RMS_PROBE_BYTES
 %%attn_summary_done:
+%endif
 %endmacro
 
 %macro RUN_FORWARD_KV_PRESERVE_Q 0
@@ -3775,6 +3781,7 @@ extern adamw_kloop_d_state
     call cuda_ctx_synchronize
 %%attnout_matmul_done:
 
+%ifndef FUSE_RACE
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -3814,6 +3821,7 @@ extern adamw_kloop_d_state
 %%frontier_projection_matched:
     inc qword [summary_buf + 1047 * 8]
 %%projection_summary_done:
+%endif
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -3846,6 +3854,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifndef FUSE_RACE
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -3884,6 +3893,7 @@ extern adamw_kloop_d_state
 %%frontier_residual_matched:
     inc qword [summary_buf + 1052 * 8]
 %%residual_summary_done:
+%endif
 %endmacro
 
 %macro RECORD_FORWARD_MLP_CHECKSUM 4
@@ -4559,6 +4569,9 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE
+    jmp %%done
+%else
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -4589,6 +4602,7 @@ extern adamw_kloop_d_state
     mov [summary_buf + 1068 * 8], rbx
     WRITE_OUTPUT frontier_transition_norm_output_file, probe_out, RMS_PROBE_BYTES
     jmp %%done
+%endif
 %%terminal:
     cmp qword [forward_projection_frontier_mode], 0
     jne %%frontier_terminal

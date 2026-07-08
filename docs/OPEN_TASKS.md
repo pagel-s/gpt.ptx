@@ -611,3 +611,25 @@ the candidate at `nanochat_d24_speedrun_seq512` with `D24_FORWARD_BF16=1`,
 candidate 81.43s. SHA-256/cmp matched for the 2.8GB reduced gradient, x0 mean,
 transition-scalar mean, value-stream mean, LM-head mean, and CE mean
 (`RACE_SKIP_KV_SIDECAR_SEQ512_VERIFIED`).
+
+## RACE forward diagnostic DtoH gate (2026-07-08, local-verified; seq512 pending)
+Under `FUSE_RACE`, the runtime now skips six remaining forward diagnostic
+host-mirror/checksum blocks: score probes, attention probability probes,
+attention-value probes, attention-output projection probes, res1 probes, and the
+successor transition-norm probe. The kernels still run and leave the same device
+tensors for backward; only diagnostic summaries/files are suppressed. Non-RACE
+keeps the full host mirrors and checksum/file outputs.
+
+Verification so far: local non-RACE
+`bash build/build_test_d24_runtime_plan_skeleton.sh` passed with unchanged
+`runtime_train_ce_loss_mean=68.989494`; local `bash build/build_test_all_ptx.sh`
+passed; and the seq512 RACE fused-runtime object compiled with
+`BENCHMARK_PREFIX=nanochat_d24_speedrun_seq512`, `D24_FORWARD_BF16=1`,
+`D24_FRONTIER_BF16=1`, `D24_INRUNTIME_REDUCE=1`, `D24_LEAN=1`, `FUSE_KLOOP=1`,
+`FUSE_RACE=1`. Full seq512 byte-identity/perf verification is still pending:
+`ssh maddog` currently fails hostname resolution, a subsequent escalated network
+check was blocked by the environment usage limit, and local CUDA execution later
+started failing at `cuInit` 304 after the earlier local CUDA checks had passed.
+Next verifier: compare origin `32d43c8` against this candidate on maddog and
+cmp the reduced gradient, x0 mean, transition-scalar mean, value-stream mean,
+LM-head mean, and CE mean artifacts.
