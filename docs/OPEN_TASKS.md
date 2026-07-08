@@ -301,3 +301,26 @@ buffers (rows x vocab logits mirrors, probe/value-stream staging) to runtime
 mmap allocations (pointer indirection instead of absolute [buf] addressing).
 Until then the tiled-smem mma kernel is benchmarkable standalone
 (bench_mma_matmul.asm) and its win transfers directly.
+
+## Full-width results + race roadmap (2026-07-08)
+- Tiled smem wmma kernel landed: 0.074ms vs 0.197ms naive at 1024x768x3072
+  (2.7x, 13%->33% of bf16 peak), verified. NOT yet wired into the runtime's
+  launch sites (grid/block change; irrelevant until overhead falls, below).
+- bss diet landed + REVERIFIED bit-exact (kloop_verify green after the 43-site
+  mmap conversion).
+- FIRST full-width d24 runs (seq512, bf16+lean, RTX 6000 Ada):
+  bootstrap pass 476s; fused K-loop K=1 518.9s, K=3 1186.3s ->
+  **marginal 333.7s/step** (16,384 tokens/step => ~49 tok/s).
+- DECOMPOSITION: ~203s/step is the resident optimizer+fixed cost (measured on
+  the bounded profile); ~131s is 32 full-width fwd/bwd passes. At the tiled
+  kernel's 65 TFLOP/s the step's 71.8 TFLOP of matmul is ~1.1s -> the fwd/bwd
+  is ~99% NON-matmul overhead (per-pass re-staging of all 156 params, probe
+  dtoh mirrors, sync-per-launch). nanochat-equivalent on this GPU ~15k tok/s.
+- THE RACE ROADMAP, quantified: (1) LEAN-BUILD fast path — compile out probe
+  mirrors/self-checks + stage params once per step instead of per pass (the
+  loop already holds them resident in d_frontier_source!) -> targets the 131s;
+  (2) amortize the optimizer: nanochat spends the same optimizer work on 64x
+  more tokens/step — raise tokens/step (bigger microbatch rows or more rows
+  per pass, 48GB allows it) -> targets the 203s; (3) wire the tiled kernel into
+  the runtime launch sites; (4) async/streamed launches. (1)+(2) are the
+  orders-of-magnitude items.
