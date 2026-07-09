@@ -1083,25 +1083,63 @@ Verified: `build/build_test_attention_tiled.sh` checks dq/dk/dv naive == tiled
 bit-exact vs numpy; local non-RACE runtime unchanged; maddog seq512 six artifacts
 byte-identical vs `3cff1bc`. **seq2048 runtime step 50.54s -> 37.55s (-25.7%).**
 
-NEXT, ranked at seq2048 (re-profile first — the ranking above predates this slice):
-1. **f32 matmul in the hot path**: `matmul_transb_tiled64` 3.45s over 3,368 calls
-   at ~10.6 TFLOP/s, plus `matmul_transb_backward_a/b` at ~71ms per call over 24
-   LM-head calls. The bf16 tiled kernel runs 8x faster; these sites are f32
-   because N = padded_vocab is not a multiple of 16. Pad it, or register-block
-   the f32 backward pair.
-2. **My own tiled attention kernels are now the biggest attention items**:
-   `attention_value_f32_tiled` 3.18s + `attention_scores_f32_tiled` 2.51s. They
-   are still f32 scalar-fma; tensor cores are the next step.
-3. `softmax` 1.91s over 3,936 calls (484us each) — one row per block.
-4. `interlayer_blend_scalar_backward_f32` 1.85s, 3.46ms per call.
-5. **~36% of the step is not GPU work.** Needs the API/host attribution, not a
-   kernel.
-6. `f32_to_bf16`'s launches — weights are constant within a step but re-converted
-   every pass. A resident bf16 mirror of `d_frontier_source` (1.46GB), converted
-   once per step, kills them all.
+## MEASURED phase split of the seq2048 marginal step (2026-07-09)
+`tools/maddog/profile_kloop_phases.sh K=3`, reading step 2 (step 1 carries
+optimizer-state init; step 3 carries the 13.9GB checkpoint writeback, PA 64.7s):
 
-For the exact optimizer split, note `bench_d24_kloop.sh` sends the binary's stdout
-to /dev/null — run the fused binary directly or the `FUSE_PROFILE` marks are lost.
+| phase | per step | share |
+|---|---|---|
+| 32 forward/backward passes | ~37.6s | 51% |
+| reduce finalize (PF tail) | 11.23s | 15% |
+| **resident AdamW** | **20.52s** | **28%** |
+| resident Muon + promote | 4.13s | 6% |
+
+This corrects the earlier ">= 49% optimizer" bound (it subtracted a whole
+standalone process from the marginal step). Real optimizer = 24.65s = 33%.
+
+**ROOT CAUSE of AdamW's 20.52s — it is not the update.** The update is 89 chunks
+of cuMemcpyDtoD + one `adamw_update` launch each, all on device. The cost is
+`.chunk_source_loop` (tests/test_d24_adamw_optimizer.asm ~L631), which re-assembles
+the ~2.8GB gradient EVERY STEP with host element-by-element loops
+(`mov [h_grad + rdx*4], eax`) then HtoD, after re-`pread`ing the four fresh
+mean-gradient files from disk (`reload_fresh_grad`, ~L461). The `kloop_step == 1`
+guard at L618 only skips the ALLOCATION of `d_adamw_grad`, not the assembly.
+Only the four mean sources change between steps; the fixture/zero/seed chunks are
+step-invariant and get rebuilt anyway.
+
+NEXT, ranked at seq2048 by measured cost:
+1. **AdamW `.chunk_source_loop`, 20.52s/step.** Hoist the step-invariant chunks
+   out of the per-step path (they are already in `d_adamw_grad`, which persists),
+   and assemble the four mean-gradient sources on device instead of host loops +
+   HtoD. The runtime already has those means resident (it accumulates them there),
+   so the disk round trip can go too. Biggest single win available.
+2. **The reduce finalize, 11.23s/step.** Never profiled. Second-biggest item.
+3. **The 32 forward/backward passes, ~37.6s/step.** GPU kernels are ~22.5s of the
+   37.55s standalone runtime step, so ~40% of the pass time is not GPU work.
+   Remaining kernel items (fresh nsys at 62de263, seq2048):
+   `matmul_transb_mma_tiled` 3.11s/23,083 | `attention_value_f32_tiled`
+   2.93s/5,048 | `matmul_transb_tiled64` 2.85s/3,368 (f32, 10.6 TFLOP/s) |
+   `attention_scores_f32_tiled` 2.04s/3,934 | `softmax` 1.90s/3,936 (at ~834GB/s,
+   i.e. bandwidth-bound, leave it) | `interlayer_blend_scalar_backward_f32`
+   1.72s/533 | `matmul_transb_backward_b` 1.60s/**24** (66.6ms each) |
+   `f32_to_bf16` 1.44s/59,511 | `matmul_transb_backward_a` 1.22s/**24**.
+   - `matmul_transb_backward_a/b` (2.82s over 48 LM-head calls) are naive scalar
+     f32 with no smem. Register-block them like `matmul_transb_tiled64` — bit-exact,
+     proven template. Note dA = dC @ B is an NN matmul and dB = dC^T @ A is a TN
+     matmul, so neither can reuse `matmul_transb_tiled64` directly.
+   - `interlayer_blend_scalar_backward_f32` launches with **grid = 2 blocks**
+     (one per scalar), each strided-looping 3.1M elements with a `div.full.f32`
+     per element: 512 threads on an 84-SM GPU. A faster reduction changes the
+     summation order, so it CANNOT be bit-exact — needs a tolerance story first.
+   - `attention_value_f32_tiled` / `attention_scores_f32_tiled` are already at
+     ~18-20 TFLOP/s f32 (~50% of peak). Going faster needs bf16 tensor cores,
+     which changes numerics and breaks the byte-identity gate.
+4. `f32_to_bf16`'s 59,511 launches — weights are constant within a step but are
+   re-converted every pass. A resident bf16 mirror of `d_frontier_source` (1.46GB),
+   converted once per step, kills them all.
+
+(`bench_d24_kloop.sh` sends the binary's stdout to /dev/null, so `FUSE_PROFILE`
+marks are lost there — use `tools/maddog/profile_kloop_phases.sh`.)
 
 ## Campaign position (2026-07-09)
 seq512 RACE standalone runtime step (fwd/bwd/reduce, `CUDA_VISIBLE_DEVICES=1`):

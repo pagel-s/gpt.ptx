@@ -122,20 +122,38 @@ understates it** — rank targets at seq2048.
 
 ## Where the marginal step goes
 
-At HEAD (`62de263`), seq2048. The standalone runtime step (37.55s) is a whole
-process — it includes init and the ~2.9GB emit, neither of which is in the
-marginal step — so subtracting it gives a **bound**, not a split:
+Measured, not bounded: `tools/maddog/profile_kloop_phases.sh` with `K=3`, reading
+step 2. (Step 1 carries optimizer-state init; step 3 carries the 13.9GB checkpoint
+writeback, so its `PA` is 64.7s.)
 
-| | seq2048 |
-|---|---|
-| marginal step | **73.52s** |
-| forward + backward + reduce | **at most** 37.55s |
-| resident AdamW + Muon + promote | **at least** 35.97s (>= 49%) |
+| phase | seq2048, per step | share |
+|---|---|---|
+| 32 forward/backward passes | ~37.6s | 51% |
+| reduce finalize (`PF`, the tail after the last pass) | 11.23s | 15% |
+| **resident AdamW** | **20.52s** | **28%** |
+| resident Muon + on-device promote | 4.13s | 6% |
+| marginal step | **73.52s** | |
 
-The bound is enough to rank it: the optimizer is the largest single item in the
-step. A `FUSE_PROFILE` P&lt;F|A|M&gt; run gives the exact split. But see "How much is
-left in optimizer amortization" above — killing it entirely caps out at 1,745
-tok/s, so it is a 1.96x item, not the road to 15,000.
+Raw per-step marks (K=3): `F 9.90 / A 23.85 / M 6.21`, `F 11.23 / A 20.52 / M
+4.13`, `F 10.41 / A 64.72 / M 4.15`.
+
+This **corrects** the earlier "optimizer >= 49%" bound, which wrongly subtracted a
+whole standalone process from the marginal step. The real optimizer (AdamW + Muon)
+is 24.65s = 33%, so the 1,745 tok/s amortization ceiling above is optimistic and
+should be re-derived from this split.
+
+**AdamW's 20.52s per step is not the update.** The update is 89 chunks of
+`cuMemcpyDtoD` plus one `adamw_update` launch each, entirely on device. The cost
+is `.chunk_source_loop` in `tests/test_d24_adamw_optimizer.asm` (~L631): it
+re-assembles the ~2.8GB gradient **every step** with host element-by-element loops
+(`mov [h_grad + rdx*4], eax`) followed by HtoD, after re-`pread`ing the four fresh
+mean-gradient files from disk (`reload_fresh_grad`). The `kloop_step == 1` guard
+at L618 only skips the *allocation* of `d_adamw_grad`, not the assembly. Only the
+four mean sources change between steps; the fixture/zero/seed chunks are
+step-invariant and are rebuilt regardless.
+
+And `PF` at 11.23s — the reduce finalize alone, after the last pass — is the
+second-biggest single item and has never been looked at.
 
 
 ## Context length (parity)
