@@ -47,6 +47,14 @@ require_fresh() {
   [ "$f" -nt "$STAMP" ] || { echo "FATAL: $what left a STALE $f (older than the stage) -- its run failed" >&2; exit 1; }
 }
 
+# The four AdamW mean gradients. No harness has ever compared these between the
+# K-loop and the staged pipeline -- only the frontier reduced gradient. They are
+# what AdamW actually consumes, so a difference here explains a checkpoint diff.
+MEANS="d24_frontier_backward_x0_mean_f32.bin
+d24_frontier_backward_all_transition_scalars_mean_f32.bin
+d24_frontier_backward_all_value_stream_samples_mean_f32.bin
+d24_lm_head_weight_grad_mean_f32.bin"
+
 ACKPT="$SCHED/d24_adamw_optimizer_checkpoint_f32.bin"
 ANEXT="$SCHED/d24_adamw_optimizer_checkpoint_next_f32.bin"
 
@@ -58,6 +66,7 @@ require_fresh "$GRAD" "K-loop K=2"
 require_fresh "$ACKPT" "K-loop K=2"
 cp "$GRAD" "$SCHED/kloop_grad2.bin"
 cp "$ACKPT" "$SCHED/kloop_adamw_ckpt2.bin"
+for m in $MEANS; do require_fresh "$SCHED/$m" "K-loop K=2"; cp "$SCHED/$m" "$SCHED/kloop_$m"; done
 
 echo "=== [2/8] Fused K=1 -> step-1 optimizer checkpoints ==="
 touch "$STAMP"
@@ -80,6 +89,22 @@ D24_FRONTIER_SOURCE_SUFFIX=step1 D24_RUNTIME_PLAN_REUSE_BUILD=1 D24_INRUNTIME_RE
   bash build/build_test_d24_runtime_plan_skeleton.sh 2>&1 | tail -2
 require_fresh "$GRAD" "staged step 2"
 cp "$GRAD" "$SCHED/staged_grad2.bin"
+for m in $MEANS; do require_fresh "$SCHED/$m" "staged step 2"; done
+
+echo "=== [5b] Compare the four AdamW mean gradients (K-loop vs staged step 2) ==="
+mean_fail=0
+for m in $MEANS; do
+  if cmp -s "$SCHED/kloop_$m" "$SCHED/$m"; then
+    echo "  OK   $m"
+  else
+    echo "  DIFF $m  ($(cmp "$SCHED/kloop_$m" "$SCHED/$m" 2>&1 | head -1))"
+    mean_fail=1
+  fi
+done
+if [ "$mean_fail" = "1" ]; then
+  echo "ADAMW MEAN GRADIENTS DIFFER: AdamW's inputs are not the same on the two paths."
+  echo "That alone explains a stage-8 checkpoint mismatch; fix this before blaming the optimizer."
+fi
 
 echo "=== [6/8] Verify: K-loop step-2 grad == staged step-2 grad ==="
 if cmp -s "$SCHED/kloop_grad2.bin" "$SCHED/staged_grad2.bin"; then
