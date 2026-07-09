@@ -7064,6 +7064,11 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE
+    ; the score probe is O(seq^2): 201MB per pass at 2048 token rows, purely to
+    ; XOR it into a summary slot. RACE skips the mirror.
+    xor rbx, rbx
+%else
     lea rdi, [probe_out]
     mov rsi, [d_attention_scores]
     mov rdx, [all_layer_forward_plan_in + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
@@ -7078,6 +7083,7 @@ generation_reforward:
     inc rcx
     jmp .embedding_scores_sample_xor_loop
 .embedding_scores_sample_xor_done:
+%endif
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_SCORE_WORKSPACE_SLOT * 8]
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
     mov r14, [all_layer_forward_plan_in + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
@@ -7196,6 +7202,9 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE
+    xor rbx, rbx
+%else
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r11]
@@ -7211,6 +7220,7 @@ generation_reforward:
     inc rcx
     jmp .embedding_attention_value_sample_xor_loop
 .embedding_attention_value_sample_xor_done:
+%endif
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_PROBS_WORKSPACE_SLOT * 8]
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
     mov r14, [all_layer_forward_plan_in + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
