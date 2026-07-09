@@ -893,11 +893,60 @@ artifacts byte-identical. Marker: `ATTENTION_TILED_SEQ512_VERIFIED`.
 This is the O(seq^2) term, so the win grows with sequence length — it matters
 more at nanochat's real context than the 3.2s it saves here.
 
-NEXT: `matmul_transb` (naive f32, ~2.6s GPU, ~4.7K calls) is now the top GPU
-item. The same trick applies — a shared-memory-tiled f32 variant that keeps the
-K-accumulation order is bit-exact, and `matmul_transb_mma_tiled` already shows
-the 64x64/128-thread shape works. After that the residual is host work between
-calls and ~195K `cuLaunchKernel`s.
+## Fresh nsys on the tiled-attention build (2026-07-09, seq512 RACE standalone)
+GPU kernels ~8.06s of the step; API `cuMemFree_v2` 6.00s/1,784 calls is a
+blocking sync point, not real free cost. Kernel ranking after the attention
+slice: `matmul_transb` 2.634s/3,371 (32.7%), `matmul_transb_mma_tiled` 1.039s/
+23,083, `f32_to_bf16` 0.770s/59,511(!), `attention_value_backward_probs_f32`
+0.663s/557 (1.19ms each), `attention_value_f32_tiled` 0.497s/4,491,
+`interlayer_blend_scalar_backward_f32` 0.419s/533,
+`matmul_transb_backward_a` 0.267s/24 (11.1ms each, LM head),
+`attention_scores_f32_tiled` 0.244s/3,934. Confirms the attention slice:
+scores 2.29 -> 0.244s, value 1.09 -> 0.497s.
+
+## matmul_transb 64x64 register blocking (2026-07-09, seq512 VERIFIED)
+`matmul_transb` was already smem-tiled, but at 16x16 with one output per thread:
+2 shared loads per fma, so ~5% of f32 peak. `matmul_transb_tiled64` keeps the
+16x16 thread block and gives each thread a 4x4 output micro-tile, so a 256-thread
+block covers a 64x64 output tile and the inner loop issues 8 shared loads per 16
+fma. Rows are staged as `[64][17]` (pad kills bank conflicts), threads map as
+`m = m0 + ty + 16i` / `n = n0 + tx + 16j` so both the B-tile shared reads and the
+C stores stay conflict-free/coalesced. Every accumulator still walks k in
+strictly increasing order with one fma per step and the k tail is bounded (not
+zero-padded), exactly as `matmul_transb` does, so it is bit-exact.
+
+Launch sites need no plan change: grid.x was already `ceil(N/16)` and grid.y
+`ceil(TOKEN_ROWS/16)`, and `ceil(ceil(x/16)/4) == ceil(x/64)`, so each grid dim
+just takes one more divide-by-4. 19 uniform sites + the LM-head site were
+rewritten; the 3 one-time embedding pilots and the single-row decode site keep
+the naive kernel.
+
+Standalone (`build/build_test_matmul_tiled64.sh`, RTX 4080): 512x1536x1536
+994us -> 297us per launch (3.34x), bit-exact on M=37 K=70 N=45 (off every tile
+boundary, short final k chunk) and both match numpy.
+
+Verification: local non-RACE `bash build/build_test_d24_runtime_plan_skeleton.sh`
+passed with unchanged `runtime_train_ce_loss_mean=68.989494`. maddog seq512 RACE
+standalone runtime vs `b04794a`: 16.78s -> 14.24s, all six artifacts
+byte-identical. Marker: `MATMUL64_SEQ512_VERIFIED`.
+
+## Campaign position (2026-07-09)
+seq512 RACE standalone runtime step (fwd/bwd/reduce, `CUDA_VISIBLE_DEVICES=1`):
+19.85s at `e3863e5` -> 16.61s (tiled attention) -> 14.24s (matmul64). -28.3%.
+
+NEXT, in order of measured GPU time on the tiled-attention profile (re-profile
+first — matmul_transb should now be ~0.8s):
+1. `f32_to_bf16` 0.770s over **59,511 launches**. Weights are constant within a
+   step but are re-converted every pass. Convert once per step (the K-loop
+   already holds them resident in `d_frontier_source`) -> ~0.75s GPU and ~57K
+   launches. This is structural, not a kernel rewrite.
+2. `attention_value_backward_probs_f32` 0.663s at 1.19ms/call and the rest of the
+   backward attention family (`attention_scores_backward_q/k_f32`,
+   `attention_value_backward_v_f32`, ~0.44s) are still naive — the same tiling
+   applies.
+3. `interlayer_blend_scalar_backward_f32` 0.419s/533 calls at 785us each.
+4. `matmul_transb_backward_a/b` 0.51s over just 48 LM-head calls (11.1/10.1ms
+   each) — register-block them like `matmul_transb_tiled64`.
 
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from

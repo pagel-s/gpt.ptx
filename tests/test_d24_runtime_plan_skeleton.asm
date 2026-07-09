@@ -1126,6 +1126,7 @@ section .data
     value_residual_backward_gate_kernel_name db "value_residual_backward_gate_f32", 0
     value_residual_backward_stream_kernel_name db "value_residual_backward_stream_f32", 0
     matmul_transb_kernel_name db "matmul_transb", 0
+    matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
     matmul_transb_bf16_kernel_name db "matmul_transb_bf16", 0
     matmul_transb_mma_kernel_name db "matmul_transb_mma", 0
     matmul_transb_mma_tiled_kernel_name db "matmul_transb_mma_tiled", 0
@@ -1842,6 +1843,7 @@ section .bss
     cu_func_value_residual_backward_gate resq 1
     cu_func_value_residual_backward_stream resq 1
     cu_func_matmul_transb resq 1
+    cu_func_matmul_transb_tiled64 resq 1
     cu_func_matmul_transb_bf16 resq 1
     cu_func_matmul_transb_mma resq 1
     cu_func_matmul_transb_mma_tiled resq 1
@@ -2316,11 +2318,13 @@ extern adamw_kloop_d_state
     lea rax, [%1 + ATTN_OUTPUT_DIM * 8]
     mov [kernel_args + 5 * 8], rax
 
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [%1 + ATTN_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [%1 + ATTN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [%1 + ATTN_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -3256,11 +3260,13 @@ extern adamw_kloop_d_state
     jmp %%proj_matmul_done
 %%proj_f32_launch:
 %endif
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_THREAD_X * 8]
     mov r9, 16
@@ -3978,11 +3984,13 @@ extern adamw_kloop_d_state
     jmp %%attnout_matmul_done
 %%attnout_f32_launch:
 %endif
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -4330,11 +4338,13 @@ extern adamw_kloop_d_state
     jmp %%fc_matmul_done
 %%fc_f32_launch:
 %endif
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -4563,11 +4573,13 @@ extern adamw_kloop_d_state
     jmp %%mlpproj_matmul_done
 %%mlpproj_f32_launch:
 %endif
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -5000,11 +5012,13 @@ extern adamw_kloop_d_state
     lea rax, [%1 + OUTPUT_DIM * 8]
     mov [kernel_args + 5 * 8], rax
 
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [%1 + OUTPUT_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [%1 + OUTPUT_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [%1 + OUTPUT_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -5204,11 +5218,13 @@ extern adamw_kloop_d_state
     mov [kernel_args + 4 * 8], rax
     lea rax, [%1 + BLOCK_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [%1 + BLOCK_FC_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [%1 + BLOCK_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [%1 + BLOCK_FC_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -5306,11 +5322,13 @@ extern adamw_kloop_d_state
     mov [kernel_args + 4 * 8], rax
     lea rax, [%1 + BLOCK_MODEL_DIM * 8]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [%1 + BLOCK_PROJ_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [%1 + BLOCK_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [%1 + BLOCK_PROJ_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -5883,6 +5901,10 @@ _start:
     lea rdi, [cu_func_matmul_transb]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_tiled64]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_tiled64_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_bf16]
     mov rsi, [cu_module]
@@ -8404,11 +8426,13 @@ generation_reforward:
     lea rax, [value_stream_in + VALUE_STREAM_MLP_OUTPUT_DIM * 8]
     mov [kernel_args + 5 * 8], rax
 
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [value_stream_in + VALUE_STREAM_MLP_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [value_stream_in + VALUE_STREAM_MLP_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [value_stream_in + VALUE_STREAM_MLP_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -8642,11 +8666,13 @@ generation_reforward:
     lea rax, [value_stream_in + VALUE_STREAM_MLP_PROJ_OUTPUT_DIM * 8]
     mov [kernel_args + 5 * 8], rax
 
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [value_stream_in + VALUE_STREAM_MLP_PROJ_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [value_stream_in + VALUE_STREAM_MLP_PROJ_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [value_stream_in + VALUE_STREAM_MLP_PROJ_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -9751,11 +9777,13 @@ generation_reforward:
     lea rax, [attention_output_in + OUTPUT_DIM * 8]
     mov [kernel_args + 5 * 8], rax
 
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [attention_output_in + OUTPUT_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [attention_output_in + OUTPUT_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [attention_output_in + OUTPUT_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -9959,11 +9987,13 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [block_mlp_in + BLOCK_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [block_mlp_in + BLOCK_FC_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [block_mlp_in + BLOCK_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [block_mlp_in + BLOCK_FC_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -10061,11 +10091,13 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [block_mlp_in + BLOCK_MODEL_DIM * 8]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [block_mlp_in + BLOCK_PROJ_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [block_mlp_in + BLOCK_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [block_mlp_in + BLOCK_PROJ_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -12303,9 +12335,13 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, LM_HEAD_VOCAB_BLOCKS
+    add rsi, 3
+    shr rsi, 2
     mov rdx, LM_HEAD_TOKEN_BLOCKS
+    add rdx, 3
+    shr rdx, 2
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -13420,11 +13456,13 @@ run_backward_block:
     mov [kernel_args + 4 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_THREAD_X * 8]
     mov r9, 16
@@ -13909,11 +13947,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_THREAD_X * 8]
     mov r9, 16
@@ -14551,11 +14591,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_THREAD_X * 8]
     mov r9, 16
@@ -14581,11 +14623,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_THREAD_X * 8]
     mov r9, 16
@@ -14793,11 +14837,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_THREAD_X * 8]
     mov r9, 16
@@ -14823,11 +14869,13 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb]
+    mov rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
+    add rsi, 3
+    shr rsi, 2
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_THREAD_X * 8]
     mov r9, 16
