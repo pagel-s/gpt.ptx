@@ -1982,13 +1982,19 @@ section .bss
     backward_transition_scalar_host resd BACKWARD_TRANSITION_SCALAR_VALUES
     backward_persisted_parameter_rows resq 1
     backward_persisted_parameter_bytes resq 1
-    backward_all_mlp_proj_samples resd (FORWARD_RESIDENCY_ROWS * MLP_WEIGHT_SAMPLE_VALUES)
     backward_all_mlp_fc_samples_ptr resq 1  ; mmap'd (rows-scaled)
+%ifndef FUSE_RACE
+    ; Diagnostic row samples. RACE gates every store and file write of these, so
+    ; the buffers are dead there — and they dominate the .bss growth with token
+    ; rows (1.18MB/row), which is what used to cap the linkable width. Keeping
+    ; them out of RACE builds is what makes the full 2048-token context link.
+    backward_all_mlp_proj_samples resd (FORWARD_RESIDENCY_ROWS * MLP_WEIGHT_SAMPLE_VALUES)
     backward_all_output_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_q_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_k_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_v_samples resd (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_VALUES)
     backward_all_gate_samples resd (FORWARD_RESIDENCY_ROWS * BACKWARD_GATE_SAMPLE_VALUES)
+%endif
     backward_all_value_stream_samples_ptr resq 1  ; mmap'd (rows-scaled)
     frontier_ptrs resq 10
 %ifdef FUSE_RACE

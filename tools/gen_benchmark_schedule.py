@@ -1294,11 +1294,9 @@ SCHEDULE_CASES = [
     ),
     ScheduleConfig(
         # wide d24 profile: 512-token window makes the step matmul-dominated
-        # (real training shape) and wmma-eligible (512 % 16 == 0) while keeping
-        # the runtime's host buffers under the 2GB .bss relocation limit
-        # (bss scales ~1.6MB/row; 2048 rows -> 4.1GB bss -> link failure). Used
-        # for fused K-loop throughput benchmarking; the bounded 2-row speedrun
-        # profile remains the bit-exact verification vehicle.
+        # (real training shape) and wmma-eligible (512 % 16 == 0). Kept as the
+        # mid-width throughput profile; the bounded 2-row speedrun profile
+        # remains the bit-exact verification vehicle.
         name="nanochat_d24_speedrun_seq512",
         depth=24,
         target_param_data_ratio=8.0,
@@ -1306,6 +1304,21 @@ SCHEDULE_CASES = [
         world_size=8,
         real_gradient_contributions=True,
         bounded_token_rows=512,
+    ),
+    ScheduleConfig(
+        # FULL nanochat context: token_rows == seq_len == 2048, so the SSSL
+        # window pattern is finally active (18 layers see a 512-token window,
+        # 6 see the full 2048) and attention is the real O(seq^2) shape. This
+        # is the parity profile for the speedrun comparison. Only links in RACE
+        # trim: the diagnostic backward row samples cost 1.18MB/token-row of
+        # .bss and would blow the +-2GB R_X86_64_32S relocation range.
+        name="nanochat_d24_speedrun_seq2048",
+        depth=24,
+        target_param_data_ratio=8.0,
+        device_batch_size=16,
+        world_size=8,
+        real_gradient_contributions=True,
+        bounded_token_rows=2048,
     ),
 ]
 
