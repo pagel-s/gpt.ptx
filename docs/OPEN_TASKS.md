@@ -1097,23 +1097,56 @@ optimizer-state init; step 3 carries the 13.9GB checkpoint writeback, PA 64.7s):
 This corrects the earlier ">= 49% optimizer" bound (it subtracted a whole
 standalone process from the marginal step). Real optimizer = 24.65s = 33%.
 
-**ROOT CAUSE of AdamW's 20.52s — it is not the update.** The update is 89 chunks
-of cuMemcpyDtoD + one `adamw_update` launch each, all on device. The cost is
-`.chunk_source_loop` (tests/test_d24_adamw_optimizer.asm ~L631), which re-assembles
-the ~2.8GB gradient EVERY STEP with host element-by-element loops
-(`mov [h_grad + rdx*4], eax`) then HtoD, after re-`pread`ing the four fresh
-mean-gradient files from disk (`reload_fresh_grad`, ~L461). The `kloop_step == 1`
-guard at L618 only skips the ALLOCATION of `d_adamw_grad`, not the assembly.
-Only the four mean sources change between steps; the fixture/zero/seed chunks are
-step-invariant and get rebuilt anyway.
+**AdamW sub-phase split (FUSE_PROFILE marks R/S/I/U, K=2, seq2048).** The
+`adamw_update` itself is **0.029s**. Before the fixes below, per step:
+
+| mark | what | step 1 | step 2 |
+|---|---|---|---|
+| R | reload the four fresh mean gradients from disk | 0.386s | 0.423s |
+| S | assemble the ~2.82GB gradient (host loops + HtoD + DtoH + pwrite) | 7.720s | 6.764s |
+| I | ftruncate/close/reopen the multi-GB files, then "resident state init" | 16.300s | 10.892s |
+| U | the actual `adamw_update` chunks | 0.029s | 0.029s |
+
+**BUG FOUND + FIXED (9946403): the K-loop was not doing multi-step AdamW.**
+`.resident_init` was not guarded by `kloop_step`, so every outer step reseeded the
+params from disk AND zeroed `first`/`second` — the moments were thrown away every
+step. `kloop_verify` could not catch it: at step 1 both paths start from
+`m = v = 0`, so step 1's update matches and step 2's *gradient* is byte-identical,
+which is all that harness compares. The divergence is in step 2's *update*. This
+is exactly the hole the "REMAINING: the 2-staged golden" note describes, and that
+golden is now the most important missing verification in the repo.
+
+**PERF FIXED (9946403):** `.chunk_source_loop` DtoH'd and `pwrite`'d the whole
+~2.82GB assembled gradient every step even under `FUSE_ADAMW`, where it is
+consumed on-device from `d_adamw_grad` and nothing reads the file. Now emitted on
+the final step only, as the runtime already does for its own reduced-gradient
+image. Measured: `S` 7.72s -> 4.43s on a non-final step.
+
+**STILL OPEN — and `I` is mislabelled.** Guarding `.resident_init` did NOT move
+`I` (10.26s / 11.10s after the fix). So `I`'s span is dominated by what sits
+between the `S` and `I` marks, not the init loop:
+- `sys_ftruncate` + `close` of the ~2.8GB parameter file and the ~2.82GB gradient
+  file, then reopening both, plus `O_TRUNC` on the 13.9GB checkpoint and three
+  more stream outputs — every step.
+- `.chunk_source_loop` still `pwrite`s the **~2.8GB parameter file** every step.
+  With `.resident_init` now skipped on steps >= 2, nothing reads it there, so it
+  can be gated the same way.
+Next person: put marks around the ftruncate/close block and the parameter pwrite
+to separate them, then gate both.
+
+Also of note: of the 2.82GB the host assembles per step, only 365MB is actual
+gradient — 2.45GB is zeros written into a buffer that persists and already holds
+zeros there (VALUE_STREAM is 6.25% real, X0_EMBEDDING 6.25%, LM_HEAD 100%).
 
 NEXT, ranked at seq2048 by measured cost:
-1. **AdamW `.chunk_source_loop`, 20.52s/step.** Hoist the step-invariant chunks
-   out of the per-step path (they are already in `d_adamw_grad`, which persists),
-   and assemble the four mean-gradient sources on device instead of host loops +
-   HtoD. The runtime already has those means resident (it accumulates them there),
-   so the disk round trip can go too. Biggest single win available.
+1. **The rest of AdamW's per-step file I/O (~15s/step).** Gate the ~2.8GB
+   parameter pwrite and the per-step ftruncate/close/reopen of the multi-GB files
+   (see above). Then assemble the four mean-gradient sources on device instead of
+   host loops + HtoD — the runtime already holds those means resident, so the
+   disk round trip goes too. Biggest single win available.
 2. **The reduce finalize, 11.23s/step.** Never profiled. Second-biggest item.
+3. **BUILD THE 2-STAGED ADAMW GOLDEN.** The moment-carry bug shipped undetected
+   because it does not exist. Until it does, no K>=2 checkpoint claim is verified.
 3. **The 32 forward/backward passes, ~37.6s/step.** GPU kernels are ~22.5s of the
    37.55s standalone runtime step, so ~40% of the pass time is not GPU work.
    Remaining kernel items (fresh nsys at 62de263, seq2048):
