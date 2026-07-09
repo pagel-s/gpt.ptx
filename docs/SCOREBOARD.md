@@ -37,12 +37,12 @@ Running the real context was worth **1.71x on its own** (371 -> 636 tok/s before
 any further kernel work), because the optimizer costs the same per step and now
 covers 4x the tokens.
 
-### How much is left in optimizer amortization: 1.79x, and no more
+### How much is left in optimizer amortization: 1.96x, and no more
 
 Let R be the per-token part of the step and O the optimizer (constant per step).
 Adding microsteps scales tokens and R together, leaving O fixed, so
 `tok/s = f*T / (f*R + O)` -> `T/R` as `f -> inf`. That ceiling is exactly the
-standalone runtime step. Measured at seq2048, R <= 50.54s and O >= 39.91s:
+standalone runtime step. Measured at seq2048, R <= 37.55s and O >= 35.97s:
 
 | tokens/step | step | tok/s |
 |---|---|---|
@@ -78,7 +78,7 @@ speed the step would cost 383/84.4 = 4.5s.
 
 So the gap is everything *around* the matmuls: the f32 kernels still in the hot
 path, the attention family, softmax, and ~1/3 of the step that is not GPU work at
-all. Optimizer amortization is a 1.7x tailwind on top of that, not the main event.
+all. Optimizer amortization is a 1.96x tailwind on top of that, not the main event.
 
 ## Marginal step, fused K-loop (the honest throughput number)
 
@@ -122,7 +122,7 @@ understates it** — rank targets at seq2048.
 
 ## Where the marginal step goes
 
-At HEAD (`3cff1bc`), seq2048. The standalone runtime step (50.54s) is a whole
+At HEAD (`62de263`), seq2048. The standalone runtime step (50.54s) is a whole
 process — it includes init and the ~2.9GB emit, neither of which is in the
 marginal step — so subtracting it gives a **bound**, not a split:
 
@@ -137,11 +137,6 @@ step. A `FUSE_PROFILE` P&lt;F|A|M&gt; run gives the exact split. But see "How mu
 left in optimizer amortization" above — killing it entirely caps out at 1,745
 tok/s, so it is a 1.96x item, not the road to 15,000.
 
-The optimizer cost is per-step and independent of tokens/step. That is why
-running the real context is worth 1.71x on its own, and why it is now the biggest
-single lever left: nanochat pays the same optimizer over 64x more tokens than
-seq512 does. Attacking it needs a fresh `FUSE_PROFILE` P&lt;F|A|M&gt; split; the last
-one, from when F was 284s, put AdamW at ~20-26s and Muon+promote at ~4s.
 
 ## Context length (parity)
 
