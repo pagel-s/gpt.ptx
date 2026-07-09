@@ -1068,16 +1068,18 @@ extern sys_print
 %define LM_HEAD_SAMPLE_VALUES LM_HEAD_WEIGHT_VALUES
 %define LM_HEAD_SAMPLE_BYTES (LM_HEAD_SAMPLE_VALUES * 4)
 %define D24_LAYER_SCALAR_BYTES (D24_LAYER_COUNT * 4)
-; workspace rows that scale with the bounded token rows (linear activations
-; and quadratic attention score/probability probes) must stay device-resident
-; for the reference forward, so the small-row threshold scales with the profile
-%define SMALL_WORKSPACE_LINEAR_BYTES (D24_BOUNDED_TOKEN_ROWS * 4 * D24_HIDDEN_DIM * 4)
-%define SMALL_WORKSPACE_SCORE_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_BOUNDED_TOKEN_ROWS * D24_HEAD_COUNT * 4)
-%if SMALL_WORKSPACE_SCORE_BYTES > SMALL_WORKSPACE_LINEAR_BYTES
-%define SMALL_WORKSPACE_ROW_SCALED_BYTES SMALL_WORKSPACE_SCORE_BYTES
-%else
-%define SMALL_WORKSPACE_ROW_SCALED_BYTES SMALL_WORKSPACE_LINEAR_BYTES
-%endif
+; Workspace rows that scale with the bounded token rows must stay device-resident
+; for the reference forward, so the small-row auto-select threshold scales with
+; the profile. It must NOT include the quadratic score term: the activation plan
+; carries the FULL unbounded microbatch byte counts (201MB per row), and at 2048
+; token rows rows*rows*heads*4 lands exactly on 201,326,592. That swept 53 of 67
+; workspaces into auto-select (9.87GB), blew the 6.44GB residency cap, and left
+; the later explicitly-listed workspaces -- the attention output among them --
+; silently unallocated. The score/probs workspaces are 3.2GB in the plan and
+; never fit under any threshold anyway, so the term only ever misfired.
+; At bounded (2 rows) and seq512 this is a no-op: seq512's linear and score terms
+; are both exactly 12,582,912.
+%define SMALL_WORKSPACE_ROW_SCALED_BYTES (D24_BOUNDED_TOKEN_ROWS * 4 * D24_HIDDEN_DIM * 4)
 %if SMALL_WORKSPACE_ROW_SCALED_BYTES > 1048576
 %define SMALL_WORKSPACE_ROW_MAX_BYTES SMALL_WORKSPACE_ROW_SCALED_BYTES
 %else

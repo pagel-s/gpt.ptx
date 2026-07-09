@@ -949,6 +949,41 @@ passed with unchanged `runtime_train_ce_loss_mean=68.989494`. maddog seq512 RACE
 standalone runtime vs `b04794a`: 16.78s -> 14.24s, all six artifacts
 byte-identical. Marker: `MATMUL64_SEQ512_VERIFIED`.
 
+## Full 2048-token context unblocked (2026-07-09)
+The `.bss` growth that capped the linkable sequence length was almost entirely
+six diagnostic buffers. Measured by diffing per-symbol sizes between the 2-row
+and 512-row objects: total growth 1,216,536 B per token row, of which
+`backward_all_mlp_proj_samples` is 589,824 and `backward_all_{q,k,v,output}_samples`
+are 147,456 each — 1,179,648 of the 1,216,536. `FUSE_RACE` already gated every
+store and file write of them (the buffer arrives as macro parameter `%8`, which
+only expands inside `%ifndef FUSE_RACE`), so gating the declarations too costs
+nothing. The seq2048 RACE object links at 631MB (.data 392MB + .bss 240MB),
+against the +-2GB `R_X86_64_32S` range.
+
+New profile `nanochat_d24_speedrun_seq2048` (`bounded_token_rows=2048`). Note
+that `seq_len` was ALWAYS 2048 — `bounded_token_rows` is what the runtime
+actually processes. So at seq512 the SSSL windows (512 short / 2048 long) both
+exceed the row count and **every layer is effectively full-causal**; only at
+seq2048 does the window mask bite (18 layers at 512, 6 at 2048), which is where
+the attention tile-skip earns its keep.
+
+Two bugs surfaced on the way, both in dead diagnostic code that RACE was already
+meant to remove but had left in the "31 ungated DtoH sites" pile:
+- The embedding pilot's score probe copies `heads*rows^2*4` = 201MB to the host
+  per run purely to XOR it into `summary_buf`.
+- The pilot's `attention_value_f32` writes `d_ptrs[attn_output_slot]`, which
+  holds no valid allocation at 2048 rows. `compute-sanitizer --tool memcheck` on
+  maddog named it exactly: "Invalid __global__ write of size 4 bytes at
+  attention_value_f32+0x950 ... Address 0xb4a0a3448 is out of bounds". It
+  surfaced only as `cuMemFree failed: 700` at the next blocking call.
+So the pilot's whole attention section (alloc scores/probs -> naive kernels ->
+checksums -> free) is now skipped under `FUSE_RACE`. Nothing downstream reads it;
+the real forward rewrites the slot.
+
+`CUDA_CALL` (asm/cuda.asm) now prints the caller's return address and the stashed
+rdi/rsi/rdx on any driver error. `cuMemcpyDtoH failed: 1` named neither the copy
+nor its size; the return address maps straight to a source site via `objdump`.
+
 ## Campaign position (2026-07-09)
 seq512 RACE standalone runtime step (fwd/bwd/reduce, `CUDA_VISIBLE_DEVICES=1`):
 19.85s at `e3863e5` -> 16.61s (tiled attention) -> 14.24s (matmul64). -28.3%.
