@@ -14,15 +14,15 @@ Ada) and are marked; **do not compare across devices**.
 |---|---|---|---|
 | nanochat equivalent, this class of GPU | 1,048,576 | — | **~15,000** |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | 102.98s | **636** |
+| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **90.45s** | **724** |
 
-**23.6x to go.** From ~49 tok/s at campaign start to 636: **13x**.
+**20.7x to go.** From ~49 tok/s at campaign start to 724: **14.8x**.
 
-Running the real context is worth **1.71x on its own** (371 -> 636 tok/s). The
-optimizer costs the same per step regardless of tokens, so quadrupling
-tokens/step amortizes it: the optimizer's share of the step falls from ~68% at
-seq512 to ~36% at seq2048. nanochat gets 64x more tokens per step than seq512
-does, which is most of what its 15k tok/s buys.
+Running the real context is worth **1.71x on its own** (371 -> 636 tok/s before
+any further kernel work). The optimizer costs the same per step regardless of
+tokens, so quadrupling tokens/step amortizes it: its share of the step falls from
+~68% at seq512 to ~44% at seq2048. nanochat gets 64x more tokens per step than
+seq512 does, which is most of what its 15k tok/s buys.
 
 ## Marginal step, fused K-loop (the honest throughput number)
 
@@ -38,6 +38,7 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | 3f64bd0 | seq512 | Ada | 51.5s | 318 | reload-bind |
 | 2e8f7f1 | seq512 | A6000 | 44.13s | 371 | tiled attention + matmul64 |
 | 875b239 | **seq2048** | A6000 | 102.98s | 636 | first full context |
+| 3cff1bc | **seq2048** | A6000 | **90.45s** | **724** | tiled backward dProbs |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
@@ -59,12 +60,14 @@ context. Measuring kernel work at seq512 systematically understates it.
 
 ## Where the marginal step goes
 
+At HEAD (`3cff1bc`):
+
 | | seq512 | seq2048 |
 |---|---|---|
-| runtime: forward + backward + reduce (32 microsteps) | 14.24s | 50.54s |
-| resident AdamW + Muon + promote | ~29.9s | ~37s (est.) |
-| marginal step | 44.13s | 102.98s |
-| optimizer share | ~68% | ~36% |
+| runtime: forward + backward + reduce (32 microsteps) | 13.28s | 50.54s |
+| resident AdamW + Muon + promote | ~30.9s | ~39.9s |
+| marginal step | ~44.1s | **90.45s** |
+| optimizer share | ~70% | ~44% |
 
 (The 2.9GB reduced-gradient emit is not in the marginal step; the K-loop skips it
 on every step but the last.)

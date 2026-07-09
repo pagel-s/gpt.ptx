@@ -1007,10 +1007,11 @@ A6000 — 65.64s, zero fail lines, all six artifacts written, CE token count 65,
 runtime step. seq512 stayed byte-identical throughout (`SEQ512_VERIFIED` against
 `2e8f7f1`). See `docs/SCOREBOARD.md`.
 
-**FUSED K-LOOP AT FULL CONTEXT (875b239):** K=1 172.0s, K=3 377.97s -> marginal
-**102.98s** for 65,536 tokens = **636 tok/s**, against 371 at seq512. Running the
-real context is worth 1.71x on its own, because the optimizer costs the same per
-step and now amortizes over 4x the tokens (its share falls ~68% -> ~36%).
+**FUSED K-LOOP AT FULL CONTEXT:** at `875b239` K=1 172.0s, K=3 377.97s ->
+marginal 102.98s for 65,536 tokens = 636 tok/s, against 371 at seq512. Running
+the real context is worth 1.71x on its own, because the optimizer costs the same
+per step and now amortizes over 4x the tokens. At `3cff1bc` (tiled dProbs) K=1
+148.61s, K=3 329.51s -> marginal **90.45s** = **724 tok/s**, optimizer share ~44%.
 
 ## Tiled backward dProbs (2026-07-09, seq512 VERIFIED, -23% at seq2048)
 `attention_value_backward_probs_f32` is structurally `attention_scores_f32` with
@@ -1032,7 +1033,7 @@ Standalone (RTX 4080, seq512 geometry): 1,149us -> 63.8us at window=512 (18.0x),
 LESSON: measuring kernel work at seq512 systematically understates it.
 
 NEXT, in order:
-1. **The optimizer**, ~37s of the 102.98s seq2048 marginal step and now the
+1. **The optimizer**, ~39.9s of the 90.45s seq2048 marginal step and now the
    biggest single item. Needs a fresh `FUSE_PROFILE` P<F|A|M> split.
 2. The three remaining naive O(seq^2) backward attention kernels:
    `attention_scores_backward_q_f32`, `attention_scores_backward_k_f32`,
