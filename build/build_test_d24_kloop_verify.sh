@@ -98,19 +98,24 @@ fi
 
 echo "=== [7/8] Staged step 2 AdamW: carry ckpt_1, schedule step 2, step-2 grads ==="
 # [2] left ckpt_1 at $ACKPT; [5] left the four fresh step-2 mean gradients.
-# Carrying reads $ACKPT (params AND moments) and writes $ANEXT.
+# Carrying reads $ACKPT (params AND moments), writes $ANEXT, then the build script
+# PROMOTES it: `mv $ANEXT $ACKPT`. So the staged step-2 checkpoint ends up at
+# $ACKPT, not $ANEXT.
+touch "$STAMP"
 D24_ADAMW_CARRY_STATE=1 D24_ADAMW_STEP=2 D24_REUSE_D24_RUNTIME=1 \
   D24_SKIP_REFERENCE_CHECKS=1 CUDA_VISIBLE_DEVICES="$CVD" \
-  bash build/build_test_d24_adamw_optimizer.sh 2>&1 | tail -2
+  bash build/build_test_d24_adamw_optimizer.sh 2>&1 | tail -3
+require_fresh "$ACKPT" "staged carried step-2 AdamW"
+STAGED_CKPT2="$ACKPT"
 
 echo "=== [8/8] Verify: K-loop step-2 AdamW checkpoint == staged carried step-2 ==="
-if cmp -s "$SCHED/kloop_adamw_ckpt2.bin" "$ANEXT"; then
+if cmp -s "$SCHED/kloop_adamw_ckpt2.bin" "$STAGED_CKPT2"; then
   echo "KLOOP ADAMW VERIFIED: the K-loop step-2 AdamW checkpoint is byte-identical to a real carried staged step 2"
 else
   echo "KLOOP ADAMW CHECKPOINT MISMATCH:"
   ./.venv/bin/python - <<CKPT
 import numpy as np
-a=np.fromfile("$SCHED/kloop_adamw_ckpt2.bin",np.float32); b=np.fromfile("$ANEXT",np.float32)
+a=np.fromfile("$SCHED/kloop_adamw_ckpt2.bin",np.float32); b=np.fromfile("$STAGED_CKPT2",np.float32)
 print("sizes:",a.size,b.size)
 n=min(a.size,b.size); a,b=a[:n],b[:n]; d=np.flatnonzero(a!=b)
 print("differing floats:",len(d),"of",n,f"({100*len(d)/max(n,1):.2f}%)  max_abs_diff:",float(np.max(np.abs(a-b))) if n else 0)

@@ -1169,20 +1169,14 @@ with the moment-carry fix. Stage 6 then printed:
 
 So the K-loop's forward feedback is green and there is no code regression.
 
-## Stage 8 (the AdamW checkpoint golden) ran once and needs one more pass
-Its first execution ended:
-
-    KLOOP ADAMW CHECKPOINT MISMATCH:
-    FileNotFoundError: tests/benchmark_schedule/d24_adamw_optimizer_checkpoint_next_f32.bin
-
-The stage-7 carried run exits 0 ("completed without Python reference checks") but
-never writes `_next_f32.bin`, which means `ADAMW_CHECKPOINT_OUT_BIN` was not
-defined in that build — so it wrote the DEFAULT checkpoint path instead, i.e. it
-**overwrote ckpt_1**. Debug `build_test_d24_adamw_optimizer.sh`'s
-`ADAMW_CARRY_DEFINES` plumbing under
-`D24_ADAMW_CARRY_STATE=1 D24_ADAMW_STEP=2 D24_REUSE_D24_RUNTIME=1`, and make
-stage 7 snapshot ckpt_1 first so a failure cannot clobber it. Only then is the
-moment-carry fix actually verified end to end.
+## Stage 8 (the AdamW checkpoint golden): first run hit a path bug, fixed
+Its first execution ended `FileNotFoundError: ..._checkpoint_next_f32.bin`.
+`ADAMW_CHECKPOINT_OUT_BIN` *was* defined; `build_test_d24_adamw_optimizer.sh`
+ends with `mv "$ANEXT" "$ACKPT"` under `D24_ADAMW_CARRY_STATE=1` — it PROMOTES
+the carried output. So the staged step-2 checkpoint lands at `$ACKPT`, not
+`$ANEXT`, and nothing was clobbered. Stage 8 now compares against `$ACKPT` and
+`require_fresh` guards it. Rerun to get the first end-to-end verification of the
+moment-carry fix.
 
 LESSON: `|| true` on a stage whose output the next stage consumes is a
 correctness hole. Assert the artifact, never the exit code — especially when the
