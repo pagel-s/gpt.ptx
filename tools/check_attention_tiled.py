@@ -41,6 +41,25 @@ for label, naive_name, tiled_name, ref_name, rtol in (
     else:
         print(f"{label}: naive == tiled bit-exact, both match numpy reference")
 
+# dProbs: the tiled kernel keeps the naive value where the mask lets it through,
+# and stores exactly 0 where it does not (softmax_backward multiplies by probs,
+# which is +0.0 there, so nothing downstream can see it).
+naive = load("attn_tiled_dprobs_naive")
+tiled = load("attn_tiled_dprobs_tiled")
+ref = load("attn_tiled_dprobs_ref")
+mask = np.load("tests/golden/attn_tiled_mask.npy")
+mask = np.broadcast_to(mask, (ref.size // mask.size,) + mask.shape).reshape(-1)
+
+if not np.array_equal(tiled[mask], np.zeros(mask.sum(), dtype=np.float32)):
+    failures.append(f"dprobs: {np.count_nonzero(tiled[mask])} masked entries are not exactly 0")
+if naive[~mask].tobytes() != tiled[~mask].tobytes():
+    bad = np.flatnonzero(naive[~mask].view(np.uint32) != tiled[~mask].view(np.uint32))
+    failures.append(f"dprobs: {bad.size} unmasked values differ from naive (first at {bad[0]})")
+if not np.allclose(naive[~mask], ref[~mask], rtol=2e-5, atol=2e-5):
+    failures.append("dprobs: naive kernel disagrees with numpy reference")
+if not failures:
+    print("dprobs: naive == tiled bit-exact where unmasked, exactly 0 where masked")
+
 if failures:
     for line in failures:
         print(f"FAIL {line}", file=sys.stderr)

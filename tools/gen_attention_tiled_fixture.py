@@ -55,4 +55,13 @@ for h in range(HEADS):
     out[:, h, :] = pf[h] @ vf[:, h, :]
 emit("attn_tiled_value_ref", out)
 
+# Reference dProbs: attention_value_backward_probs_f32 semantics, reusing q as
+# the incoming d_out. The tiled kernel stores 0 wherever the mask applies.
+dout = q.astype(np.float32)
+dprobs = np.empty((HEADS, ROWS, ROWS), dtype=np.float32)
+for h in range(HEADS):
+    dprobs[h] = dout[:, h, :] @ vf[:, h, :].T
+emit("attn_tiled_dprobs_ref", dprobs)
+np.save("tests/golden/attn_tiled_mask.npy", masked)
+
 print(f"attention tiled fixture: rows={ROWS} heads={HEADS} dim={HEAD_DIM} window={WINDOW}")

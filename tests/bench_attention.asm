@@ -28,6 +28,8 @@ section .data
     scores_tiled_name db "attention_scores_f32_tiled", 0
     value_name db "attention_value_f32", 0
     value_tiled_name db "attention_value_f32_tiled", 0
+    dprobs_name db "attention_value_backward_probs_f32", 0
+    dprobs_tiled_name db "attention_value_backward_probs_f32_tiled", 0
 
     msg_s_full db "scores naive   window=512 ns: ", 0
     msg_st_full db "scores tiled   window=512 ns: ", 0
@@ -36,6 +38,9 @@ section .data
     msg_v db "value  naive             ns: ", 0
     msg_vt_full db "value  tiled   window=512 ns: ", 0
     msg_vt_short db "value  tiled   window=128 ns: ", 0
+    msg_dp db "dprobs naive             ns: ", 0
+    msg_dpt_full db "dprobs tiled   window=512 ns: ", 0
+    msg_dpt_short db "dprobs tiled   window=128 ns: ", 0
 
 section .bss
     cu_device resq 1
@@ -170,6 +175,26 @@ _start:
     BENCH (HEAD_DIM + 63) / 64, (ROWS + 15) / 16, HEADS, 256, msg_vt_full
     mov dword [p_window], 128
     BENCH (HEAD_DIM + 63) / 64, (ROWS + 15) / 16, HEADS, 256, msg_vt_short
+
+    ; dprobs: d_out, V, d_probs, rows, heads, head_dim, N, window
+    lea rax, [d_q]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_v]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_scores]
+    mov [kernel_args + 2 * 8], rax
+    mov dword [p_out_values], SCORE_VALUES
+    lea rax, [p_out_values]
+    mov [kernel_args + 6 * 8], rax
+    BIND dprobs_name
+    BENCH (SCORE_VALUES + 255) / 256, 1, 1, 256, msg_dp
+    lea rax, [p_window]
+    mov [kernel_args + 7 * 8], rax
+    BIND dprobs_tiled_name
+    mov dword [p_window], ROWS
+    BENCH (ROWS + 31) / 32, (ROWS + 31) / 32, HEADS, 256, msg_dpt_full
+    mov dword [p_window], 128
+    BENCH (ROWS + 31) / 32, (ROWS + 31) / 32, HEADS, 256, msg_dpt_short
 
     mov rdi, 0
     call sys_exit

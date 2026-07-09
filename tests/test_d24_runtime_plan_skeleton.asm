@@ -1129,6 +1129,7 @@ section .data
     kv_cache_append_kernel_name db "kv_cache_append_f32", 0
     kv_cache_decode_kernel_name db "kv_cache_decode_attention_f32", 0
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32", 0
+    attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled", 0
     attention_value_backward_v_kernel_name db "attention_value_backward_v_f32", 0
     softmax_backward_kernel_name db "softmax_backward", 0
     attention_score_mask_backward_kernel_name db "attention_score_mask_backward_f32", 0
@@ -1846,6 +1847,7 @@ section .bss
     cu_func_kv_cache_append resq 1
     cu_func_kv_cache_decode resq 1
     cu_func_attention_value_backward_probs resq 1
+    cu_func_attention_value_backward_probs_tiled resq 1
     cu_func_attention_value_backward_v resq 1
     cu_func_softmax_backward resq 1
     cu_func_attention_score_mask_backward resq 1
@@ -5880,6 +5882,10 @@ _start:
     lea rdi, [cu_func_attention_value_backward_probs]
     mov rsi, [cu_module]
     lea rdx, [attention_value_backward_probs_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_value_backward_probs_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_backward_probs_tiled_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value_backward_v]
     mov rsi, [cu_module]
@@ -14432,6 +14438,22 @@ run_backward_block:
     mov [forward_value_count], rbx
     lea rax, [forward_value_count]
     mov [kernel_args + 6 * 8], rax
+%ifdef FUSE_RACE
+    ; tiled: grid = (32-col tiles, 32-row tiles, heads), block = 256. Masked
+    ; tiles store 0; only softmax_backward reads this, and it scales by probs,
+    ; which is exactly +0.0 there. Non-RACE keeps the naive kernel because it
+    ; checksums the buffer directly.
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 7 * 8], rax
+    mov rdi, [cu_func_attention_value_backward_probs_tiled]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rsi, 31
+    shr rsi, 5
+    mov rdx, rsi
+    mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 256
+    mov r9, 1
+%else
     mov rdi, [cu_func_attention_value_backward_probs]
     mov rsi, rbx
     add rsi, 255
@@ -14440,6 +14462,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, 256
     mov r9, 1
+%endif
     push 0
     lea rax, [kernel_args]
     push rax

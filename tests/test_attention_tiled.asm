@@ -38,6 +38,10 @@ section .data
     scores_tiled_file db "tests/golden/attn_tiled_scores_tiled.bin", 0
     value_naive_file db "tests/golden/attn_tiled_value_naive.bin", 0
     value_tiled_file db "tests/golden/attn_tiled_value_tiled.bin", 0
+    dprobs_name db "attention_value_backward_probs_f32", 0
+    dprobs_tiled_name db "attention_value_backward_probs_f32_tiled", 0
+    dprobs_naive_file db "tests/golden/attn_tiled_dprobs_naive.bin", 0
+    dprobs_tiled_file db "tests/golden/attn_tiled_dprobs_tiled.bin", 0
 
 section .bss
     cu_device resq 1
@@ -208,6 +212,39 @@ _start:
     call cuda_module_get_function
     LAUNCH (HEAD_DIM + 63) / 64, (ROWS + 15) / 16, HEADS, 256
     DUMP h_out, d_out, QKV_BYTES, value_tiled_file
+
+    ; ---- dProbs backward: d_out (reuse Q), V, d_probs, rows, heads, head_dim, N, window
+    mov dword [p_out_values], SCORE_VALUES
+    lea rax, [d_q]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_v]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_scores]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [p_rows]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [p_heads]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [p_head_dim]
+    mov [kernel_args + 5 * 8], rax
+    lea rax, [p_out_values]
+    mov [kernel_args + 6 * 8], rax
+
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [dprobs_name]
+    call cuda_module_get_function
+    LAUNCH (SCORE_VALUES + 255) / 256, 1, 1, 256
+    DUMP h_scores, d_scores, SCORE_BYTES, dprobs_naive_file
+
+    lea rax, [p_window]
+    mov [kernel_args + 7 * 8], rax
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [dprobs_tiled_name]
+    call cuda_module_get_function
+    LAUNCH (ROWS + 31) / 32, (ROWS + 31) / 32, HEADS, 256
+    DUMP h_scores, d_scores, SCORE_BYTES, dprobs_tiled_file
 
     mov rdi, 0
     call sys_exit
