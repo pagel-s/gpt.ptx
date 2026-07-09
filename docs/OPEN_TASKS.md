@@ -1172,38 +1172,49 @@ So the K-loop's forward feedback is green and there is no code regression.
 ## Stage 8 (the AdamW checkpoint golden) NOW RUNS, and it is RED
 First execution hit a path bug: `ADAMW_CHECKPOINT_OUT_BIN` *was* defined, but
 `build_test_d24_adamw_optimizer.sh` ends with `mv "$ANEXT" "$ACKPT"` under
-`D24_ADAMW_CARRY_STATE=1` — it PROMOTES the carried output, so the staged step-2
-checkpoint lands at `$ACKPT`. Fixed (bf2c2fd); nothing was clobbered.
+`D24_ADAMW_CARRY_STATE=1` — it PROMOTES the carried output. Fixed (bf2c2fd);
+nothing was clobbered.
 
-With the path fixed, on a clean run:
-- stage 6: `KLOOP VERIFIED` — the step-2 reduced gradient is byte-identical
-  (reproduced twice).
-- stage 8: `KLOOP ADAMW CHECKPOINT MISMATCH`. Both files are 13,893,319,608 bytes
-  and both are fresh. `cmp` reports **`differ: byte 1`** — the very FIRST
-  parameter float.
+Clean run at `082e52b`:
 
-**Why that is informative.** Float 0 of the checkpoint is `wte[0]`, whose gradient
-comes from `d24_lm_head_weight_grad_mean_f32.bin` — an AdamW *mean* gradient, NOT
-the frontier reduced gradient that stage 6 compares. So the two paths agree on the
-matrix gradient and disagree somewhere in the AdamW input/state path. Candidates,
-in order:
-1. **The four mean gradients are never compared by any harness.** `kloop_verify`
-   only compares `d24_frontier_reduced_parameter_grads_f32.bin`. Capture the
-   K-loop's four means at stage 1 and diff them against the staged step-2 means
-   from stage 5. That is the cheapest next diagnostic and closes a real coverage
-   hole.
-2. The K-loop's step-2 AdamW reads params from resident `d_state`; the staged run
-   reads them from ckpt_1. These should be the same computation (stage 2's K=1 run
-   reproduces step 1) — verify by diffing ckpt_1 against the K-loop's d_state.
-3. Schedule row / bias correction: K-loop uses `optimizer_schedule_in[step-1]`
-   via `kloop_step`; staged uses `D24_ADAMW_STEP=2`. Should be the same row.
+    [5b] Compare the four AdamW mean gradients (K-loop vs staged step 2)
+      OK   d24_frontier_backward_x0_mean_f32.bin
+      OK   d24_frontier_backward_all_transition_scalars_mean_f32.bin
+      OK   d24_frontier_backward_all_value_stream_samples_mean_f32.bin
+      OK   d24_lm_head_weight_grad_mean_f32.bin
+    [6/8] KLOOP VERIFIED: step-2 reduced gradient byte-identical
+    [8/8] KLOOP ADAMW CHECKPOINT MISMATCH   (cmp: differ: byte 1)
 
-Until stage 8 is green, the moment-carry fix (9946403) is NOT verified end to end.
-Note stage 8 is now the only thing in the repo that can see it.
+**Every input AdamW consumes is byte-identical on both paths** — the four means
+and the reduced gradient. Both checkpoints are 13,893,319,608 bytes and fresh.
+So the mismatch is in AdamW's own STATE or UPDATE, not its inputs. That rules out
+the forward, the backward, the reduce, the on-device promote and the seed
+feedback in one shot.
 
-LESSON: `|| true` on a stage whose output the next stage consumes is a
-correctness hole. Assert the artifact, never the exit code — especially when the
-artifact filename is prefix-independent and a previous profile may have written it.
+Also ruled out: the staged golden is sound. The carried path (`%ifdef
+ADAMW_CARRIED_CHECKPOINT_BIN`, ~L1090) `sys_pread`s `current_param_offset`,
+`current_first_offset` AND `current_second_offset` from ckpt_1 — it really does
+carry the moments.
+
+Remaining suspects, in order:
+1. **Split the 13.89GB checkpoint into its param / first / second regions and see
+   which differ.** If only `param` differs, step-1's params diverged. If the
+   moments differ too, step-1's whole state diverged. This is one `cmp -i` away
+   and should be the first thing done.
+2. ckpt_1 (written by stage 2's K=1 run at its final step) vs the K-loop's
+   resident `d_state` at the end of step 1. These are nominally the same
+   computation; confirm rather than assume.
+3. The schedule row: the K-loop reads `optimizer_schedule_in[(kloop_step-1)*
+   SCHEDULE_STEP_BYTES]`; the staged run uses `D24_ADAMW_STEP=2` via
+   `d24_adamw_step_i64.bin`. Same row in principle -- check the bias-correction
+   fields actually landed the same.
+4. The `.resident_init` guard (9946403) itself: it now skips on `kloop_step > 1`,
+   so `d_state` must already hold step-1's params. Verify `d_state` is not being
+   disturbed between the AdamW phase and the next outer step (Muon, promote, and
+   `kloop_reenter` all run in between and Muon shares the context).
+
+Until stage 8 is green, the moment-carry fix (9946403) is NOT verified end to end,
+and stage 8 is the only thing in the repo that can see it.
 
 NEXT, ranked at seq2048 by measured cost:
 1. **The rest of AdamW's per-step file I/O (~15s/step).** Gate the ~2.8GB
