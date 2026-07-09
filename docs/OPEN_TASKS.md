@@ -261,6 +261,25 @@ gradient-pointer handoff — no disk between reduce and the optimizer.
     (step2) run seeded from source_step1 CARRYING ckpt_1 -> ckpt_2. Compare the
     K-loop K=2 checkpoints to ckpt_2. (Verifies the loop == real staged training.)
 
+## seq512 byte-identity verifier (checked in, 2026-07-09)
+`tools/maddog/verify_seq512.sh` + `tools/maddog/fuse_stub.asm` are the harness
+every RACE slice above was verified with, so it stops being rebuilt from scratch
+each session. Push the baseline commit, then from the local clone:
+```
+git diff -- ptx/kernels.ptx tests/test_d24_runtime_plan_skeleton.asm > candidate.patch
+scp candidate.patch tools/maddog/{verify_seq512.sh,fuse_stub.asm} \
+    sebastian@maddog2020.chem.gla.ac.uk:/mnt/STORAGE7/sebastian/
+ssh sebastian@maddog2020.chem.gla.ac.uk \
+    'cd /mnt/STORAGE7/sebastian && nohup env BASE=<sha> bash verify_seq512.sh > v.log 2>&1 &'
+```
+It makes a detached worktree at BASE, hardlinks the schedule artifacts, builds the
+seq512 RACE runtime `.o` (`FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_RACE=1
+D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1 D24_INRUNTIME_REDUCE=1 D24_LEAN=1`), links
+it against a stub that supplies `adamw_kloop_d_state` / `adamw_fused_entry` /
+`muon_fused_entry` and exits at the optimizer handoff (so no 25GB checkpoint
+writeback), runs baseline then `git apply`s the patch and runs the candidate, and
+sha256-compares the six handoff artifacts. Takes ~4 min end to end.
+
 ## Environment (maddog2020 — required for depth-24 verification)
 16GB WSL2 can't hold the ~11GB resident state; use maddog (6× ~48GB GPUs, idle).
 - `ssh sebastian@maddog2020.chem.gla.ac.uk` (key-based). `CUDA_VISIBLE_DEVICES=0`.
