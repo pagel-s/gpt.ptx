@@ -714,6 +714,33 @@ worktree and compared the six required artifacts byte-for-byte: baseline
 `RACE_BACKWARD_SAMPLE_DIAG_SEQ512_VERIFIED`. This is the current best measured
 single-step seq512 runtime for the RACE standalone verifier.
 
+Fresh nsys on `649a836` showed the sample gate did what it was supposed to do:
+the prior 12.6MB and 3.1MB diagnostic DtoH classes collapsed. Remaining DtoH
+was ~1.29GB total (mostly semantic value-stream/x0/KEEP paths). The new top
+copy class was HtoD: 24,311 `cuMemcpyHtoD_v2` calls, 11.59s API time, with
+3,145,728-byte copies accounting for 7,450 calls / 23.44GB / 2.217s GPU copy
+time. The active sources are immutable seed buffers (`value_stream_seed_*` and
+`interlayer_x0_seed_in`) repeatedly uploaded into activation scratch.
+
+## RACE resident seed DtoD staging (2026-07-09, seq512 VERIFIED)
+Under `FUSE_RACE`, immutable value-stream seeds and the interlayer-x0 seed now
+live on device after manifest loading. A new device value-stream seed table is
+populated once from the existing host `value_stream_seed_layer_table`; a device
+copy of `interlayer_x0_seed_in` is populated once as well. The training/replay
+call sites that previously uploaded those seed buffers with 3.1MB HtoD copies
+now use DtoD copies from the resident seed buffers. Non-RACE still uses the
+original host seed pointers and HtoD copies, and decode gather remains HtoD
+because it copies only `DEC_ROW_BYTES`, not full activation rows.
+
+Verification: seq512 RACE object compile passed locally via `FUSE_MUON_BUILD=1`
+with bf16+frontier-bf16+in-runtime-reduce+lean+K-loop+RACE. Local non-RACE
+`bash build/build_test_d24_runtime_plan_skeleton.sh` passed with unchanged
+`runtime_train_ce_loss_mean=68.989494`. Remote maddog verifier applied the
+candidate patch to a detached `649a836` worktree and compared the six required
+artifacts byte-for-byte: baseline 24.25s vs candidate 21.37s, all six artifacts
+OK. Marker: `RACE_SEED_RESIDENCY_SEQ512_VERIFIED`. This is the current best
+measured single-step seq512 runtime for the RACE standalone verifier.
+
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus

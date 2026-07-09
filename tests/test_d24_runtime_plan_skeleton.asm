@@ -1425,6 +1425,7 @@ section .data
     SCHED_INCBIN x0_lambda_seed_in, "_x0_lambda_seed_f32.bin"
     x0_lambda_seed_in_size equ $ - x0_lambda_seed_in
     SCHED_INCBIN interlayer_x0_seed_in, "_interlayer_x0_seed_f32.bin"
+    interlayer_x0_seed_in_size equ $ - interlayer_x0_seed_in
     SCHED_INCBIN attention_q_weight_seed_in, "_attention_q_weight_seed_f32.bin"
     SCHED_INCBIN attention_k_weight_seed_in, "_attention_k_weight_seed_f32.bin"
     SCHED_INCBIN attention_v_weight_seed_in, "_attention_v_weight_seed_f32.bin"
@@ -1891,6 +1892,10 @@ section .bss
     d_backward_transition_x0 resq 1
     d_backward_transition_scalars resq 1
     d_backward_x0_accum resq 1
+%ifdef FUSE_RACE
+    d_value_stream_seed_table resq 1
+    d_interlayer_x0_seed resq 1
+%endif
     d_lm_head_weight resq 1
     d_lm_head_logits resq 1
     d_lm_head_weight_bf16 resq 1
@@ -2480,6 +2485,38 @@ extern adamw_kloop_d_state
     mov rsi, [rsi + rax * 8]
     test rsi, rsi
     je fail
+%endmacro
+
+%macro COPY_VALUE_STREAM_SEED_TO_RDI 1
+%ifdef FUSE_RACE
+    mov rax, %1
+    cmp rax, 0
+    jl fail
+    cmp rax, VALUE_STREAM_SEED_LAYER_TABLE_ROWS
+    jge fail
+    mov rsi, [d_value_stream_seed_table]
+    test rsi, rsi
+    je fail
+    mov rcx, rax
+    imul rcx, layer3_value_stream_seed_in_size
+    add rsi, rcx
+    call cuda_memcpy_dtod
+%else
+    LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER %1
+    call cuda_memcpy_htod
+%endif
+%endmacro
+
+%macro COPY_INTERLAYER_X0_SEED_TO_RDI 0
+%ifdef FUSE_RACE
+    mov rsi, [d_interlayer_x0_seed]
+    test rsi, rsi
+    je fail
+    call cuda_memcpy_dtod
+%else
+    lea rsi, [interlayer_x0_seed_in]
+    call cuda_memcpy_htod
+%endif
 %endmacro
 
 %macro RELOAD_BACKWARD_PARAMETER 2
@@ -4557,9 +4594,8 @@ extern adamw_kloop_d_state
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_X0_INPUT_SLOT * 8]
     mov rdi, [d_ptrs + r10]
-    lea rsi, [interlayer_x0_seed_in]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_BYTE_COUNT * 8]
-    call cuda_memcpy_htod
+    COPY_INTERLAYER_X0_SEED_TO_RDI
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -5595,6 +5631,36 @@ _start:
     xor rsi, rsi
     mov edx, [cu_device]
     call cuda_ctx_create
+
+%ifdef FUSE_RACE
+    lea rdi, [d_value_stream_seed_table]
+    mov rsi, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
+    call cuda_mem_alloc
+    xor r12, r12
+.race_value_stream_seed_upload_loop:
+    cmp r12, D24_LAYER_COUNT
+    jge .race_value_stream_seed_upload_done
+    mov rdi, [d_value_stream_seed_table]
+    mov rax, r12
+    imul rax, layer3_value_stream_seed_in_size
+    add rdi, rax
+    lea rsi, [value_stream_seed_layer_table]
+    mov rsi, [rsi + r12 * 8]
+    test rsi, rsi
+    je fail
+    mov rdx, layer3_value_stream_seed_in_size
+    call cuda_memcpy_htod
+    inc r12
+    jmp .race_value_stream_seed_upload_loop
+.race_value_stream_seed_upload_done:
+    lea rdi, [d_interlayer_x0_seed]
+    mov rsi, interlayer_x0_seed_in_size
+    call cuda_mem_alloc
+    mov rdi, [d_interlayer_x0_seed]
+    lea rsi, [interlayer_x0_seed_in]
+    mov rdx, interlayer_x0_seed_in_size
+    call cuda_memcpy_htod
+%endif
 
     lea rdi, [cu_module]
     lea rsi, [ptx_src]
@@ -8675,9 +8741,8 @@ generation_reforward:
     cmp r13, [activation_workspace_plan_in + rax + ACT_WORKSPACE_SLOT * 8]
     jne fail
     mov rdi, [d_ptrs + r13]
-    lea rsi, [interlayer_x0_seed_in]
     mov rdx, [interlayer_probe_in + INTERLAYER_BYTE_COUNT * 8]
-    call cuda_memcpy_htod
+    COPY_INTERLAYER_X0_SEED_TO_RDI
 
     mov r14, [interlayer_probe_in + INTERLAYER_BLEND_OUTPUT_SLOT * 8]
     mov rax, [interlayer_probe_in + INTERLAYER_BLEND_OUTPUT_ROW * 8]
@@ -10349,9 +10414,8 @@ generation_reforward:
 
     mov r12, [layer3_value_residual_in + VR_STREAM_WORKSPACE_SLOT * 8]
     mov rdi, [d_ptrs + r12]
-    LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer3_value_residual_in + VR_LAYER_IDX * 8]
     mov rdx, [layer3_value_residual_in + VR_STREAM_BYTE_COUNT * 8]
-    call cuda_memcpy_htod
+    COPY_VALUE_STREAM_SEED_TO_RDI qword [layer3_value_residual_in + VR_LAYER_IDX * 8]
 
     xor rcx, rcx
 .layer3_value_residual_summary_copy_loop:
@@ -11252,11 +11316,10 @@ generation_reforward:
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_VALUE_STREAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
-    LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     imul rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     shl rdx, 2
-    call cuda_memcpy_htod
+    COPY_VALUE_STREAM_SEED_TO_RDI qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -11634,11 +11697,11 @@ generation_reforward:
 %if D24_FRONTIER_SEED_FROM_MICROBATCH
     lea rsi, [microbatch_frontier_seed_host]
     mov rdx, RMS_PROBE_BYTES
-%else
-    lea rsi, [interlayer_x0_seed_in]
-    mov rdx, [forward_residency_plan_in + r13 + FRONTIER_HIDDEN_BUFFER_BYTES * 8]
-%endif
     call cuda_memcpy_htod
+%else
+    mov rdx, [forward_residency_plan_in + r13 + FRONTIER_HIDDEN_BUFFER_BYTES * 8]
+    COPY_INTERLAYER_X0_SEED_TO_RDI
+%endif
     mov r12, [summary_buf + 1001 * 8]
     mov r14, r12
     imul r14, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -11731,11 +11794,10 @@ generation_reforward:
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_VALUE_STREAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
-    LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     imul rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     shl rdx, 2
-    call cuda_memcpy_htod
+    COPY_VALUE_STREAM_SEED_TO_RDI qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -12697,9 +12759,8 @@ recompute_backward_row:
     mov rbx, [BW_ACT3]
     mov [d_ptrs + rax], rbx
     mov rdi, rbx
-    LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, RMS_PROBE_BYTES
-    call cuda_memcpy_htod
+    COPY_VALUE_STREAM_SEED_TO_RDI qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
     mov [kernel_args + 0 * 8], rax
@@ -12789,9 +12850,8 @@ recompute_backward_row:
 replay_backward_prefix:
     sub rsp, 8
     mov rdi, [frontier_ptrs + 7 * 8]
-    lea rsi, [interlayer_x0_seed_in]
     mov rdx, RMS_PROBE_BYTES
-    call cuda_memcpy_htod
+    COPY_INTERLAYER_X0_SEED_TO_RDI
     mov qword [backward_replay_index], 0
     mov qword [backward_replay_mode], 1
 .replay_row_loop:
@@ -13753,9 +13813,8 @@ run_backward_block:
 
     ; Recreate the terminal value-residual branch in place on projected V.
     mov rdi, [BW_ACT3]
-    LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, RMS_PROBE_BYTES
-    call cuda_memcpy_htod
+    COPY_VALUE_STREAM_SEED_TO_RDI qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
     mov [kernel_args + 0 * 8], rax
@@ -14860,9 +14919,8 @@ run_backward_block:
 
     ; Differentiate an enabled value-residual branch.
     mov rdi, [BW_ACT3]
-    LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, RMS_PROBE_BYTES
-    call cuda_memcpy_htod
+    COPY_VALUE_STREAM_SEED_TO_RDI qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     ALLOC_ONCE_DEVICE_PTR d_backward_gate_logits, BACKWARD_GATE_LOGIT_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_gate_ln1, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_gate_weight, BACKWARD_GATE_SAMPLE_BYTES
