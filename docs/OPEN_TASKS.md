@@ -741,6 +741,29 @@ artifacts byte-for-byte: baseline 24.25s vs candidate 21.37s, all six artifacts
 OK. Marker: `RACE_SEED_RESIDENCY_SEQ512_VERIFIED`. This is the current best
 measured single-step seq512 runtime for the RACE standalone verifier.
 
+Fresh nsys on `cc78a98` confirmed the seed-residency slice: 3,145,728-byte
+HtoD fell from 7,450 calls / 23.44GB to 57 calls / 0.179GB; the same row-sized
+traffic is now 7,418 DtoD calls / 23.34GB but only ~0.046s GPU time and
+~0.071s API. Remaining copy/API pressure is split between semantic DtoH and
+small microbatch HtoD: `cuMemcpyDtoH_v2` 1,146 calls / 6.44s API, dominated by
+402 row-sized DtoH copies (1.265GB), and `cuMemcpyHtoD_v2` 16,918 calls /
+6.29s API, dominated by 8,274 131KB microbatch/window copies plus one-time
+weight uploads. GPU kernels are now the same major math family as before
+(`matmul_transb`, attention score/value, tiled MMA, f32->bf16); copy API is
+still worth attacking first.
+
+NEXT MAPPED: device-side value-stream mean accumulation. The remaining
+row-sized DtoH feeds `d24_frontier_backward_all_value_stream_samples_mean_f32.bin`,
+so it cannot be blindly skipped. The safe shape is a RACE-only
+`d_value_stream_accum` rows buffer, per-row `accum_add_div_f32` into the row
+offset as each `d_backward_value_stream` is produced, final device `scalar_mul`
+by `1/train_microstep_count`, then one rows-scaled DtoH for the existing
+`WRITE_OUTPUT_KEEP_PTR` handoff. K-loop correctness requires refreshing any
+resident value-stream seed table when `gather_value_embedding_rows` or
+`kloop_gather_value_embedding_rows` repoints the host seed table after CUDA
+init. A local candidate compiled and passed non-RACE, but is not committed until
+maddog seq512 byte-identity verification can run.
+
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus
