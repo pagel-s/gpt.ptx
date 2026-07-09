@@ -1212,17 +1212,31 @@ and `second[0]` **are the same element**. First floats:
 Schedule (group 0): `lr` 2e-4 -> 4e-4, `b1` 0.8, `b2` 0.96; fields 5/6 are the
 precomputed `1-b^t` (0.2 / 0.04 at t=1, 0.36 / 0.0784 at t=2).
 
-Ruled out:
-- **The staged path is NOT running from zero moments.** If it were, `m = 0.2g` and
-  `v = 0.04g^2`, so `m/sqrt(v) = 1`. Observed 2.913 (K-loop 3.604). Both carry
-  moments, so the golden is a fair comparison.
+Ruled out by code reading (sound):
 - **Not a code-path split.** `%ifdef FUSE_KLOOP -> ADAMW_RESIDENT_BLOCK 1`
   (asm ~L57), so stage 1 (`D24_ADAMW_RESIDENT_STEPS=2`) and stage 2 (`=1`) both
-  take the resident block. And under `FUSE_KLOOP` the resident step loop runs
-  exactly once per entry (`jmp .rows_done`, ~L1584), as intended.
-- **The regions are element-aligned**, so `first[0]` really is the moment of
-  `param[0]`. Two-step AdamW algebra therefore should close on a shared `g1, g2`.
-  It does not -- so one of the two paths is not seeing the gradient we think.
+  take the resident block. Under `FUSE_KLOOP` the resident step loop runs exactly
+  once per entry (`jmp .rows_done`, ~L1584), as intended.
+- **The staged golden really carries moments.** Its carried path
+  (`%ifdef ADAMW_CARRIED_CHECKPOINT_BIN`, ~L1090) `sys_pread`s
+  `current_param_offset`, `current_first_offset` AND `current_second_offset` from
+  ckpt_1.
+
+**RETRACTED — do not trust algebra on these values.** An earlier pass here claimed
+the observed `m/sqrt(v)` ratios proved both paths carry moments. That reasoning
+assumed the textbook update `m <- b1*m + (1-b1)*g`, `v <- b2*v + (1-b2)*g^2`.
+Under ANY such EMA form, a two-step run from zero moments satisfies
+`v2 >= 0.6*m2^2`. Staged has `v2 = 0.0063` against `0.6*m2^2 = 0.032`, and the
+K-loop likewise -- **no real `(g1, g2)` exists for either path**. So the assumed
+update form is wrong (this AdamW carries weight decay and precomputed bias
+corrections, and may be a cautious/normalized variant), and every algebraic
+conclusion drawn from `param[0]/first[0]/second[0]` is unsupported. Read
+`adamw_update` in `ptx/kernels.ptx` before doing this again.
+
+The offsets ARE element-aligned at chunk 0 (its param/first/second offsets equal
+the three region starts), but note the `second` region spans only 2,820,342,632
+bytes against `param`'s 5,536,488,488 -- some later chunks store a reduced second
+moment, so alignment does not hold globally.
 
 ### The gap stage 5b did NOT cover
 Stage 5b compares the four mean gradient FILES. But AdamW consumes
