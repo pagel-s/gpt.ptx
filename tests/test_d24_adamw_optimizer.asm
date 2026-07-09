@@ -935,6 +935,17 @@ _start:
     jmp .chunk_gradient_contribution_loop
 .chunk_gradient_contributions_done:
     mov qword [fail_code], 12
+%ifdef FUSE_ADAMW
+%ifdef FUSE_KLOOP
+    ; K-loop: the assembled gradient is consumed on-device from d_adamw_grad; the
+    ; ~2.82GB DtoH + pwrite only exists so external consumers can read the last
+    ; step's gradient. Emit on the final step only, exactly as the runtime does
+    ; for its own reduced-gradient image.
+    mov rax, [kloop_step]
+    cmp rax, FUSE_KLOOP_STEPS
+    jl .chunk_gradient_emit_done
+%endif
+%endif
     lea rdi, [h_grad]
     mov rsi, [d_ptrs + 8]
     mov rdx, [current_sample_bytes]
@@ -946,6 +957,7 @@ _start:
     call sys_pwrite
     cmp rax, [current_sample_bytes]
     jne fail
+.chunk_gradient_emit_done:
 %ifdef FUSE_ADAMW
     ; keep this chunk's assembled reduced grad resident (slot 8 still holds it)
     mov rdi, [d_adamw_grad]
@@ -1359,7 +1371,19 @@ _start:
     mov [schedule_fd], rax
 
     ; ---- init: seed params into resident state, zero the moments ----
+    ; K-loop: adamw_fused_entry is re-entered on every outer step, but d_state
+    ; persists. Re-running this reseeds the params AND zeroes first/second, i.e.
+    ; throws the AdamW moments away every step -- the K-loop would not be doing
+    ; multi-step AdamW at all. Init once.
+    ; (kloop_verify could not catch this: at step 1 both paths start from
+    ; m = v = 0, so step 1's update matches and step 2's *gradient* is
+    ; byte-identical, which is all that harness compares. The divergence is in
+    ; step 2's *update*.)
     mov qword [fail_code], 41
+%ifdef FUSE_KLOOP
+    cmp qword [kloop_step], 1
+    jne .resident_init_done
+%endif
     mov qword [resident_chunk], 0
 .resident_init:
     mov rax, [resident_chunk]
