@@ -1032,14 +1032,28 @@ Standalone (RTX 4080, seq512 geometry): 1,149us -> 63.8us at window=512 (18.0x),
 (-23%)** — four times the seq512 payoff, because the kernel is O(seq^2).
 LESSON: measuring kernel work at seq512 systematically understates it.
 
+CORRECTION (2026-07-09): an earlier note claimed nanochat's tokens/step advantage
+is "most of" what its ~15k tok/s buys. It is not. With `tok/s = f*T/(f*R + O)`,
+adding microsteps drives tok/s to `T/R` — exactly the standalone runtime step.
+At seq2048 that ceiling is 65,536/50.54 = **1,297 tok/s**, so perfect optimizer
+amortization is worth **1.79x** and leaves ~11.6x. The real gap is that our
+forward pass runs ONE 2048-token sequence (`M = 2048`) where nanochat runs
+`device_batch_size = 16` at once (`M = 32,768`): same FLOPs per token, 16x larger
+matmul M, 16x fewer launches. Also: the ~15k figure has one undated source with
+no derivation — treat it as a target, not a measurement.
+
 NEXT, in order:
-1. **The optimizer**, ~39.9s of the 90.45s seq2048 marginal step and now the
-   biggest single item. Needs a fresh `FUSE_PROFILE` P<F|A|M> split.
-2. The three remaining naive O(seq^2) backward attention kernels:
+1. **Batch the forward pass** (`M = 2048 -> 32,768`). This is the order-of-
+   magnitude item, not the optimizer. Everything else is a tailwind on it.
+2. **The optimizer**, >= 39.91s of the 90.45s seq2048 marginal step and the
+   biggest single line item, but capped at a 1.79x win. For the exact
+   `FUSE_PROFILE` P<F|A|M> split, note `bench_d24_kloop.sh` sends the binary's
+   stdout to /dev/null — run the fused binary directly, or the marks are lost.
+3. The three remaining naive O(seq^2) backward attention kernels:
    `attention_scores_backward_q_f32`, `attention_scores_backward_k_f32`,
    `attention_value_backward_v_f32`. Same tiling, same masked-tile skip
    (`d_scores` is exactly 0 at masked positions after softmax_backward).
-3. `f32_to_bf16`'s 59,511 launches per step — weights are constant within a step
+4. `f32_to_bf16`'s 59,511 launches per step — weights are constant within a step
    but are re-converted every pass. A resident bf16 mirror of `d_frontier_source`
    (1.46GB), converted once per step, kills them all.
 

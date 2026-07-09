@@ -8,21 +8,65 @@ All numbers are single-GPU on maddog `CUDA_VISIBLE_DEVICES=1` (RTX A6000) unless
 noted. Earlier campaign numbers were taken on `CUDA_VISIBLE_DEVICES=0` (RTX 6000
 Ada) and are marked; **do not compare across devices**.
 
+## Two metrics — do not mix them
+
+There are two step times in this document and they are not comparable.
+
+- **Marginal step (fused K-loop)** — a complete training step: forward, backward,
+  in-runtime reduce, resident AdamW, resident Muon, on-device promote. **This is
+  the throughput number.** Everything in "The gap" and the marginal-step table.
+- **Standalone runtime step** — forward, backward, in-runtime reduce, and nothing
+  else. The binary is linked against a stub that exits at the optimizer handoff.
+  It is a clean signal for *kernel* work and nothing more. Quoting it as tok/s
+  (e.g. "1,296 tok/s at seq2048") flatters us by the whole optimizer.
+
 ## The gap
 
 | | tokens/step | step time | tok/s |
 |---|---|---|---|
-| nanochat equivalent, this class of GPU | 1,048,576 | — | **~15,000** |
+| nanochat equivalent, this class of GPU | 1,048,576 | — | ~15,000 [unverified] |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
 | us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **90.45s** | **724** |
 
-**20.7x to go.** From ~49 tok/s at campaign start to 724: **14.8x**.
+From ~49 tok/s at campaign start to 724: **14.8x**. Roughly **20x to go** — but
+the 15,000 figure has exactly one source, an undated estimate in OPEN_TASKS with
+no derivation. Treat it as a target, not a measurement, until someone runs
+nanochat on this GPU.
 
-Running the real context is worth **1.71x on its own** (371 -> 636 tok/s before
-any further kernel work). The optimizer costs the same per step regardless of
-tokens, so quadrupling tokens/step amortizes it: its share of the step falls from
-~68% at seq512 to ~44% at seq2048. nanochat gets 64x more tokens per step than
-seq512 does, which is most of what its 15k tok/s buys.
+Running the real context was worth **1.71x on its own** (371 -> 636 tok/s before
+any further kernel work), because the optimizer costs the same per step and now
+covers 4x the tokens.
+
+### How much is left in optimizer amortization: 1.79x, and no more
+
+Let R be the per-token part of the step and O the optimizer (constant per step).
+Adding microsteps scales tokens and R together, leaving O fixed, so
+`tok/s = f*T / (f*R + O)` -> `T/R` as `f -> inf`. That ceiling is exactly the
+standalone runtime step. Measured at seq2048, R <= 50.54s and O >= 39.91s:
+
+| tokens/step | step | tok/s |
+|---|---|---|
+| 65,536 (now) | 90.45s | 724 |
+| 262,144 (4x) | 242.1s | 1,083 |
+| 1,048,576 (16x, = nanochat's) | 848.5s | 1,236 |
+| infinite | — | **1,297** (the ceiling) |
+
+So **perfect optimizer amortization buys 1.79x and stops at ~1,297 tok/s**. It is
+the biggest single item in the step, and it is worth doing — but it leaves
+**~11.6x** to the 15,000 target. It is not "most of" the gap.
+
+### Where the remaining ~11.6x actually is
+
+Our forward pass runs **one 2048-token sequence** (`M = 2048` rows). nanochat's
+runs `device_batch_size = 16` of them at once (`M = 32,768` rows) and reaches the
+same 1,048,576-token step with 4 grad-accum passes across 8 ranks, not 32 passes
+of a single sequence. Same FLOPs per token; **16x larger matmul M**, so 16x fewer
+launches, better occupancy, and shapes that actually reach peak. Our `matmul_transb_tiled64`
+sits at ~17% of f32 peak and the bf16 tiled kernel at ~40%.
+
+That — batching the forward pass, then closing the remaining kernel efficiency —
+is where the order of magnitude lives. Optimizer amortization is a 1.79x
+tailwind on top of it, not the main event.
 
 ## Marginal step, fused K-loop (the honest throughput number)
 
@@ -42,9 +86,12 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
-Measured by `tools/maddog/verify_seq512.sh`, which links the runtime against a
-stub that exits at the optimizer handoff. No optimizer, no checkpoint writeback.
-This is the cleanest signal for kernel work; all on A6000.
+Measured by `tools/maddog/verify_seq512.sh` (seq512) and `tools/maddog/run_seq2048.sh`
+(seq2048), which link the runtime against a stub that exits at the optimizer
+handoff. **Not a training throughput number** — no optimizer, and it is a whole
+process, so it also carries context creation, parameter upload, dataloader init
+and the one ~2.9GB reduced-gradient emit. Use it to compare kernels, never to
+quote tok/s. All on A6000.
 
 | commit | seq512 step | seq2048 step | what landed |
 |---|---|---|---|
@@ -60,17 +107,20 @@ context. Measuring kernel work at seq512 systematically understates it.
 
 ## Where the marginal step goes
 
-At HEAD (`3cff1bc`):
+At HEAD (`3cff1bc`), seq2048. The standalone runtime step (50.54s) is a whole
+process — it includes init and the ~2.9GB emit, neither of which is in the
+marginal step — so subtracting it gives a **bound**, not a split:
 
-| | seq512 | seq2048 |
-|---|---|---|
-| runtime: forward + backward + reduce (32 microsteps) | 13.28s | 50.54s |
-| resident AdamW + Muon + promote | ~30.9s | ~39.9s |
-| marginal step | ~44.1s | **90.45s** |
-| optimizer share | ~70% | ~44% |
+| | seq2048 |
+|---|---|
+| marginal step | **90.45s** |
+| forward + backward + reduce | **at most** 50.54s |
+| resident AdamW + Muon + promote | **at least** 39.91s (>= 44%) |
 
-(The 2.9GB reduced-gradient emit is not in the marginal step; the K-loop skips it
-on every step but the last.)
+The bound is enough to rank it: the optimizer is the largest single item in the
+step. A `FUSE_PROFILE` P&lt;F|A|M&gt; run gives the exact split. But see "How much is
+left in optimizer amortization" above — killing it entirely caps out at 1,297
+tok/s, so it is a 1.79x item, not the road to 15,000.
 
 The optimizer cost is per-step and independent of tokens/step. That is why
 running the real context is worth 1.71x on its own, and why it is now the biggest
