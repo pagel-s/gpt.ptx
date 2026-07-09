@@ -2943,6 +2943,7 @@ extern adamw_kloop_d_state
     add rsp, 40
     call cuda_ctx_synchronize
 %%bwd_b_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_projection_weight]
     mov rdx, QKV_WEIGHT_SAMPLE_BYTES
@@ -2958,12 +2959,15 @@ extern adamw_kloop_d_state
     jmp %%weight_checksum_loop
 %%weight_checksum_done:
     STORE_BACKWARD_ROW_SAMPLE %8, QKV_WEIGHT_SAMPLE_VALUES, QKV_WEIGHT_SAMPLE_VALUES
+%endif
     PERSIST_BACKWARD_PARAMETER d_backward_projection_weight, %2
+%ifndef FUSE_RACE
     mov qword [summary_buf + (%7 + 4) * 8], QKV_WEIGHT_SAMPLE_BYTES
     mov qword [summary_buf + (%7 + 5) * 8], 1
     mov [summary_buf + (%7 + 6) * 8], rbx
     mov qword [summary_buf + (%7 + 7) * 8], 1
     WRITE_OUTPUT %6, probe_out, QKV_WEIGHT_SAMPLE_BYTES
+%endif
 %endmacro
 
 %macro RUN_FORWARD_PROJECTION 7
@@ -13196,6 +13200,7 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 .mlpproj_bwd_b_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_mlp_weight]
     mov rdx, MLP_WEIGHT_SAMPLE_BYTES
@@ -13211,11 +13216,14 @@ run_backward_block:
     jmp .frontier_backward_mlp_weight_checksum_loop
 .frontier_backward_mlp_weight_checksum_done:
     STORE_BACKWARD_ROW_SAMPLE backward_all_mlp_proj_samples, MLP_WEIGHT_SAMPLE_VALUES, MLP_WEIGHT_SAMPLE_VALUES
+%endif
     PERSIST_BACKWARD_PARAMETER d_backward_mlp_weight, 5
+%ifndef FUSE_RACE
     mov qword [summary_buf + 1081 * 8], MLP_WEIGHT_SAMPLE_BYTES
     mov qword [summary_buf + 1082 * 8], 1
     mov [summary_buf + 1083 * 8], rbx
     WRITE_OUTPUT frontier_backward_mlp_weight_output_file, probe_out, MLP_WEIGHT_SAMPLE_BYTES
+%endif
 
     ; Recompute the terminal FC pre-activation from retained LN2 and FC weights.
     mov r13, [backward_forward_plan_offset]
@@ -13575,6 +13583,7 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 .mlpfc_bwd_b_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_mlp_fc_weight]
     mov rdx, RMS_PROBE_BYTES
@@ -13590,12 +13599,15 @@ run_backward_block:
     jmp .frontier_backward_mlp_fc_weight_checksum_loop
 .frontier_backward_mlp_fc_weight_checksum_done:
     STORE_BACKWARD_ROW_SAMPLE_PTR backward_all_mlp_fc_samples_ptr, RMS_PROBE_VALUES, RMS_PROBE_VALUES
+%endif
     PERSIST_BACKWARD_PARAMETER d_backward_mlp_fc_weight, 4
+%ifndef FUSE_RACE
     mov qword [summary_buf + 1093 * 8], RMS_PROBE_BYTES
     mov qword [summary_buf + 1094 * 8], 1
     mov [summary_buf + 1095 * 8], rbx
     mov qword [summary_buf + 1096 * 8], 1
     WRITE_OUTPUT frontier_backward_mlp_fc_weight_output_file, probe_out, RMS_PROBE_BYTES
+%endif
 
     ; Route dLN2 through RMSNorm and add the residual branch gradient.
     mov r13, [backward_forward_plan_offset]
@@ -14108,6 +14120,7 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 .attnout_bwd_b_done:
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_output_weight]
     mov rdx, QKV_WEIGHT_SAMPLE_BYTES
@@ -14123,12 +14136,15 @@ run_backward_block:
     jmp .frontier_backward_output_weight_checksum_loop
 .frontier_backward_output_weight_checksum_done:
     STORE_BACKWARD_ROW_SAMPLE backward_all_output_samples, QKV_WEIGHT_SAMPLE_VALUES, QKV_WEIGHT_SAMPLE_VALUES
+%endif
     PERSIST_BACKWARD_PARAMETER d_backward_output_weight, 3
+%ifndef FUSE_RACE
     mov qword [summary_buf + 1109 * 8], QKV_WEIGHT_SAMPLE_BYTES
     mov qword [summary_buf + 1110 * 8], 1
     mov [summary_buf + 1111 * 8], rbx
     mov qword [summary_buf + 1112 * 8], 1
     WRITE_OUTPUT frontier_backward_output_weight_file, probe_out, QKV_WEIGHT_SAMPLE_BYTES
+%endif
 
     ; Differentiate token-major attention aggregation without layout transposes.
     mov r13, [backward_forward_plan_offset]
@@ -15009,6 +15025,7 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_gate_weight]
     mov rdx, BACKWARD_GATE_SAMPLE_BYTES
@@ -15024,12 +15041,15 @@ run_backward_block:
     jmp .frontier_backward_gate_weight_checksum_loop
 .frontier_backward_gate_weight_checksum_done:
     STORE_BACKWARD_ROW_SAMPLE backward_all_gate_samples, BACKWARD_GATE_SAMPLE_VALUES, BACKWARD_GATE_SAMPLE_VALUES
+%endif
     PERSIST_BACKWARD_PARAMETER d_backward_gate_weight, 6
+%ifndef FUSE_RACE
     mov qword [summary_buf + 1177 * 8], BACKWARD_GATE_SAMPLE_BYTES
     mov qword [summary_buf + 1178 * 8], 1
     mov [summary_buf + 1179 * 8], rbx
     mov qword [summary_buf + 1180 * 8], 1
     WRITE_OUTPUT frontier_backward_gate_weight_output_file, probe_out, BACKWARD_GATE_SAMPLE_BYTES
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
@@ -15567,6 +15587,7 @@ backward_block_complete:
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
     call adamw_grad_accumulate
 .adamw_grads_accumulated:
+%ifndef FUSE_RACE
     WRITE_OUTPUT frontier_backward_all_mlp_proj_samples_output_file, backward_all_mlp_proj_samples, (FORWARD_RESIDENCY_ROWS * MLP_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT_PTR frontier_backward_all_mlp_fc_samples_output_file, backward_all_mlp_fc_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     WRITE_OUTPUT frontier_backward_all_output_samples_output_file, backward_all_output_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
@@ -15574,6 +15595,7 @@ backward_block_complete:
     WRITE_OUTPUT frontier_backward_all_k_samples_output_file, backward_all_k_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT frontier_backward_all_v_samples_output_file, backward_all_v_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT frontier_backward_all_gate_samples_output_file, backward_all_gate_samples, (FORWARD_RESIDENCY_ROWS * BACKWARD_GATE_SAMPLE_BYTES)
+%endif
     WRITE_OUTPUT_PTR frontier_backward_all_value_stream_samples_output_file, backward_all_value_stream_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     mov qword [suppress_output], 1
 

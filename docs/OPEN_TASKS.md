@@ -649,7 +649,7 @@ NEXT: fresh nsys on this binary to re-attribute the remaining 51.5s
 (candidates: naive f32 attention family ~6s GPU, residual ~230K launches,
 remaining host work, optimizer phases ~25s).
 
-## RACE tiny diagnostic API roundtrip gate (2026-07-09, local-verified; seq512 pending)
+## RACE tiny diagnostic API roundtrip gate (2026-07-09, seq512 VERIFIED)
 Two RACE-only diagnostic roundtrip classes are now skipped: (1) the
 `STREAM_FRONTIER_PARAMETER` 16-byte host mirror + device self-check after each
 resident-source bind, and (2) the per-frontier-row 16-byte probe HtoD +
@@ -663,10 +663,56 @@ Verification: local non-RACE
 with `BENCHMARK_PREFIX=nanochat_d24_speedrun_seq512`, `D24_FORWARD_BF16=1`,
 `D24_FRONTIER_BF16=1`, `D24_INRUNTIME_REDUCE=1`, `D24_LEAN=1`, `FUSE_KLOOP=1`,
 `FUSE_RACE=1`; local bounded RACE K-loop object linked with the
-`adamw_kloop_d_state` stub and exited 0; `./build/test_all_ptx` exited 0. Full
-seq512 byte/perf verification remains pending: `ssh maddog` still fails local
-hostname resolution, and a local seq512 stub retry with `CUDA_VISIBLE_DEVICES=0`
-left a defunct child with an empty log, so it is not counted as a valid result.
+`adamw_kloop_d_state` stub and exited 0; `./build/test_all_ptx` exited 0.
+Remote seq512 verification on maddog (`CUDA_VISIBLE_DEVICES=1`,
+`nanochat_d24_speedrun_seq512`, bf16+lean+in-runtime-reduce+K-loop+RACE)
+reported baseline `3f64bd0` 35.06s vs candidate `b3b437c` 33.74s, with
+byte-identical required artifacts:
+`d24_frontier_reduced_parameter_grads_f32.bin`,
+`d24_frontier_backward_x0_mean_f32.bin`,
+`d24_frontier_backward_all_transition_scalars_mean_f32.bin`,
+`d24_frontier_backward_all_value_stream_samples_mean_f32.bin`,
+`d24_lm_head_weight_grad_mean_f32.bin`, and `d24_train_ce_loss_mean.bin`.
+Marker: `RACE_TINY_DIAG_SEQ512_VERIFIED`.
+
+Fresh nsys on `b3b437c` (same seq512 RACE config, standalone runtime linked
+with the `adamw_kloop_d_state` stub) re-attributed the remaining time to host
+copy/API first, not DtoD: `cuMemcpyHtoD_v2` 9.32s API / 24,021 calls,
+`cuMemcpyDtoH_v2` 9.00s API / 5,544 calls, `cuLaunchKernel` 1.09s API /
+195,351 calls. GPU memcopy time was HtoD 3.018s / 28.15GB and DtoH 2.496s /
+20.47GB. Dominant remaining DtoH sizes were 12,582,912 bytes (679 copies,
+8.54GB, MLP-proj sample class) and 3,145,728 bytes (3,789 copies, 11.92GB,
+activation/weight sample class). DtoD is now negligible in this profile
+(~6ms GPU time / 3.28GB), so the next high-confidence slice is diagnostic
+sample DtoH, not another reload-bind pass.
+
+## RACE backward diagnostic sample DtoH gate (2026-07-09, seq512 VERIFIED)
+Under `FUSE_RACE`, the backward now skips diagnostic-only DtoH + checksum +
+host sample-store + per-row file writes for the MLP-proj, MLP-FC, attention
+output, Q/K/V projection, and value-gate weight sample blocks. The actual
+gradient path is unchanged: every affected block still calls
+`PERSIST_BACKWARD_PARAMETER`, so the in-runtime reduced gradient and optimizer
+handoff remain live. Non-RACE keeps the original diagnostics. RACE also skips
+the final all-row diagnostic sample file writes for those disabled buffers so a
+non-lean RACE debug run does not emit stale samples.
+
+Kept semantic/KEEP outputs live: reduced parameter gradient, x0 mean,
+transition-scalar mean, value-stream-sample mean, LM-head grad mean, and train
+CE mean. Value-stream sample DtoH is intentionally still live because it feeds
+`d24_frontier_backward_all_value_stream_samples_mean_f32.bin`; removing that
+needs a separate device/host accumulation parity slice.
+
+Verification: local non-RACE
+`bash build/build_test_d24_runtime_plan_skeleton.sh` passed with unchanged
+`runtime_train_ce_loss_mean=68.989494`; seq512 RACE object compile passed via
+`FUSE_MUON_BUILD=1` using `BENCHMARK_PREFIX=nanochat_d24_speedrun_seq512`,
+bf16+frontier-bf16+in-runtime-reduce+lean+K-loop+RACE. Local GPU PTX runtime
+was not counted because `./build/test_all_ptx` failed at `cuInit` error 304.
+Remote maddog verifier applied the candidate patch to a detached `b3b437c`
+worktree and compared the six required artifacts byte-for-byte: baseline
+31.06s vs candidate 24.76s, all six artifacts OK. Marker:
+`RACE_BACKWARD_SAMPLE_DIAG_SEQ512_VERIFIED`. This is the current best measured
+single-step seq512 runtime for the RACE standalone verifier.
 
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
