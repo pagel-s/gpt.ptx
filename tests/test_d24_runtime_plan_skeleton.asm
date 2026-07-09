@@ -7025,6 +7025,14 @@ generation_reforward:
     mov [summary_buf + 1263 * 8], rbx
     WRITE_OUTPUT microbatch_k_rotary_output_file, probe_out, RMS_PROBE_BYTES
 
+%ifndef FUSE_RACE
+    ; The embedding pilot's attention section is diagnostic only: it allocates
+    ; O(seq^2) score/probability buffers (201MB each at 2048 token rows), runs the
+    ; naive attention kernels over them, XORs the results into summary slots, then
+    ; frees both buffers. Nothing downstream reads it -- the real forward rewrites
+    ; d_ptrs[attn_output_slot]. RACE skips it. (It also does not survive full width:
+    ; at 2048 rows the attn output slot holds no valid allocation and the pilot's
+    ; attention_value_f32 writes out of bounds.)
     lea rdi, [d_attention_scores]
     mov rsi, [all_layer_forward_plan_in + FORWARD_PLAN_SCORE_PROBE_BYTE_COUNT * 8]
     call cuda_mem_alloc
@@ -7241,6 +7249,7 @@ generation_reforward:
     mov rdi, [d_attention_scores]
     call cuda_mem_free
     mov qword [d_attention_scores], 0
+%endif
 
     mov rdi, [d_rotary_sin]
     call cuda_mem_free
