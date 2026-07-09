@@ -1138,6 +1138,38 @@ Also of note: of the 2.82GB the host assembles per step, only 365MB is actual
 gradient — 2.45GB is zeros written into a buffer that persists and already holds
 zeros there (VALUE_STREAM is 6.25% real, X0_EMBEDDING 6.25%, LM_HEAD 100%).
 
+## !! kloop_verify IS RED (2026-07-09) -- BISECT BEFORE TRUSTING ANY K>=2 RESULT
+Running `build/build_test_d24_kloop_verify.sh` (bounded profile, non-RACE) after
+the AdamW fixes reports:
+
+    KLOOP GRAD MISMATCH: 421,065,401 of 729,810,624 floats differ (57.70%)
+    max_abs_diff 1.115; first diff at float 50,331,648 (byte 201,326,592)
+
+**It is not the AdamW fix (9946403).** The reduced gradient is emitted at
+`test_d24_runtime_plan_skeleton.asm:16211`, and `jmp adamw_fused_entry` is at
+:16304 -- the step-2 gradient is written BEFORE step-2's AdamW runs. And step-1's
+AdamW is unchanged (`.resident_init` still runs at `kloop_step == 1`), so step-2's
+forward inputs are unchanged. The fix cannot alter `kloop_grad2` by construction.
+
+**Signature:** the first 50,331,648 floats -- exactly the embedding/wte block --
+are identical, and every matrix-parameter gradient after it differs. So the
+embeddings the step-2 forward saw were right and the MATRIX weights were wrong.
+That points at the matrix parameter source: the K-loop's on-device promote vs the
+disk promote (`apply_nanochat_frontier_step.py`), or Muon's step-1 output, or the
+FUSE_KLOOP `d_frontier_source` binding -- not at AdamW.
+
+**Status:** unattributed. `kloop_verify` had not been run in this session before
+now, and the last recorded "KLOOP VERIFIED" is 2026-07-08; many commits landed
+after it. Bisect `kloop_verify` across them. Candidates to rule out first, all of
+which are ungated and therefore present in the non-RACE K-loop:
+`b04794a` tiled attention, `74cfe43` matmul_transb_tiled64, `62de263` tiled
+dQ/dK/dV. Each is bit-exact standalone and each kept the local non-RACE runtime
+gate at `runtime_train_ce_loss_mean=68.989494`, which validates the forward and
+backward but says nothing about promote/Muon.
+
+Note stage 6 `exit 1`s on mismatch, so the new stages 7-8 (the AdamW checkpoint
+golden, commit b42780f) have never actually executed. Fix the gradient first.
+
 NEXT, ranked at seq2048 by measured cost:
 1. **The rest of AdamW's per-step file I/O (~15s/step).** Gate the ~2.8GB
    parameter pwrite and the per-step ftruncate/close/reopen of the multi-GB files
