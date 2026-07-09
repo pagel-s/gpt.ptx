@@ -1162,9 +1162,27 @@ than that stage's start, and the tails widened to 6 lines so a crash is visible.
 A clean rerun's stage 1 completes and prints `FAIL Muon checkpoint differs` /
 `FUSE RUNTIME FULL MISMATCH` — the expected internal K>=2 failure — and notably
 its **AdamW checkpoint matched** the standalone resident K=2 golden, consistent
-with the moment-carry fix. The stage-6 gradient verdict from that clean run was
-still in flight at the end of the session; confirm it, then let the new stages 7-8
-(the AdamW checkpoint golden) run for the first time.
+with the moment-carry fix. Stage 6 then printed:
+
+    KLOOP VERIFIED: the K-loop step-2 gradient is byte-identical to the real
+    staged step-2 gradient
+
+So the K-loop's forward feedback is green and there is no code regression.
+
+## Stage 8 (the AdamW checkpoint golden) ran once and needs one more pass
+Its first execution ended:
+
+    KLOOP ADAMW CHECKPOINT MISMATCH:
+    FileNotFoundError: tests/benchmark_schedule/d24_adamw_optimizer_checkpoint_next_f32.bin
+
+The stage-7 carried run exits 0 ("completed without Python reference checks") but
+never writes `_next_f32.bin`, which means `ADAMW_CHECKPOINT_OUT_BIN` was not
+defined in that build — so it wrote the DEFAULT checkpoint path instead, i.e. it
+**overwrote ckpt_1**. Debug `build_test_d24_adamw_optimizer.sh`'s
+`ADAMW_CARRY_DEFINES` plumbing under
+`D24_ADAMW_CARRY_STATE=1 D24_ADAMW_STEP=2 D24_REUSE_D24_RUNTIME=1`, and make
+stage 7 snapshot ckpt_1 first so a failure cannot clobber it. Only then is the
+moment-carry fix actually verified end to end.
 
 LESSON: `|| true` on a stage whose output the next stage consumes is a
 correctness hole. Assert the artifact, never the exit code — especially when the
