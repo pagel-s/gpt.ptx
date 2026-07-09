@@ -26,9 +26,9 @@ There are two step times in this document and they are not comparable.
 |---|---|---|---|
 | nanochat equivalent, this class of GPU | 1,048,576 | — | ~15,000 [unverified] |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **73.52s** | **891** |
+| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **65.34s** | **1,003** |
 
-From ~49 tok/s at campaign start to 891: **18.2x**. Roughly **17x to go** — but
+From ~49 tok/s at campaign start to 1,003: **20.5x**. Roughly **15x to go** — but
 the 15,000 figure has exactly one source, an undated estimate in OPEN_TASKS with
 no derivation. Treat it as a target, not a measurement, until someone runs
 nanochat on this GPU.
@@ -95,7 +95,8 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | 2e8f7f1 | seq512 | A6000 | 44.13s | 371 | tiled attention + matmul64 |
 | 875b239 | **seq2048** | A6000 | 102.98s | 636 | first full context |
 | 3cff1bc | **seq2048** | A6000 | 90.45s | 724 | tiled backward dProbs |
-| 62de263 | **seq2048** | A6000 | **73.52s** | **891** | tiled backward dQ/dK/dV |
+| 62de263 | **seq2048** | A6000 | 73.52s | 891 | tiled backward dQ/dK/dV |
+| 9946403 | **seq2048** | A6000 | **65.34s** | **1,003** | AdamW: carry moments + drop the per-step 2.8GB emit |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
