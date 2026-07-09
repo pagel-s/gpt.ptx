@@ -9,18 +9,19 @@ export PATH=/mnt/STORAGE7/sebastian/local/bin:$PATH
 
 PREFIX=${PREFIX:-nanochat_d24_speedrun_seq2048}
 DEV=${DEV:-1}
+K=${K:-1}   # K>=2 separates per-step cost from one-time optimizer-state init
 export BENCHMARK_PREFIX=$PREFIX
 export D24_REUSE_D24_RUNTIME=1 D24_REUSE_D24_GRADIENTS=1
 export D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1 FUSE_RACE=1 FUSE_PROFILE=1
 
 echo "=== building fused K=1 with FUSE_PROFILE ==="
-FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 \
+FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$K \
   D24_INRUNTIME_REDUCE=1 D24_LEAN=1 D24_SKIP_REFERENCE_CHECKS=1 \
   bash build/build_test_d24_runtime_plan_skeleton.sh > prof_phase_rt.log 2>&1
-FUSE_ADAMW_CHAIN_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 \
+FUSE_ADAMW_CHAIN_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$K \
   D24_ADAMW_RESIDENT_STEPS=1 \
   bash build/build_test_d24_adamw_optimizer.sh > prof_phase_adamw.log 2>&1
-FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 \
+FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$K \
   MUON_RESIDENT_STEPS=1 \
   bash build/build_test_d24_muon_gate_optimizer.sh > prof_phase_muon.log 2>&1
 
@@ -43,5 +44,5 @@ echo "wall: $(echo "$end - $start" | bc)s"
 
 echo "=== phase marks ==="
 grep -aE "^P" prof_kloop_out.log | sort | uniq -c | head -20
-echo "=== totals by phase (ns) ==="
-grep -aE "^P" prof_kloop_out.log | awk '{s[$1]+=$2; n[$1]++} END {for (k in s) printf "%s  total %.3fs  over %d marks\n", k, s[k]/1e9, n[k]}'
+echo "=== per-step phase marks (F=fwd/bwd/reduce, A=AdamW, M=Muon+promote) ==="
+grep -aE "^P[FAM]" prof_kloop_out.log | awk '{printf "%s  %.3fs\n", $1, $2/1e9}'
