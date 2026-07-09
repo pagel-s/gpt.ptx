@@ -2354,11 +2354,16 @@ extern adamw_kloop_d_state
     shl rbx, 2
     cmp rax, rbx
     jne fail
+%ifndef FUSE_RACE
+    ; aliasing invariant self-check: direct binding intentionally lets the
+    ; logical slot and the physical scratch diverge, so RACE builds skip it
+    ; (byte-identity of the handoff artifacts is the correctness gate there)
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
     mov rbx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PHYSICAL_ID * 8]
     mov rcx, [frontier_ptrs + rbx * 8]
     cmp rcx, [d_ptrs + rax]
     jne fail
+%endif
 
 %ifdef FUSE_KLOOP
 %ifdef FUSE_RACE
@@ -2375,8 +2380,13 @@ extern adamw_kloop_d_state
     mov [d_ptrs + rax], rsi
     jmp %%stage_ready
 %%stage_terminal_owned:
+    ; stage into the OWNED physical buffer explicitly (d_ptrs may hold a
+    ; bound master pointer left by the backward's direct binds) and point
+    ; the logical slot at it for this terminal layer's forward reads
+    mov rbx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PHYSICAL_ID * 8]
+    mov rdi, [frontier_owned_ptrs + rbx * 8]
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
-    mov rdi, [d_ptrs + rax]
+    mov [d_ptrs + rax], rdi
     mov rsi, [d_frontier_source]
     add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
@@ -2548,12 +2558,13 @@ extern adamw_kloop_d_state
     jne %%next
     cmp qword [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_VERSION * 8], 1
     jne fail
-    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
-    mov rbx, [frontier_owned_ptrs + %2 * 8]
-    mov [d_ptrs + rax], rbx
     mov rsi, [d_frontier_source]
     add rsi, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
     mov [frontier_ptrs + %2 * 8], rsi
+    ; the recompute forward macros read weights through the logical slot,
+    ; so bind it to the same master slice
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LOGICAL_SLOT * 8]
+    mov [d_ptrs + rax], rsi
     jmp %%done
 %%next:
     inc r15
@@ -12609,9 +12620,9 @@ recompute_backward_row:
     WRITE_OUTPUT frontier_backward_recompute_ln1_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
-    RELOAD_BACKWARD_PARAMETER 0, 0
-    RELOAD_BACKWARD_PARAMETER 1, 1
-    RELOAD_BACKWARD_PARAMETER 2, 2
+    RELOAD_BACKWARD_PARAMETER_BIND 0, 0
+    RELOAD_BACKWARD_PARAMETER_BIND 1, 1
+    RELOAD_BACKWARD_PARAMETER_BIND 2, 2
     RUN_FORWARD_PROJECTION FORWARD_PLAN_Q_PARAM_SLOT, FORWARD_PLAN_Q_OUTPUT_ROW, FORWARD_PLAN_Q_OUTPUT_SLOT, ACT_Q_KIND, attention_q_weight_seed_in, 0, attention_q_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, attention_k_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_V_PARAM_SLOT, FORWARD_PLAN_V_OUTPUT_ROW, FORWARD_PLAN_V_OUTPUT_SLOT, ACT_V_KIND, attention_v_weight_seed_in, 2, attention_v_output_file
@@ -12732,20 +12743,20 @@ recompute_backward_row:
     WRITE_OUTPUT frontier_backward_recompute_probs_output_file, probe_out, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
 %endif
 
-    RELOAD_BACKWARD_PARAMETER 3, 3
+    RELOAD_BACKWARD_PARAMETER_BIND 3, 3
     RUN_FORWARD_ATTENTION_OUTPUT
 
-    RELOAD_BACKWARD_PARAMETER 4, 4
+    RELOAD_BACKWARD_PARAMETER_BIND 4, 4
     cmp qword [backward_replay_mode], 0
     jne .recompute_complete_mlp
     mov qword [forward_recompute_mode], 1
     RUN_FORWARD_MLP
     mov qword [forward_recompute_mode], 0
-    RELOAD_BACKWARD_PARAMETER 5, 5
+    RELOAD_BACKWARD_PARAMETER_BIND 5, 5
     jmp .recompute_forward_done
 
 .recompute_complete_mlp:
-    RELOAD_BACKWARD_PARAMETER 5, 5
+    RELOAD_BACKWARD_PARAMETER_BIND 5, 5
     mov qword [forward_recompute_mode], 0
     RUN_FORWARD_MLP
     RUN_FORWARD_TRANSITION
@@ -13679,7 +13690,7 @@ run_backward_block:
     call cuda_ctx_synchronize
 
     ; Reload V and, when enabled for this row, the value-gate parameters.
-    RELOAD_BACKWARD_PARAMETER 2, 2
+    RELOAD_BACKWARD_PARAMETER_BIND 2, 2
 
     ; Recompute projected V into physical buffer 5.
     mov r13, [backward_forward_plan_offset]
@@ -13817,7 +13828,7 @@ run_backward_block:
 %endif
 
     ; Reload output projection and differentiate it in both directions.
-    RELOAD_BACKWARD_PARAMETER 3, 3
+    RELOAD_BACKWARD_PARAMETER_BIND 3, 3
     mov r13, [backward_forward_plan_offset]
     ALLOC_ONCE_DEVICE_PTR d_backward_attention, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_output_weight, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_WEIGHT_BYTE_COUNT * 8]
@@ -14313,8 +14324,8 @@ run_backward_block:
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_probs
 
     ; Recompute terminal rotary-normalized Q/K from retained LN1.
-    RELOAD_BACKWARD_PARAMETER 0, 0
-    RELOAD_BACKWARD_PARAMETER 1, 1
+    RELOAD_BACKWARD_PARAMETER_BIND 0, 0
+    RELOAD_BACKWARD_PARAMETER_BIND 1, 1
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
     mov [kernel_args + 0 * 8], rax
@@ -14767,7 +14778,7 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 
-    RELOAD_BACKWARD_PARAMETER 2, 2
+    RELOAD_BACKWARD_PARAMETER_BIND 2, 2
     RUN_BACKWARD_PROJECTION d_backward_v, 2, d_backward_projection_temp, BACKWARD_PLAN_V_SCRATCH_SLOT, frontier_backward_v_ln1_output_file, frontier_backward_v_weight_output_file, 1157, backward_all_v_samples
 
     mov r13, [backward_forward_plan_offset]
