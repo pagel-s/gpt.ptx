@@ -1,5 +1,14 @@
 #!/bin/bash
 set -e
+
+# Hard rule: every kernel is hand-written PTX. No CUDA C, no nvcc, no libraries.
+offenders=$(git ls-files '*.cu' '*.cuh' 2>/dev/null || true)
+if [ -n "$offenders" ]; then
+  echo "FAIL: CUDA source in the tree; kernels must be hand-written PTX:" >&2
+  echo "$offenders" >&2
+  exit 1
+fi
+
 echo "Generating assembly test harness..."
 python3 tools/gen_test_asm.py
 
