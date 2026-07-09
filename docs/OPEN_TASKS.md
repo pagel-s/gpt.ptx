@@ -1138,37 +1138,37 @@ Also of note: of the 2.82GB the host assembles per step, only 365MB is actual
 gradient — 2.45GB is zeros written into a buffer that persists and already holds
 zeros there (VALUE_STREAM is 6.25% real, X0_EMBEDDING 6.25%, LM_HEAD 100%).
 
-## !! kloop_verify IS RED (2026-07-09) -- BISECT BEFORE TRUSTING ANY K>=2 RESULT
-Running `build/build_test_d24_kloop_verify.sh` (bounded profile, non-RACE) after
-the AdamW fixes reports:
+## kloop_verify: the RED was the HARNESS, not the code (2026-07-09)
+A first run reported `KLOOP GRAD MISMATCH: 421,065,401 of 729,810,624 floats
+differ (57.70%)`. It was ruled out as the AdamW fix by construction (the reduced
+gradient is emitted at `test_d24_runtime_plan_skeleton.asm:16211`, `jmp
+adamw_fused_entry` at :16304 — step-2's gradient is written BEFORE step-2's
+AdamW runs, and step-1's AdamW is unchanged).
 
-    KLOOP GRAD MISMATCH: 421,065,401 of 729,810,624 floats differ (57.70%)
-    max_abs_diff 1.115; first diff at float 50,331,648 (byte 201,326,592)
+Root cause: stage 1 calls `build_test_d24_fuse_runtime_full.sh ... | tail -2 || true`.
+That `|| true` is load-bearing — the called script ends by comparing its
+checkpoints to standalone-resident goldens computed on a FIXED gradient, which a
+K>=2 K-loop (fresh gradient per step) cannot match, so a nonzero exit is EXPECTED.
+But it equally swallows a crash. In the failing run, stage 1's `tail -2` showed
+only the manifest lines and never reached the script's own markers, while stage 2's
+did. Stage 1 had died, `$GRAD` was never rewritten, and `kloop_grad2.bin` was a
+**stale prefix-independent `d24_*` file left by an earlier seq2048 run** — same
+2,919,242,496-byte size, completely different content. This is precisely the
+false-MISMATCH mode the 2026-07-08 note warns about ("always rerun cleanly").
 
-**It is not the AdamW fix (9946403).** The reduced gradient is emitted at
-`test_d24_runtime_plan_skeleton.asm:16211`, and `jmp adamw_fused_entry` is at
-:16304 -- the step-2 gradient is written BEFORE step-2's AdamW runs. And step-1's
-AdamW is unchanged (`.resident_init` still runs at `kloop_step == 1`), so step-2's
-forward inputs are unchanged. The fix cannot alter `kloop_grad2` by construction.
+Fixed: `require_fresh()` now asserts every stage's artifact exists AND is newer
+than that stage's start, and the tails widened to 6 lines so a crash is visible.
 
-**Signature:** the first 50,331,648 floats -- exactly the embedding/wte block --
-are identical, and every matrix-parameter gradient after it differs. So the
-embeddings the step-2 forward saw were right and the MATRIX weights were wrong.
-That points at the matrix parameter source: the K-loop's on-device promote vs the
-disk promote (`apply_nanochat_frontier_step.py`), or Muon's step-1 output, or the
-FUSE_KLOOP `d_frontier_source` binding -- not at AdamW.
+A clean rerun's stage 1 completes and prints `FAIL Muon checkpoint differs` /
+`FUSE RUNTIME FULL MISMATCH` — the expected internal K>=2 failure — and notably
+its **AdamW checkpoint matched** the standalone resident K=2 golden, consistent
+with the moment-carry fix. The stage-6 gradient verdict from that clean run was
+still in flight at the end of the session; confirm it, then let the new stages 7-8
+(the AdamW checkpoint golden) run for the first time.
 
-**Status:** unattributed. `kloop_verify` had not been run in this session before
-now, and the last recorded "KLOOP VERIFIED" is 2026-07-08; many commits landed
-after it. Bisect `kloop_verify` across them. Candidates to rule out first, all of
-which are ungated and therefore present in the non-RACE K-loop:
-`b04794a` tiled attention, `74cfe43` matmul_transb_tiled64, `62de263` tiled
-dQ/dK/dV. Each is bit-exact standalone and each kept the local non-RACE runtime
-gate at `runtime_train_ce_loss_mean=68.989494`, which validates the forward and
-backward but says nothing about promote/Muon.
-
-Note stage 6 `exit 1`s on mismatch, so the new stages 7-8 (the AdamW checkpoint
-golden, commit b42780f) have never actually executed. Fix the gradient first.
+LESSON: `|| true` on a stage whose output the next stage consumes is a
+correctness hole. Assert the artifact, never the exit code — especially when the
+artifact filename is prefix-independent and a previous profile may have written it.
 
 NEXT, ranked at seq2048 by measured cost:
 1. **The rest of AdamW's per-step file I/O (~15s/step).** Gate the ~2.8GB
