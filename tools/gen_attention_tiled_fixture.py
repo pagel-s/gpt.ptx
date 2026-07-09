@@ -64,4 +64,20 @@ for h in range(HEADS):
 emit("attn_tiled_dprobs_ref", dprobs)
 np.save("tests/golden/attn_tiled_mask.npy", masked)
 
+# Backward reductions. `probs` doubles as d_scores: both are exactly 0 outside
+# the causal/window band, which is the only property the tiled kernels rely on.
+#   dQ[row,h,d] = sum_col W[h][row][col] * K[col,h,d]      (reduce 2nd index)
+#   dK[col,h,d] = sum_row W[h][row][col] * Q[row,h,d]      (reduce 1st index)
+dq = np.empty((ROWS, HEADS, HEAD_DIM), dtype=np.float32)
+dk = np.empty((ROWS, HEADS, HEAD_DIM), dtype=np.float32)
+dv = np.empty((ROWS, HEADS, HEAD_DIM), dtype=np.float32)
+kf = k.astype(np.float32)
+for h in range(HEADS):
+    dq[:, h, :] = pf[h] @ kf[:, h, :]
+    dk[:, h, :] = pf[h].T @ qf[:, h, :]
+    dv[:, h, :] = pf[h].T @ vf[:, h, :]
+emit("attn_tiled_dq_ref", dq)
+emit("attn_tiled_dk_ref", dk)
+emit("attn_tiled_dv_ref", dv)
+
 print(f"attention tiled fixture: rows={ROWS} heads={HEADS} dim={HEAD_DIM} window={WINDOW}")

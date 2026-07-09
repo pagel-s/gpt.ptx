@@ -42,6 +42,16 @@ section .data
     dprobs_tiled_name db "attention_value_backward_probs_f32_tiled", 0
     dprobs_naive_file db "tests/golden/attn_tiled_dprobs_naive.bin", 0
     dprobs_tiled_file db "tests/golden/attn_tiled_dprobs_tiled.bin", 0
+    dq_name db "attention_scores_backward_q_f32", 0
+    dk_name db "attention_scores_backward_k_f32", 0
+    dv_name db "attention_value_backward_v_f32", 0
+    colreduce_name db "attention_backward_colreduce_f32_tiled", 0
+    dq_naive_file db "tests/golden/attn_tiled_dq_naive.bin", 0
+    dq_tiled_file db "tests/golden/attn_tiled_dq_tiled.bin", 0
+    dk_naive_file db "tests/golden/attn_tiled_dk_naive.bin", 0
+    dk_tiled_file db "tests/golden/attn_tiled_dk_tiled.bin", 0
+    dv_naive_file db "tests/golden/attn_tiled_dv_naive.bin", 0
+    dv_tiled_file db "tests/golden/attn_tiled_dv_tiled.bin", 0
 
 section .bss
     cu_device resq 1
@@ -245,6 +255,75 @@ _start:
     call cuda_module_get_function
     LAUNCH (ROWS + 31) / 32, (ROWS + 31) / 32, HEADS, 256
     DUMP h_scores, d_scores, SCORE_BYTES, dprobs_tiled_file
+
+    ; ---- backward reductions. d_p (masked-zero probs) doubles as d_scores.
+    ; dQ reduces the 2nd index -> attention_value_f32_tiled's exact shape.
+    ; dK / dV reduce the 1st index -> attention_backward_colreduce_f32_tiled.
+    mov dword [p_out_values], OUT_VALUES
+    lea rax, [d_p]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_k]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_out]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [p_rows]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [p_heads]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [p_head_dim]
+    mov [kernel_args + 5 * 8], rax
+    lea rax, [p_out_values]
+    mov [kernel_args + 6 * 8], rax
+
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [dq_name]
+    call cuda_module_get_function
+    LAUNCH (OUT_VALUES + 255) / 256, 1, 1, 256
+    DUMP h_out, d_out, QKV_BYTES, dq_naive_file
+
+    lea rax, [p_window]
+    mov [kernel_args + 7 * 8], rax
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [value_tiled_name]
+    call cuda_module_get_function
+    LAUNCH (HEAD_DIM + 63) / 64, (ROWS + 15) / 16, HEADS, 256
+    DUMP h_out, d_out, QKV_BYTES, dq_tiled_file
+
+    ; dK: W = d_p, X = Q
+    lea rax, [d_q]
+    mov [kernel_args + 1 * 8], rax
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [dk_name]
+    call cuda_module_get_function
+    LAUNCH (OUT_VALUES + 255) / 256, 1, 1, 256
+    DUMP h_out, d_out, QKV_BYTES, dk_naive_file
+
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [colreduce_name]
+    call cuda_module_get_function
+    LAUNCH (HEAD_DIM + 63) / 64, (ROWS + 15) / 16, HEADS, 256
+    DUMP h_out, d_out, QKV_BYTES, dk_tiled_file
+
+    ; dV: W = d_p, X = V
+    lea rax, [d_v]
+    mov [kernel_args + 1 * 8], rax
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [dv_name]
+    call cuda_module_get_function
+    LAUNCH (OUT_VALUES + 255) / 256, 1, 1, 256
+    DUMP h_out, d_out, QKV_BYTES, dv_naive_file
+
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [colreduce_name]
+    call cuda_module_get_function
+    LAUNCH (HEAD_DIM + 63) / 64, (ROWS + 15) / 16, HEADS, 256
+    DUMP h_out, d_out, QKV_BYTES, dv_tiled_file
 
     mov rdi, 0
     call sys_exit

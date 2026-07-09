@@ -60,6 +60,23 @@ if not np.allclose(naive[~mask], ref[~mask], rtol=2e-5, atol=2e-5):
 if not failures:
     print("dprobs: naive == tiled bit-exact where unmasked, exactly 0 where masked")
 
+# Backward reductions: fully bit-exact, since the skipped terms carry a probs /
+# d_scores factor of exactly +0.0 and never reach the output.
+for label in ("dq", "dk", "dv"):
+    naive = load(f"attn_tiled_{label}_naive")
+    tiled = load(f"attn_tiled_{label}_tiled")
+    ref = load(f"attn_tiled_{label}_ref")
+    if naive.tobytes() != tiled.tobytes():
+        bad = np.flatnonzero(naive.view(np.uint32) != tiled.view(np.uint32))
+        failures.append(
+            f"{label}: {bad.size} of {naive.size} values differ, first at {bad[0]} "
+            f"(naive={naive[bad[0]]!r} tiled={tiled[bad[0]]!r})"
+        )
+    elif not np.allclose(naive, ref, rtol=2e-5, atol=2e-5):
+        failures.append(f"{label}: naive kernel disagrees with numpy reference")
+    else:
+        print(f"{label}: naive == tiled bit-exact, both match numpy reference")
+
 if failures:
     for line in failures:
         print(f"FAIL {line}", file=sys.stderr)
