@@ -16,6 +16,13 @@ d24_frontier_backward_all_value_stream_samples_mean_f32.bin
 d24_lm_head_weight_grad_mean_f32.bin
 d24_train_ce_loss_mean.bin"
 
+# FUSE_MUON_BUILD skips schedule regen, so a brand-new profile needs its plan
+# files made once up front.
+if [ ! -f "tests/benchmark_schedule/${PREFIX}_frontier_parameter_stream_i64.bin" ]; then
+  echo "=== generating $PREFIX schedule ==="
+  ./.venv/bin/python tools/gen_benchmark_schedule.py > seq2048_schedule.log 2>&1
+fi
+
 echo "=== building $PREFIX RACE runtime ==="
 BENCHMARK_PREFIX=$PREFIX \
 FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_RACE=1 \
