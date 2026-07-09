@@ -122,7 +122,7 @@ understates it** — rank targets at seq2048.
 
 ## Where the marginal step goes
 
-At HEAD (`62de263`), seq2048. The standalone runtime step (50.54s) is a whole
+At HEAD (`62de263`), seq2048. The standalone runtime step (37.55s) is a whole
 process — it includes init and the ~2.9GB emit, neither of which is in the
 marginal step — so subtracting it gives a **bound**, not a split:
 
