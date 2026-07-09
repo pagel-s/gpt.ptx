@@ -982,7 +982,18 @@ extern sys_print
 ; <= token_rows*4*dim. Q/K/V and attn-output use a subset of these buffers.
 ; (nanochat ReLU^2 MLP expansion factor is 4.)
 %define FRONTIER_BF16_MLP_MULT 4
-%define FRONTIER_BF16_WEIGHT_BYTES (FRONTIER_BF16_MLP_MULT * D24_HIDDEN_DIM * D24_HIDDEN_DIM * 2)
+; The "weight" scratch also carries the backward's incoming gradient dC, whose
+; largest shape is token_rows * mlp_dim. The old size (4*dim*dim) only covers
+; that while dim >= token_rows -- true at seq512 (512 <= 1536), false at the full
+; 2048 context, where f32_to_bf16 ran off the end of the buffer. Size it to
+; whichever operand is bigger.
+%define FRONTIER_BF16_WEIGHT_VALUES (FRONTIER_BF16_MLP_MULT * D24_HIDDEN_DIM * D24_HIDDEN_DIM)
+%define FRONTIER_BF16_DC_VALUES (D24_BOUNDED_TOKEN_ROWS * FRONTIER_BF16_MLP_MULT * D24_HIDDEN_DIM)
+%if FRONTIER_BF16_DC_VALUES > FRONTIER_BF16_WEIGHT_VALUES
+%define FRONTIER_BF16_WEIGHT_BYTES (FRONTIER_BF16_DC_VALUES * 2)
+%else
+%define FRONTIER_BF16_WEIGHT_BYTES (FRONTIER_BF16_WEIGHT_VALUES * 2)
+%endif
 %define FRONTIER_BF16_ACT_BYTES (D24_BOUNDED_TOKEN_ROWS * FRONTIER_BF16_MLP_MULT * D24_HIDDEN_DIM * 2)
 %define D24_POS_VALUES (D24_SEQ_LEN * D24_HIDDEN_DIM)
 %define D24_POS_BYTES (D24_POS_VALUES * 4)
