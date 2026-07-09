@@ -1020,6 +1020,27 @@ extern sys_print
 %define RMS_PROBE_GRID_BLOCKS ((RMS_PROBE_VALUES + 255) / 256)
 %define MLP_PROBE_VALUES (D24_BOUNDED_TOKEN_ROWS * 4 * D24_HIDDEN_DIM)
 %define MLP_PROBE_BYTES (MLP_PROBE_VALUES * 4)
+
+%ifdef FUSE_RACE
+; Backward recompute activations get dedicated buffers so the weight slots
+; stay read-only (direct-binding prerequisite). BW_ACTn mirrors the
+; activation traffic that previously aliased onto frontier physical buffer
+; n — same time-multiplexing, different base address, so semantics are
+; unchanged byte-for-byte. Non-RACE keeps the original aliasing.
+%define BW_ACT0 d_race_act0
+%define BW_ACT1 d_race_act1
+%define BW_ACT2 d_race_act2
+%define BW_ACT3 d_race_act3
+%define BW_ACT4 d_race_act4
+%define BW_ACT5 d_race_act5
+%else
+%define BW_ACT0 frontier_ptrs + 0 * 8
+%define BW_ACT1 frontier_ptrs + 1 * 8
+%define BW_ACT2 frontier_ptrs + 2 * 8
+%define BW_ACT3 frontier_ptrs + 3 * 8
+%define BW_ACT4 frontier_ptrs + 4 * 8
+%define BW_ACT5 frontier_ptrs + 5 * 8
+%endif
 %if MLP_PROBE_VALUES > (4 * D24_HIDDEN_DIM * D24_HIDDEN_DIM)
 %define MLP_WEIGHT_SAMPLE_VALUES (4 * D24_HIDDEN_DIM * D24_HIDDEN_DIM)
 %else
@@ -1948,6 +1969,13 @@ section .bss
     ; swaps read-only weight slots to d_frontier_source slices, so the owned
     ; pointers must survive for restores and the cleanup frees
     frontier_owned_ptrs resq 10
+    ; dedicated backward-recompute activation buffers (see BW_ACTn defines)
+    d_race_act0 resq 1
+    d_race_act1 resq 1
+    d_race_act2 resq 1
+    d_race_act3 resq 1
+    d_race_act4 resq 1
+    d_race_act5 resq 1
 %endif
     kernel_args resq 12
 %if D24_INRUNTIME_REDUCE
@@ -11492,6 +11520,14 @@ generation_reforward:
     lea rdi, [frontier_owned_ptrs]
     mov rcx, 10
     rep movsq
+    ; dedicated recompute/forward activation buffers must exist before the
+    ; first forward binds them (BW_ACTn)
+    ALLOC_ONCE_DEVICE_PTR d_race_act0, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_race_act1, MLP_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_race_act2, MLP_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_race_act3, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_race_act4, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_race_act5, RMS_PROBE_BYTES
 %endif
     lea rdi, [d_frontier_norm]
     mov rsi, [forward_residency_plan_in + FRONTIER_HIDDEN_BUFFER_BYTES * 8]
@@ -11646,13 +11682,13 @@ generation_reforward:
     mov rbx, [d_frontier_norm]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r14 + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 3 * 8]
+    mov rbx, [BW_ACT3]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r14 + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 4 * 8]
+    mov rbx, [BW_ACT4]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r14 + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 5 * 8]
+    mov rbx, [BW_ACT5]
     mov [d_ptrs + rax], rbx
     RUN_FORWARD_PROJECTION FORWARD_PLAN_Q_PARAM_SLOT, FORWARD_PLAN_Q_OUTPUT_ROW, FORWARD_PLAN_Q_OUTPUT_SLOT, ACT_Q_KIND, attention_q_weight_seed_in, 0, frontier_q_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, frontier_k_output_file
@@ -11668,7 +11704,7 @@ generation_reforward:
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
     je .frontier_value_residual_skip
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_VALUE_STREAM_SLOT * 8]
-    mov rbx, [frontier_ptrs + 3 * 8]
+    mov rbx, [BW_ACT3]
     mov [d_ptrs + rax], rbx
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -11766,7 +11802,7 @@ generation_reforward:
     WRITE_OUTPUT frontier_v_residual_output_file, probe_out, RMS_PROBE_BYTES
 .frontier_value_residual_output_done:
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 4 * 8]
+    mov rbx, [BW_ACT4]
     mov [d_ptrs + rax], rbx
     RUN_FORWARD_KV_CACHE_DECODE frontier_kv_decode_attention_output_file
     RUN_FORWARD_ATTENTION_VALUE frontier_probs_output_file, frontier_attention_value_output_file
@@ -11774,10 +11810,10 @@ generation_reforward:
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_PROJECTION_SLOT * 8]
-    mov rbx, [frontier_ptrs + 5 * 8]
+    mov rbx, [BW_ACT5]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES1_SLOT * 8]
-    mov rbx, [frontier_ptrs + 0 * 8]
+    mov rbx, [BW_ACT0]
     mov [d_ptrs + rax], rbx
     STREAM_FRONTIER_PARAMETER 3
     RUN_FORWARD_ATTENTION_OUTPUT
@@ -11788,16 +11824,16 @@ generation_reforward:
     mov rbx, [d_frontier_norm]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 1 * 8]
+    mov rbx, [BW_ACT1]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
-    mov rbx, [frontier_ptrs + 2 * 8]
+    mov rbx, [BW_ACT2]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 3 * 8]
+    mov rbx, [BW_ACT3]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES2_SLOT * 8]
-    mov rbx, [frontier_ptrs + 1 * 8]
+    mov rbx, [BW_ACT1]
     mov [d_ptrs + rax], rbx
     STREAM_FRONTIER_PARAMETER 4
     STREAM_FRONTIER_PARAMETER 5
@@ -12008,7 +12044,7 @@ generation_reforward:
 %if D24_FORWARD_BF16
     ; tensor-core forward LM head: round the res2 activations to bf16, then
     ; run the wmma matmul against the bf16 weights (fp32 accumulation)
-    lea rax, [frontier_ptrs + 1 * 8]
+    lea rax, [BW_ACT1]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_lm_head_res2_bf16]
     mov [kernel_args + 1 * 8], rax
@@ -12058,7 +12094,7 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 %else
-    lea rax, [frontier_ptrs + 1 * 8]
+    lea rax, [BW_ACT1]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_lm_head_weight]
     mov [kernel_args + 1 * 8], rax
@@ -12258,7 +12294,7 @@ generation_reforward:
     WRITE_OUTPUT lm_head_dres2_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
-    lea rax, [frontier_ptrs + 1 * 8]
+    lea rax, [BW_ACT1]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_lm_head_dlogits]
     mov [kernel_args + 1 * 8], rax
@@ -12472,37 +12508,37 @@ recompute_backward_row:
     mov rbx, [d_frontier_norm]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 3 * 8]
+    mov rbx, [BW_ACT3]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 4 * 8]
+    mov rbx, [BW_ACT4]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 5 * 8]
+    mov rbx, [BW_ACT5]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 4 * 8]
+    mov rbx, [BW_ACT4]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_PROJECTION_SLOT * 8]
-    mov rbx, [frontier_ptrs + 5 * 8]
+    mov rbx, [BW_ACT5]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES1_SLOT * 8]
-    mov rbx, [frontier_ptrs + 0 * 8]
+    mov rbx, [BW_ACT0]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
     mov rbx, [d_frontier_norm]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 1 * 8]
+    mov rbx, [BW_ACT1]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
-    mov rbx, [frontier_ptrs + 2 * 8]
+    mov rbx, [BW_ACT2]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
-    mov rbx, [frontier_ptrs + 3 * 8]
+    mov rbx, [BW_ACT3]
     mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES2_SLOT * 8]
-    mov rbx, [frontier_ptrs + 1 * 8]
+    mov rbx, [BW_ACT1]
     mov [d_ptrs + rax], rbx
 
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_SUCCESSOR * 8], 0
@@ -12632,7 +12668,7 @@ recompute_backward_row:
     je .recompute_value_residual_done
     RELOAD_BACKWARD_PARAMETER_BIND 6, 6
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_VALUE_STREAM_SLOT * 8]
-    mov rbx, [frontier_ptrs + 3 * 8]
+    mov rbx, [BW_ACT3]
     mov [d_ptrs + rax], rbx
     mov rdi, rbx
     LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
@@ -12643,9 +12679,9 @@ recompute_backward_row:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 2 * 8], rax
-    lea rax, [frontier_ptrs + 5 * 8]
+    lea rax, [BW_ACT5]
     mov [kernel_args + 3 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 4 * 8], rax
@@ -13018,7 +13054,7 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_mlp_output_file, probe_out, MLP_PROBE_BYTES
 %endif
 
-    lea rax, [frontier_ptrs + 2 * 8]
+    lea rax, [BW_ACT2]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_res2]
     mov [kernel_args + 1 * 8], rax
@@ -13041,7 +13077,7 @@ run_backward_block:
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_weight_count], rax
-    lea rax, [frontier_ptrs + 2 * 8]
+    lea rax, [BW_ACT2]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_frontier_proj_ln1_bf16]
     mov [kernel_args + 1 * 8], rax
@@ -13165,7 +13201,7 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 4 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 1 * 8]
+    lea rax, [BW_ACT1]
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -13193,7 +13229,7 @@ run_backward_block:
 
     ; Convert d(MLP activation) to d(FC pre-activation) in place.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [frontier_ptrs + 1 * 8]
+    lea rax, [BW_ACT1]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 1 * 8], rax
@@ -13541,7 +13577,7 @@ run_backward_block:
 
     ; Route dLN2 through RMSNorm and add the residual branch gradient.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [frontier_ptrs + 0 * 8]
+    lea rax, [BW_ACT0]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -13651,7 +13687,7 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 2 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 5 * 8]
+    lea rax, [BW_ACT5]
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -13682,7 +13718,7 @@ run_backward_block:
     RELOAD_BACKWARD_PARAMETER_BIND 6, 6
 
     ; Recreate the terminal value-residual branch in place on projected V.
-    mov rdi, [frontier_ptrs + 3 * 8]
+    mov rdi, [BW_ACT3]
     LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_htod
@@ -13691,9 +13727,9 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 2 * 8], rax
-    lea rax, [frontier_ptrs + 5 * 8]
+    lea rax, [BW_ACT5]
     mov [kernel_args + 3 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 4 * 8], rax
@@ -13731,9 +13767,9 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_probs]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [frontier_ptrs + 5 * 8]
+    lea rax, [BW_ACT5]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 4 * 8]
+    lea rax, [BW_ACT4]
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -13760,7 +13796,7 @@ run_backward_block:
     call cuda_ctx_synchronize
 %ifndef FUSE_RACE
     lea rdi, [probe_out]
-    mov rsi, [frontier_ptrs + 4 * 8]
+    mov rsi, [BW_ACT4]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     xor rcx, rcx
@@ -13934,7 +13970,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [frontier_ptrs + 4 * 8]
+    lea rax, [BW_ACT4]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -13954,7 +13990,7 @@ run_backward_block:
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_ln1_count], rax
     mov [frontier_proj_weight_count], rax
-    lea rax, [frontier_ptrs + 4 * 8]
+    lea rax, [BW_ACT4]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_frontier_proj_ln1_bf16]
     mov [kernel_args + 1 * 8], rax
@@ -14080,7 +14116,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_backward_attention]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [frontier_ptrs + 5 * 8]
+    lea rax, [BW_ACT5]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_probs]
     mov [kernel_args + 2 * 8], rax
@@ -14284,7 +14320,7 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 0 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 2 * 8]
+    lea rax, [BW_ACT2]
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -14314,7 +14350,7 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 1 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -14340,7 +14376,7 @@ run_backward_block:
     call cuda_ctx_synchronize
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [frontier_ptrs + 2 * 8]
+    lea rax, [BW_ACT2]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_rotary_cos]
     mov [kernel_args + 1 * 8], rax
@@ -14373,7 +14409,7 @@ run_backward_block:
     call cuda_ctx_synchronize
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_rotary_cos]
     mov [kernel_args + 1 * 8], rax
@@ -14411,7 +14447,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_q]
     mov [kernel_args + 2 * 8], rax
@@ -14467,7 +14503,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [frontier_ptrs + 2 * 8]
+    lea rax, [BW_ACT2]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 2 * 8], rax
@@ -14526,7 +14562,7 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 0 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 2 * 8]
+    lea rax, [BW_ACT2]
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -14556,7 +14592,7 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 1 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -14582,7 +14618,7 @@ run_backward_block:
     call cuda_ctx_synchronize
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [frontier_ptrs + 2 * 8]
+    lea rax, [BW_ACT2]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_q]
     mov [kernel_args + 1 * 8], rax
@@ -14640,7 +14676,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 1 * 8], rax
@@ -14785,7 +14821,7 @@ run_backward_block:
     je .backward_gate_done
 
     ; Differentiate an enabled value-residual branch.
-    mov rdi, [frontier_ptrs + 3 * 8]
+    mov rdi, [BW_ACT3]
     LOAD_VALUE_STREAM_SEED_RSI_FOR_LAYER qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_htod
@@ -14805,7 +14841,7 @@ run_backward_block:
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_ptrs + 3 * 8]
+    lea rax, [BW_ACT3]
     mov [kernel_args + 2 * 8], rax
     lea rax, [d_backward_v]
     mov [kernel_args + 3 * 8], rax
