@@ -980,9 +980,37 @@ So the pilot's whole attention section (alloc scores/probs -> naive kernels ->
 checksums -> free) is now skipped under `FUSE_RACE`. Nothing downstream reads it;
 the real forward rewrites the slot.
 
+Two further bugs, both real (not diagnostics), both invisible below 512 rows:
+- `SMALL_WORKSPACE_ROW_MAX_BYTES` scaled with the BOUNDED token rows through a
+  quadratic score term, but the activation workspace plan carries FULL unbounded
+  microbatch byte counts (201MB/row, identical across profiles). At 2048 rows the
+  threshold landed on exactly 201,326,592, so 53 of 67 workspaces auto-selected
+  (9.87GB), blew the 6.44GB residency cap, and the later explicitly-listed
+  workspaces — the attention output among them — were silently skipped. Dropping
+  the score term is a no-op everywhere else (bounded/seq512/seq2048 all
+  auto-select the same 4 tiny buffers).
+- The shared `FRONTIER_BF16` "weight" scratch also carries the backward's
+  incoming gradient `dC`, largest shape `token_rows * mlp_dim`. Sized `4*dim*dim`,
+  it only covers that while `dim >= token_rows`: fine at seq512 (512 <= 1536),
+  broken at 2048. Now sized to whichever operand is bigger.
+
 `CUDA_CALL` (asm/cuda.asm) now prints the caller's return address and the stashed
 rdi/rsi/rdx on any driver error. `cuMemcpyDtoH failed: 1` named neither the copy
 nor its size; the return address maps straight to a source site via `objdump`.
+`compute-sanitizer --tool memcheck` on maddog named the two kernel faults exactly
+(it is a debugger pointed at the binary — no CUDA source, no nvcc; the PTX-only
+rule is now a build gate in `build/build_test_all_ptx.sh`).
+
+**FIRST FULL-CONTEXT STEP (2026-07-09):** `tools/maddog/run_seq2048.sh` on the
+A6000 — 65.64s, zero fail lines, all six artifacts written, CE token count 65,536
+= 32 x 2048, 2.92GB reduced gradient finite and non-trivial. **998 tok/s** for the
+runtime step. seq512 stayed byte-identical throughout (`SEQ512_VERIFIED` against
+`2e8f7f1`). See `docs/SCOREBOARD.md`.
+
+NEXT: (1) run the fused K-loop at seq2048 to get the true marginal step and
+tok/s — the optimizer cost is per-step and now amortizes over 4x the tokens;
+(2) `f32_to_bf16`'s 59,511 launches (weights are constant within a step but are
+re-converted every pass); (3) the still-naive backward attention kernels.
 
 ## Campaign position (2026-07-09)
 seq512 RACE standalone runtime step (fwd/bwd/reduce, `CUDA_VISIBLE_DEVICES=1`):

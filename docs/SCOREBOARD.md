@@ -14,8 +14,13 @@ Ada) and are marked; **do not compare across devices**.
 |---|---|---|---|
 | nanochat equivalent, this class of GPU | 1,048,576 | — | **~15,000** |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | **371** |
+| us, **seq2048** (full context), runtime step only | 65,536 | 65.64s | **998** |
 
-~40x to go. The campaign has taken the marginal step from ~334s to 44.13s.
+The seq2048 number excludes the optimizer phases (it is the standalone runtime:
+forward -> backward -> in-runtime reduce). The fused marginal step at seq2048 is
+not measured yet; the optimizer cost is roughly constant per step, so it should
+land near ~95s -> ~690 tok/s, versus 371 at seq512. That near-2x comes purely
+from running the real context.
 
 ## Marginal step, fused K-loop (the honest throughput number)
 
@@ -75,11 +80,34 @@ Gating the declarations too, the seq2048 RACE object links at 631MB
 |---|---|---|---|
 | nanochat_d24_speedrun | 2 | no (rows < window) | bit-exact verification vehicle |
 | nanochat_d24_speedrun_seq512 | 512 | no (rows <= 512 window) | mid-width throughput |
-| nanochat_d24_speedrun_seq2048 | 2048 | **yes** — 18 layers at 512, 6 at 2048 | parity profile |
+| nanochat_d24_speedrun_seq2048 | 2048 | **yes** — 18 layers at 512, 6 at 2048 | **runs**, 65.64s/step |
 
 At seq2048 the SSSL window pattern finally bites, so the causal/window tile skip
 in `attention_scores_f32_tiled` and `attention_value_f32_tiled` does real work
 (at seq512 every layer is effectively full-causal).
+
+First full-context step (2026-07-09, `tools/maddog/run_seq2048.sh`, A6000):
+65.64s, zero fail lines, all six handoff artifacts written. CE header carries
+token count 65,536 = 32 microsteps x 2048, and the 2.92GB reduced gradient is
+finite and non-trivial across all 729,810,624 parameters.
+
+Getting there took three real bugs, all of which only bite at token_rows > 512
+and none of which the seq512 or bounded gates could ever have caught:
+1. The embedding pilot's diagnostic attention section copied `heads*rows^2*4`
+   (201MB) to the host and wrote a workspace slot that holds no allocation at
+   2048 rows. Skipped under RACE.
+2. `SMALL_WORKSPACE_ROW_MAX_BYTES` scaled with bounded rows via a quadratic score
+   term, but the activation plan carries FULL unbounded byte counts. At 2048 the
+   threshold landed on exactly 201,326,592, sweeping 53 of 67 workspaces into
+   auto-select (9.87GB), blowing the 6.44GB residency cap, and silently skipping
+   the later explicitly-listed workspaces.
+3. The shared `FRONTIER_BF16` weight scratch also carries the backward's `dC`
+   (`token_rows * mlp_dim`), but was sized `4*dim*dim` — correct only while
+   `dim >= token_rows`. `compute-sanitizer` found 28,033 invalid writes in
+   `f32_to_bf16`.
+
+All three fixes are no-ops at bounded(2) and seq512, and the seq512 six-artifact
+byte-identity check confirms it (`SEQ512_VERIFIED` vs `2e8f7f1`).
 
 ## Rules of the campaign
 
