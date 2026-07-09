@@ -905,6 +905,7 @@ extern sys_print
 %ifdef FUSE_RACE
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
 %define FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM 1
+%define FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM 1
 %endif
 %endif
 %ifdef FUSE_RACE
@@ -1905,6 +1906,12 @@ section .bss
     value_stream_accum_divisor resq 1
     value_stream_accum_value_count resq 1
 %endif
+%ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+    d_transition_scalar_accum resq 1
+    transition_scalar_accum_dst_ptr resq 1
+    transition_scalar_accum_divisor resq 1
+    transition_scalar_accum_value_count resq 1
+%endif
     d_lm_head_weight resq 1
     d_lm_head_logits resq 1
     d_lm_head_weight_bf16 resq 1
@@ -2540,6 +2547,49 @@ extern adamw_kloop_d_state
     mov rdx, D24_LAYER_SCALAR_BYTES
     call cuda_memcpy_htod
 %endif
+%endmacro
+
+%macro ACCUMULATE_TRANSITION_SCALARS_DEVICE 1
+    cmp qword [d_transition_scalar_accum], 0
+    jne %%ready
+    lea rdi, [d_transition_scalar_accum]
+    mov rsi, BACKWARD_TRANSITION_SCALAR_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_transition_scalar_accum], 0
+    je fail
+    mov rdi, [d_transition_scalar_accum]
+    xor rsi, rsi
+    mov rdx, BACKWARD_TRANSITION_SCALAR_BYTES
+    call cuda_mem_set_d8
+%%ready:
+    mov rax, %1
+    imul rax, 8
+    add rax, [d_transition_scalar_accum]
+    mov [transition_scalar_accum_dst_ptr], rax
+    mov qword [transition_scalar_accum_divisor], 1
+    mov qword [transition_scalar_accum_value_count], 2
+    lea rax, [transition_scalar_accum_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_backward_transition_scalars]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [transition_scalar_accum_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [transition_scalar_accum_value_count]
+    mov [kernel_args + 3 * 8], rax
+    mov rdi, [cu_func_accum]
+    mov rsi, 1
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
 %endmacro
 
 %macro RELOAD_BACKWARD_PARAMETER 2
@@ -12993,11 +13043,21 @@ run_backward_transition:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+    cmp qword [train_microstep_count], 1
+    je .backward_transition_scalar_host_sample
+    ACCUMULATE_TRANSITION_SCALARS_DEVICE [backward_transition_predecessor]
+    jmp .backward_transition_scalar_sample_done
+.backward_transition_scalar_host_sample:
+%endif
     mov rax, [backward_transition_predecessor]
     lea rdi, [backward_transition_scalar_host + rax * 8]
     mov rsi, [d_backward_transition_scalars]
     mov rdx, 8
     call cuda_memcpy_dtoh
+%ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+.backward_transition_scalar_sample_done:
+%endif
 
     lea rax, [d_backward_x0_accum]
     mov [kernel_args + 0 * 8], rax
@@ -15513,6 +15573,13 @@ backward_block_complete:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+    cmp qword [train_microstep_count], 1
+    je .frontier_backward_transition_scalar_host_sample
+    ACCUMULATE_TRANSITION_SCALARS_DEVICE FORWARD_RESIDENCY_ROWS - 2
+    jmp .frontier_backward_transition_scalar_sample_done
+.frontier_backward_transition_scalar_host_sample:
+%endif
     lea rdi, [probe_out]
     mov rsi, [d_backward_transition_scalars]
     mov rdx, 8
@@ -15530,6 +15597,9 @@ backward_block_complete:
 %endif
     mov rax, [probe_out]
     mov [backward_transition_scalar_host + (FORWARD_RESIDENCY_ROWS - 2) * 8], rax
+%ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+.frontier_backward_transition_scalar_sample_done:
+%endif
 
     lea rax, [d_backward_x0_accum]
     mov [kernel_args + 0 * 8], rax
@@ -15724,10 +15794,12 @@ backward_block_complete:
     lea rsi, [probe_out]
     mov rcx, RMS_PROBE_VALUES
     call adamw_grad_accumulate
+%ifndef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     lea rdi, [adamw_transition_scalar_accum]
     lea rsi, [backward_transition_scalar_host]
     mov rcx, BACKWARD_TRANSITION_SCALAR_VALUES
     call adamw_grad_accumulate
+%endif
 %ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rsi, [backward_all_value_stream_samples_ptr]
@@ -15882,9 +15954,29 @@ backward_block_complete:
     lea rdi, [adamw_x0_grad_accum]
     mov rcx, RMS_PROBE_VALUES
     call adamw_grad_scale
+%ifndef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     lea rdi, [adamw_transition_scalar_accum]
     mov rcx, BACKWARD_TRANSITION_SCALAR_VALUES
     call adamw_grad_scale
+%endif
+%ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+    mov rax, [d_transition_scalar_accum]
+    mov [reduce_grad_ptr], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 2 * 8], rax
+    mov qword [reduce_value_count], BACKWARD_TRANSITION_SCALAR_VALUES
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_scalar_mul
+    lea rdi, [adamw_transition_scalar_accum]
+    mov rsi, [d_transition_scalar_accum]
+    mov rdx, BACKWARD_TRANSITION_SCALAR_BYTES
+    call cuda_memcpy_dtoh
+%endif
 %ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
@@ -18199,6 +18291,15 @@ kloop_reenter:
     mov byte [accum_summary_saved], 0
     ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
+%ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+    cmp qword [d_transition_scalar_accum], 0
+    je .kloop_transition_scalar_accum_reset_done
+    mov rdi, [d_transition_scalar_accum]
+    xor rsi, rsi
+    mov rdx, BACKWARD_TRANSITION_SCALAR_BYTES
+    call cuda_mem_set_d8
+.kloop_transition_scalar_accum_reset_done:
+%endif
     ZERO_ADAMW_ACCUM_PTR adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     cmp qword [d_value_stream_accum], 0

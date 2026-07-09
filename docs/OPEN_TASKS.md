@@ -823,6 +823,27 @@ across microsteps, then scale once and perform one final DtoH. This should
 remove the 525 synchronous 8-byte DtoH calls that dominate remaining DtoH API
 serialization while preserving the AdamW transition-gradient mean.
 
+## RACE device transition-scalar mean (2026-07-09, seq512 VERIFIED)
+The 23 two-float residual/x0-lambda gradients now accumulate into a 184-byte
+resident device buffer in RACE multi-microstep runs. Each row uses its own
+offset and dedicated launch-argument cells so parameter-reducer state cannot be
+clobbered. Finalization scales the device sum once and performs one DtoH into
+the existing AdamW transition-gradient buffer. Single-microstep and non-RACE
+paths retain the original per-row samples; K-loop re-entry zeros the device
+accumulator.
+
+Verification: local seq512 RACE fuse object compiled. Remote maddog verification
+against detached `7efa7c5` measured 20.51s -> 20.05s; reduced parameters, x0,
+transition scalars, value-stream rows, LM-head mean, and CE mean were all
+byte-identical. The 525 synchronous 8-byte DtoH calls were therefore removable,
+but their direct wall contribution was ~0.46s rather than the full API-summary
+time because they also waited for preceding GPU work.
+
+NEXT PROFILE PRIORITY: copy cleanup is now marginal. Target measured GPU math:
+`matmul_transb` (~2.6s), `attention_scores_f32` (~2.3s), and
+`attention_value_f32` (~1.1s), while preserving nanochat seq/context dimensions
+and the handwritten PTX-only constraint.
+
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus
