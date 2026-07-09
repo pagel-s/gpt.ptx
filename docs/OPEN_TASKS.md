@@ -752,17 +752,44 @@ weight uploads. GPU kernels are now the same major math family as before
 (`matmul_transb`, attention score/value, tiled MMA, f32->bf16); copy API is
 still worth attacking first.
 
-NEXT MAPPED: device-side value-stream mean accumulation. The remaining
+LANDED + VERIFIED: device-side value-stream mean accumulation. The remaining
 row-sized DtoH feeds `d24_frontier_backward_all_value_stream_samples_mean_f32.bin`,
 so it cannot be blindly skipped. The safe shape is a RACE-only
 `d_value_stream_accum` rows buffer, per-row `accum_add_div_f32` into the row
 offset as each `d_backward_value_stream` is produced, final device `scalar_mul`
 by `1/train_microstep_count`, then one rows-scaled DtoH for the existing
-`WRITE_OUTPUT_KEEP_PTR` handoff. K-loop correctness requires refreshing any
-resident value-stream seed table when `gather_value_embedding_rows` or
-`kloop_gather_value_embedding_rows` repoints the host seed table after CUDA
-init. A local candidate compiled and passed non-RACE, but is not committed until
-maddog seq512 byte-identity verification can run.
+`WRITE_OUTPUT_KEEP_PTR` handoff.
+
+## RACE device value-stream mean accumulation (2026-07-09, seq512 VERIFIED)
+The RACE multi-microstep path now keeps all 24 value-stream gradient rows in a
+resident device accumulator. Each backward row adds directly from
+`d_backward_value_stream`; the old 402 row-sized DtoH copies, host checksums,
+sample stores, and host accumulation loops are skipped. Finalization scales the
+75.5MB device sum once and performs one DtoH into the existing AdamW/file
+handoff. The accumulator is lazily allocated so it does not perturb earlier
+large allocations, and K-loop re-entry zeros it before the next step.
+
+The first implementation exposed two shared-state hazards. First, CUDA calls in
+the new value-stream finalizer clobbered caller-saved `xmm1`, so the common mean
+factor is now saved before any device launch and reused by both value-stream and
+LM-head scaling. Second, using the generic reduction argument cells changed
+`reduce_divisor` from the active microstep divisor 32 to 1; the next parameter
+row became exactly 32x too large, with the first reduced-gradient difference at
+checkpoint byte 201,326,592. The value-stream launch now has dedicated
+destination/divisor/count cells and does not mutate parameter-reducer state.
+
+Verification: local seq512 RACE object build passed with bf16,
+frontier-bf16, in-runtime reduction, lean mode, K-loop, and Muon fuse linkage.
+The full non-RACE runtime/checker passed with unchanged
+`runtime_train_ce_loss_mean=68.989494`. Remote maddog verification applied the
+candidate to detached `cc78a98` twice: 22.44s -> 20.44s, then an exact-final
+rerun at 21.78s -> 20.65s. Reduced parameters, x0 mean, transition mean,
+value-stream mean, LM-head mean, and CE mean were byte-identical. Marker:
+`RACE_VALUE_STREAM_ACCUM_SEQ512_VERIFIED`.
+
+FOLLOW-UP: K-loop steps after step 1 repoint host value-embedding seed rows from
+resident AdamW state. Refreshing `d_value_stream_seed_table` at that boundary is
+a separate correctness slice and needs its own K=2 artifact verification.
 
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from

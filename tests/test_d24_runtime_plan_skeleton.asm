@@ -904,6 +904,7 @@ extern sys_print
 %if D24_INRUNTIME_REDUCE
 %ifdef FUSE_RACE
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
+%define FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM 1
 %endif
 %endif
 %ifdef FUSE_RACE
@@ -1895,6 +1896,12 @@ section .bss
 %ifdef FUSE_RACE
     d_value_stream_seed_table resq 1
     d_interlayer_x0_seed resq 1
+%endif
+%ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+    d_value_stream_accum resq 1
+    value_stream_accum_dst_ptr resq 1
+    value_stream_accum_divisor resq 1
+    value_stream_accum_value_count resq 1
 %endif
     d_lm_head_weight resq 1
     d_lm_head_logits resq 1
@@ -15146,6 +15153,52 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+    cmp qword [train_microstep_count], 1
+    je .frontier_backward_value_stream_host_sample
+    cmp qword [d_value_stream_accum], 0
+    jne .frontier_backward_value_stream_accum_ready
+    lea rdi, [d_value_stream_accum]
+    mov rsi, FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_value_stream_accum], 0
+    je fail
+    mov rdi, [d_value_stream_accum]
+    xor rsi, rsi
+    mov rdx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES
+    call cuda_mem_set_d8
+.frontier_backward_value_stream_accum_ready:
+    mov rax, [backward_forward_index]
+    imul rax, RMS_PROBE_BYTES
+    add rax, [d_value_stream_accum]
+    mov [value_stream_accum_dst_ptr], rax
+    mov qword [value_stream_accum_divisor], 1
+    mov qword [value_stream_accum_value_count], RMS_PROBE_VALUES
+    lea rax, [value_stream_accum_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_backward_value_stream]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [value_stream_accum_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [value_stream_accum_value_count]
+    mov [kernel_args + 3 * 8], rax
+    mov rdi, [cu_func_accum]
+    mov rsi, RMS_PROBE_GRID_BLOCKS
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    jmp .frontier_backward_value_stream_sample_done
+.frontier_backward_value_stream_host_sample:
+%endif
     lea rdi, [probe_out]
     mov rsi, [d_backward_value_stream]
     mov rdx, RMS_PROBE_BYTES
@@ -15166,6 +15219,9 @@ run_backward_block:
     mov [summary_buf + 1183 * 8], rbx
     mov qword [summary_buf + 1184 * 8], 1
     WRITE_OUTPUT frontier_backward_value_stream_output_file, probe_out, RMS_PROBE_BYTES
+%ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+.frontier_backward_value_stream_sample_done:
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_backward_ln1]
@@ -15640,10 +15696,12 @@ backward_block_complete:
     lea rsi, [backward_transition_scalar_host]
     mov rcx, BACKWARD_TRANSITION_SCALAR_VALUES
     call adamw_grad_accumulate
+%ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rsi, [backward_all_value_stream_samples_ptr]
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
     call adamw_grad_accumulate
+%endif
 .adamw_grads_accumulated:
 %ifndef FUSE_RACE
     WRITE_OUTPUT frontier_backward_all_mlp_proj_samples_output_file, backward_all_mlp_proj_samples, (FORWARD_RESIDENCY_ROWS * MLP_WEIGHT_SAMPLE_BYTES)
@@ -15654,7 +15712,9 @@ backward_block_complete:
     WRITE_OUTPUT frontier_backward_all_v_samples_output_file, backward_all_v_samples, (FORWARD_RESIDENCY_ROWS * QKV_WEIGHT_SAMPLE_BYTES)
     WRITE_OUTPUT frontier_backward_all_gate_samples_output_file, backward_all_gate_samples, (FORWARD_RESIDENCY_ROWS * BACKWARD_GATE_SAMPLE_BYTES)
 %endif
+%ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     WRITE_OUTPUT_PTR frontier_backward_all_value_stream_samples_output_file, backward_all_value_stream_samples_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+%endif
     mov qword [suppress_output], 1
 
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln1
@@ -15783,6 +15843,9 @@ backward_block_complete:
     cvtsi2ss xmm1, qword [train_microstep_count]
     movss xmm0, [dec_one_f32]
     divss xmm0, xmm1
+%if D24_INRUNTIME_REDUCE
+    movss [reduce_scale_bits], xmm0
+%endif
     movaps xmm1, xmm0
     lea rdi, [adamw_x0_grad_accum]
     mov rcx, RMS_PROBE_VALUES
@@ -15790,13 +15853,34 @@ backward_block_complete:
     lea rdi, [adamw_transition_scalar_accum]
     mov rcx, BACKWARD_TRANSITION_SCALAR_VALUES
     call adamw_grad_scale
+%ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
     call adamw_grad_scale
+%endif
+%ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+    ; Scale the device sum in place, then transfer the final rows-scaled mean
+    ; once for the existing host-file handoff.
+    mov rax, [d_value_stream_accum]
+    mov [reduce_grad_ptr], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 2 * 8], rax
+    mov qword [reduce_value_count], FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_scalar_mul
+    mov rdi, [adamw_value_stream_accum_ptr]
+    mov rsi, [d_value_stream_accum]
+    mov rdx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES
+    call cuda_memcpy_dtoh
+%endif
 %ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
     ; Scale the device sum in place, then transfer the final mean once for the
     ; fused AdamW entry's existing host-file handoff.
-    movss [reduce_scale_bits], xmm1
     mov rax, [d_lm_head_grad_accum]
     mov [reduce_grad_ptr], rax
     lea rax, [reduce_grad_ptr]
@@ -18074,6 +18158,15 @@ kloop_reenter:
     ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
     ZERO_ADAMW_ACCUM_PTR adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+%ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+    cmp qword [d_value_stream_accum], 0
+    je .kloop_value_stream_accum_reset_done
+    mov rdi, [d_value_stream_accum]
+    xor rsi, rsi
+    mov rdx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES
+    call cuda_mem_set_d8
+.kloop_value_stream_accum_reset_done:
+%endif
 %ifndef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
     ZERO_ADAMW_ACCUM_PTR adamw_lm_head_grad_accum_ptr, LM_HEAD_SAMPLE_VALUES
 %endif
