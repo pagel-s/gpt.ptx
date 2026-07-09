@@ -1896,6 +1896,8 @@ section .bss
 %ifdef FUSE_RACE
     d_value_stream_seed_table resq 1
     d_interlayer_x0_seed resq 1
+    d_resid_lambda_seed resq 1
+    d_x0_lambda_seed resq 1
 %endif
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     d_value_stream_accum resq 1
@@ -2522,6 +2524,20 @@ extern adamw_kloop_d_state
     call cuda_memcpy_dtod
 %else
     lea rsi, [interlayer_x0_seed_in]
+    call cuda_memcpy_htod
+%endif
+%endmacro
+
+%macro COPY_LAYER_SCALAR_SEED_TO_RDI 2
+%ifdef FUSE_RACE
+    mov rsi, [%2]
+    test rsi, rsi
+    je fail
+    mov rdx, D24_LAYER_SCALAR_BYTES
+    call cuda_memcpy_dtod
+%else
+    lea rsi, [%1]
+    mov rdx, D24_LAYER_SCALAR_BYTES
     call cuda_memcpy_htod
 %endif
 %endmacro
@@ -4585,17 +4601,13 @@ extern adamw_kloop_d_state
 
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_RESID_PARAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
-    lea rsi, [resid_lambda_seed_in]
-    mov rdx, D24_LAYER_SCALAR_BYTES
-    call cuda_memcpy_htod
+    COPY_LAYER_SCALAR_SEED_TO_RDI resid_lambda_seed_in, d_resid_lambda_seed
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_X0_PARAM_SLOT * 8]
     mov rdi, [d_ptrs + r10]
-    lea rsi, [x0_lambda_seed_in]
-    mov rdx, D24_LAYER_SCALAR_BYTES
-    call cuda_memcpy_htod
+    COPY_LAYER_SCALAR_SEED_TO_RDI x0_lambda_seed_in, d_x0_lambda_seed
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -5666,6 +5678,24 @@ _start:
     mov rdi, [d_interlayer_x0_seed]
     lea rsi, [interlayer_x0_seed_in]
     mov rdx, interlayer_x0_seed_in_size
+    call cuda_memcpy_htod
+    lea rdi, [d_resid_lambda_seed]
+    mov rsi, D24_LAYER_SCALAR_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_resid_lambda_seed], 0
+    je fail
+    mov rdi, [d_resid_lambda_seed]
+    lea rsi, [resid_lambda_seed_in]
+    mov rdx, D24_LAYER_SCALAR_BYTES
+    call cuda_memcpy_htod
+    lea rdi, [d_x0_lambda_seed]
+    mov rsi, D24_LAYER_SCALAR_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_x0_lambda_seed], 0
+    je fail
+    mov rdi, [d_x0_lambda_seed]
+    lea rsi, [x0_lambda_seed_in]
+    mov rdx, D24_LAYER_SCALAR_BYTES
     call cuda_memcpy_htod
 %endif
 
@@ -12721,6 +12751,7 @@ recompute_backward_row:
     WRITE_OUTPUT frontier_backward_recompute_q_projected_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
+%ifndef FUSE_RACE
     mov rdi, [d_rotary_cos]
     lea rsi, [rotary_cos_seed_in]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_TRIG_BYTE_COUNT * 8]
@@ -12729,6 +12760,7 @@ recompute_backward_row:
     lea rsi, [rotary_sin_seed_in]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_TRIG_BYTE_COUNT * 8]
     call cuda_memcpy_htod
+%endif
 
     RUN_FORWARD_ROTARY FORWARD_PLAN_Q_OUTPUT_SLOT, 0, attention_q_rotary_output_file
     RUN_FORWARD_ROTARY FORWARD_PLAN_K_OUTPUT_SLOT, 1, attention_k_rotary_output_file
@@ -18107,6 +18139,16 @@ kloop_reenter:
     ; no longer apply (same semantics as manifest-carried lambda seeds)
     mov byte [resid_lambda_carried], 1
     mov byte [x0_lambda_carried], 1
+%ifdef FUSE_RACE
+    mov rdi, [d_resid_lambda_seed]
+    lea rsi, [resid_lambda_seed_in]
+    mov rdx, D24_LAYER_SCALAR_BYTES
+    call cuda_memcpy_htod
+    mov rdi, [d_x0_lambda_seed]
+    lea rsi, [x0_lambda_seed_in]
+    mov rdx, D24_LAYER_SCALAR_BYTES
+    call cuda_memcpy_htod
+%endif
 %ifdef FUSE_KLOOP_DUMP
     ; diagnostic: dump the step-2 head-end host params for comparison against the
     ; staged promote's carried seeds (wte/lm_head/lambdas)

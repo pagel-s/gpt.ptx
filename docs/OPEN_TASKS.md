@@ -791,6 +791,38 @@ FOLLOW-UP: K-loop steps after step 1 repoint host value-embedding seed rows from
 resident AdamW state. Refreshing `d_value_stream_seed_table` at that boundary is
 a separate correctness slice and needs its own K=2 artifact verification.
 
+Fresh nsys on `2fe3d45` (seq512 RACE standalone) showed the value-stream DtoH
+class collapsed: DtoH is now 643 calls / 169.7MB, but still 4.84s of API time
+because the remaining synchronous copies serialize outstanding work. HtoD is
+13,572 calls / 4.94GB / 5.03s API. The two dominant high-count HtoD classes are
+6,618 x 131,072-byte rotary-table uploads and 6,620 x 96-byte resid/x0-lambda
+seed uploads. GPU math is now led by `matmul_transb` 2.59s,
+`attention_scores_f32` 2.29s, `attention_value_f32` 1.09s, tiled MMA 1.01s,
+and f32->bf16 0.75s. The dominant remaining DtoH count is 525 x 8-byte
+transition-scalar gradients.
+
+## RACE replay seed residency (2026-07-09, seq512 VERIFIED)
+Backward recomputation no longer re-uploads immutable rotary sin/cos tables in
+RACE; the tables allocated and initialized before the frontier pass remain
+resident. Residual- and x0-lambda seed vectors now have two dedicated resident
+device copies. Transition replay uses 96-byte DtoD copies from those buffers
+instead of synchronous HtoD. K-loop re-entry refreshes both resident lambda
+buffers once after AdamW copies the updated seed vectors back to the runtime.
+Non-RACE retains the original host uploads.
+
+Verification: local seq512 RACE fuse object compiled; the full non-RACE
+runtime/checker passed with `runtime_train_ce_loss_mean=68.989494`. Remote
+maddog verification against detached `2fe3d45` measured 20.58s -> 20.25s and
+all six required artifacts were byte-identical. A direct attempt to omit the
+lambda copies ran at 19.92s but changed the first reduced parameter row, proving
+that the destination slots cannot be assumed to retain the seed values; the
+resident DtoD copy is required.
+
+NEXT: accumulate the 23 x two-float transition-scalar gradients on device
+across microsteps, then scale once and perform one final DtoH. This should
+remove the 525 synchronous 8-byte DtoH calls that dominate remaining DtoH API
+serialization while preserving the AdamW transition-gradient mean.
+
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus
