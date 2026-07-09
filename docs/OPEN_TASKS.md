@@ -1042,20 +1042,66 @@ forward pass runs ONE 2048-token sequence (`M = 2048`) where nanochat runs
 matmul M, 16x fewer launches. Also: the ~15k figure has one undated source with
 no derivation — treat it as a target, not a measurement.
 
-NEXT, in order:
-1. **Batch the forward pass** (`M = 2048 -> 32,768`). This is the order-of-
-   magnitude item, not the optimizer. Everything else is a tailwind on it.
-2. **The optimizer**, >= 39.91s of the 90.45s seq2048 marginal step and the
-   biggest single line item, but capped at a 1.79x win. For the exact
-   `FUSE_PROFILE` P<F|A|M> split, note `bench_d24_kloop.sh` sends the binary's
-   stdout to /dev/null — run the fused binary directly, or the marks are lost.
-3. The three remaining naive O(seq^2) backward attention kernels:
-   `attention_scores_backward_q_f32`, `attention_scores_backward_k_f32`,
-   `attention_value_backward_v_f32`. Same tiling, same masked-tile skip
-   (`d_scores` is exactly 0 at masked positions after softmax_backward).
-4. `f32_to_bf16`'s 59,511 launches per step — weights are constant within a step
-   but are re-converted every pass. A resident bf16 mirror of `d_frontier_source`
-   (1.46GB), converted once per step, kills them all.
+## Batching the forward pass: measured, and it is NOT the win (2026-07-09)
+`tests/bench_matmul_batch.asm`, d24 layer shape (K = N = 1536):
+
+| kernel | M | ns/row | TFLOP/s |
+|---|---|---|---|
+| `matmul_transb_tiled64` (f32) | 2,048 | 517.8 | 9.1 |
+| `matmul_transb_tiled64` (f32) | 32,768 | 446.7 | 10.6 |
+| `matmul_transb_mma_tiled` (bf16) | 2,048 | 69.4 | 68.0 |
+| `matmul_transb_mma_tiled` (bf16) | 32,768 | 55.9 | 84.4 |
+
+Going from our `M = 2048` to nanochat's `M = 32,768` is worth **1.16x / 1.24x
+per row**, not 16x — at M = 2048 the grid is already 768 blocks and the GPU is
+saturated. And 84.4 TFLOP/s is ~43% of bf16 peak, so the matmul kernel is fine.
+One seq2048 step is 287 TFLOP of matmul (6ND, or 383 with recompute); at kernel
+speed it would take 4.5s, against 37.55s measured. **The gap is everything around
+the matmuls.** Batching is dropped from the plan.
+
+## nsys on the seq2048 runtime step (2026-07-09, at 3cff1bc, 50.54s)
+GPU kernels ~32.3s of the step (so ~36% is not GPU work at all). Ranking:
+`matmul_transb_mma_tiled` 3.49s/23,083 | `matmul_transb_tiled64` 3.45s/3,368 |
+`attention_value_f32_tiled` 3.18s/4,491 | `attention_value_backward_v_f32`
+2.84s/557 | `attention_scores_backward_k_f32` 2.75s/557 |
+`attention_scores_backward_q_f32` 2.62s/557 | `attention_scores_f32_tiled`
+2.51s/3,934 | `softmax` 1.91s/3,936 | `interlayer_blend_scalar_backward_f32`
+1.85s/534 | `matmul_transb_backward_b` 1.72s/24 (71.5ms each, LM head).
+
+The three naive backward attention kernels were **25.4% of GPU time** together.
+
+## Tiled backward dQ / dK / dV (2026-07-09, seq512 VERIFIED, -25.7% at seq2048)
+Two observations collapse the work. `dQ[row,h,d] = sum_col dScores[h][row][col] *
+K[col,h,d]` is exactly `attention_value_f32_tiled`'s shape, so dQ needs no new
+kernel — just a rebind. And dK/dV both reduce the FIRST index, so one new kernel
+`attention_backward_colreduce_f32_tiled` covers both. Both skip whole 32-row
+chunks outside the causal/window band, where the dScores/probs factor is exactly
++0.0. Row accumulation order unchanged -> **fully bit-exact**, so no gate is
+needed (unlike dProbs, whose masked outputs differ).
+
+Verified: `build/build_test_attention_tiled.sh` checks dq/dk/dv naive == tiled
+bit-exact vs numpy; local non-RACE runtime unchanged; maddog seq512 six artifacts
+byte-identical vs `3cff1bc`. **seq2048 runtime step 50.54s -> 37.55s (-25.7%).**
+
+NEXT, ranked at seq2048 (re-profile first — the ranking above predates this slice):
+1. **f32 matmul in the hot path**: `matmul_transb_tiled64` 3.45s over 3,368 calls
+   at ~10.6 TFLOP/s, plus `matmul_transb_backward_a/b` at ~71ms per call over 24
+   LM-head calls. The bf16 tiled kernel runs 8x faster; these sites are f32
+   because N = padded_vocab is not a multiple of 16. Pad it, or register-block
+   the f32 backward pair.
+2. **My own tiled attention kernels are now the biggest attention items**:
+   `attention_value_f32_tiled` 3.18s + `attention_scores_f32_tiled` 2.51s. They
+   are still f32 scalar-fma; tensor cores are the next step.
+3. `softmax` 1.91s over 3,936 calls (484us each) — one row per block.
+4. `interlayer_blend_scalar_backward_f32` 1.85s, 3.46ms per call.
+5. **~36% of the step is not GPU work.** Needs the API/host attribution, not a
+   kernel.
+6. `f32_to_bf16`'s launches — weights are constant within a step but re-converted
+   every pass. A resident bf16 mirror of `d_frontier_source` (1.46GB), converted
+   once per step, kills them all.
+
+For the exact optimizer split, note `bench_d24_kloop.sh` sends the binary's stdout
+to /dev/null — run the fused binary directly or the `FUSE_PROFILE` marks are lost.
 
 ## Campaign position (2026-07-09)
 seq512 RACE standalone runtime step (fwd/bwd/reduce, `CUDA_VISIBLE_DEVICES=1`):

@@ -26,9 +26,9 @@ There are two step times in this document and they are not comparable.
 |---|---|---|---|
 | nanochat equivalent, this class of GPU | 1,048,576 | — | ~15,000 [unverified] |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **90.45s** | **724** |
+| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **73.52s** | **891** |
 
-From ~49 tok/s at campaign start to 724: **14.8x**. Roughly **20x to go** — but
+From ~49 tok/s at campaign start to 891: **18.2x**. Roughly **17x to go** — but
 the 15,000 figure has exactly one source, an undated estimate in OPEN_TASKS with
 no derivation. Treat it as a target, not a measurement, until someone runs
 nanochat on this GPU.
@@ -46,27 +46,39 @@ standalone runtime step. Measured at seq2048, R <= 50.54s and O >= 39.91s:
 
 | tokens/step | step | tok/s |
 |---|---|---|
-| 65,536 (now) | 90.45s | 724 |
-| 262,144 (4x) | 242.1s | 1,083 |
-| 1,048,576 (16x, = nanochat's) | 848.5s | 1,236 |
-| infinite | — | **1,297** (the ceiling) |
+| 65,536 (now) | 73.52s | 891 |
+| 1,048,576 (16x, = nanochat's) | 636.8s | 1,647 |
+| infinite | — | **1,745** (the ceiling) |
 
-So **perfect optimizer amortization buys 1.79x and stops at ~1,297 tok/s**. It is
-the biggest single item in the step, and it is worth doing — but it leaves
-**~11.6x** to the 15,000 target. It is not "most of" the gap.
+So **perfect optimizer amortization buys 1.96x and stops at ~1,745 tok/s**. It is
+the biggest single item in the step (>= 35.97s, ~49%), and worth doing — but it
+leaves **~8.6x** to the 15,000 target. It is not "most of" the gap.
 
-### Where the remaining ~11.6x actually is
+### Where the remaining order of magnitude actually is
 
-Our forward pass runs **one 2048-token sequence** (`M = 2048` rows). nanochat's
-runs `device_batch_size = 16` of them at once (`M = 32,768` rows) and reaches the
-same 1,048,576-token step with 4 grad-accum passes across 8 ranks, not 32 passes
-of a single sequence. Same FLOPs per token; **16x larger matmul M**, so 16x fewer
-launches, better occupancy, and shapes that actually reach peak. Our `matmul_transb_tiled64`
-sits at ~17% of f32 peak and the bf16 tiled kernel at ~40%.
+It is **not** the forward pass batch size, and it is **not** the matmul kernels.
+Both were checked (`tests/bench_matmul_batch.asm`, d24 layer shape K = N = 1536):
 
-That — batching the forward pass, then closing the remaining kernel efficiency —
-is where the order of magnitude lives. Optimizer amortization is a 1.79x
-tailwind on top of it, not the main event.
+| kernel | M | ns/row | TFLOP/s |
+|---|---|---|---|
+| `matmul_transb_tiled64` (f32) | 2,048 | 517.8 | 9.1 |
+| `matmul_transb_tiled64` (f32) | 32,768 | 446.7 | 10.6 |
+| `matmul_transb_mma_tiled` (bf16) | 2,048 | 69.4 | 68.0 |
+| `matmul_transb_mma_tiled` (bf16) | 32,768 | 55.9 | **84.4** |
+
+Going from our `M = 2048` (one sequence) to nanochat's `M = 32,768`
+(`device_batch_size = 16`) is worth **1.16x / 1.24x per row**, not 16x. At
+`M = 2048` the grid is already 24 x 32 = 768 blocks — the GPU is saturated. And
+84.4 TFLOP/s is ~43% of the 4080's bf16 peak, so the kernel itself is fine.
+
+The real accounting: one seq2048 step is 287 TFLOP of matmul (6ND), or 383 with
+the backward's forward recompute. Against the 37.55s runtime step that is
+7.6-10.2 TFLOP/s — **9-12% of what our own bf16 kernel sustains.** At kernel
+speed the step would cost 383/84.4 = 4.5s.
+
+So the gap is everything *around* the matmuls: the f32 kernels still in the hot
+path, the attention family, softmax, and ~1/3 of the step that is not GPU work at
+all. Optimizer amortization is a 1.7x tailwind on top of that, not the main event.
 
 ## Marginal step, fused K-loop (the honest throughput number)
 
@@ -82,7 +94,8 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | 3f64bd0 | seq512 | Ada | 51.5s | 318 | reload-bind |
 | 2e8f7f1 | seq512 | A6000 | 44.13s | 371 | tiled attention + matmul64 |
 | 875b239 | **seq2048** | A6000 | 102.98s | 636 | first full context |
-| 3cff1bc | **seq2048** | A6000 | **90.45s** | **724** | tiled backward dProbs |
+| 3cff1bc | **seq2048** | A6000 | 90.45s | 724 | tiled backward dProbs |
+| 62de263 | **seq2048** | A6000 | **73.52s** | **891** | tiled backward dQ/dK/dV |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
@@ -99,11 +112,13 @@ quote tok/s. All on A6000.
 | b04794a | 16.61s | — | tiled attention kernels |
 | 74cfe43 | 14.24s | — | 64x64 register-blocked matmul_transb |
 | 875b239 | 14.23s | 65.64s | full context unblocked (no perf change at seq512) |
-| 3cff1bc | **13.28s** | **50.54s** | tiled backward dProbs |
+| 3cff1bc | 13.28s | 50.54s | tiled backward dProbs |
+| 62de263 | 13.07s | **37.55s** | tiled backward dQ / dK / dV |
 
-seq512 cumulative -33.1%. The dProbs slice is worth -3.7% at seq512 but **-23%**
-at seq2048 — it is O(seq^2), so its value is four times larger at the real
-context. Measuring kernel work at seq512 systematically understates it.
+seq2048 cumulative **-42.8%** in two slices. Both are O(seq^2), and both are
+worth roughly 4x more at the real context than at seq512 (dProbs: -3.7% vs -23%;
+dQ/dK/dV: -1.6% vs -25.7%). **Measuring kernel work at seq512 systematically
+understates it** — rank targets at seq2048.
 
 ## Where the marginal step goes
 
@@ -113,14 +128,14 @@ marginal step — so subtracting it gives a **bound**, not a split:
 
 | | seq2048 |
 |---|---|
-| marginal step | **90.45s** |
-| forward + backward + reduce | **at most** 50.54s |
-| resident AdamW + Muon + promote | **at least** 39.91s (>= 44%) |
+| marginal step | **73.52s** |
+| forward + backward + reduce | **at most** 37.55s |
+| resident AdamW + Muon + promote | **at least** 35.97s (>= 49%) |
 
 The bound is enough to rank it: the optimizer is the largest single item in the
 step. A `FUSE_PROFILE` P&lt;F|A|M&gt; run gives the exact split. But see "How much is
-left in optimizer amortization" above — killing it entirely caps out at 1,297
-tok/s, so it is a 1.79x item, not the road to 15,000.
+left in optimizer amortization" above — killing it entirely caps out at 1,745
+tok/s, so it is a 1.96x item, not the road to 15,000.
 
 The optimizer cost is per-step and independent of tokens/step. That is why
 running the real context is worth 1.71x on its own, and why it is now the biggest
