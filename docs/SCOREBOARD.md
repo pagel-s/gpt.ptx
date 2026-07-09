@@ -13,14 +13,16 @@ Ada) and are marked; **do not compare across devices**.
 | | tokens/step | step time | tok/s |
 |---|---|---|---|
 | nanochat equivalent, this class of GPU | 1,048,576 | — | **~15,000** |
-| us, seq512, fused K-loop marginal step | 16,384 | 44.13s | **371** |
-| us, **seq2048** (full context), runtime step only | 65,536 | 65.64s | **998** |
+| us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
+| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | 102.98s | **636** |
 
-The seq2048 number excludes the optimizer phases (it is the standalone runtime:
-forward -> backward -> in-runtime reduce). The fused marginal step at seq2048 is
-not measured yet; the optimizer cost is roughly constant per step, so it should
-land near ~95s -> ~690 tok/s, versus 371 at seq512. That near-2x comes purely
-from running the real context.
+**23.6x to go.** From ~49 tok/s at campaign start to 636: **13x**.
+
+Running the real context is worth **1.71x on its own** (371 -> 636 tok/s). The
+optimizer costs the same per step regardless of tokens, so quadrupling
+tokens/step amortizes it: the optimizer's share of the step falls from ~68% at
+seq512 to ~36% at seq2048. nanochat gets 64x more tokens per step than seq512
+does, which is most of what its 15k tok/s buys.
 
 ## Marginal step, fused K-loop (the honest throughput number)
 
@@ -34,7 +36,8 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | campaign start | seq512 | Ada | ~334s | ~49 | |
 | 3c789f8 | seq512 | Ada | 71.5s | 229 | RACE trim |
 | 3f64bd0 | seq512 | Ada | 51.5s | 318 | reload-bind |
-| 2e8f7f1 | seq512 | A6000 | **44.13s** | **371** | tiled attention + matmul64 |
+| 2e8f7f1 | seq512 | A6000 | 44.13s | 371 | tiled attention + matmul64 |
+| 875b239 | **seq2048** | A6000 | 102.98s | 636 | first full context |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
@@ -42,28 +45,35 @@ Measured by `tools/maddog/verify_seq512.sh`, which links the runtime against a
 stub that exits at the optimizer handoff. No optimizer, no checkpoint writeback.
 This is the cleanest signal for kernel work; all on A6000.
 
-| commit | step | delta | what landed |
+| commit | seq512 step | seq2048 step | what landed |
 |---|---|---|---|
 | e3863e5 | 19.85s | — | device transition-scalar means |
-| b04794a | 16.61s | -16.3% | tiled attention kernels |
-| 74cfe43 | **14.24s** | -14.3% | 64x64 register-blocked matmul_transb |
+| b04794a | 16.61s | — | tiled attention kernels |
+| 74cfe43 | 14.24s | — | 64x64 register-blocked matmul_transb |
+| 875b239 | 14.23s | 65.64s | full context unblocked (no perf change at seq512) |
+| 3cff1bc | **13.28s** | **50.54s** | tiled backward dProbs |
 
-Cumulative -28.3%.
+seq512 cumulative -33.1%. The dProbs slice is worth -3.7% at seq512 but **-23%**
+at seq2048 — it is O(seq^2), so its value is four times larger at the real
+context. Measuring kernel work at seq512 systematically understates it.
 
-## Where the seq512 marginal step goes
+## Where the marginal step goes
 
-Marginal 44.13s, of which the runtime (fwd/bwd/reduce over 32 microsteps) is
-14.24s. **The other ~30s is the resident AdamW + Muon + promote phases**, and it
-is now the largest single item in the step — bigger than all the forward and
-backward math combined. (The 2.9GB emit is not in it; the K-loop skips that on
-every step but the last.) Needs a fresh `FUSE_PROFILE` P&lt;F|A|M&gt; split before
-attacking; the last one, from when F was 284s, put AdamW at ~20-26s and
-Muon+promote at ~4s, which would account for essentially all of the 30s.
+| | seq512 | seq2048 |
+|---|---|---|
+| runtime: forward + backward + reduce (32 microsteps) | 14.24s | 50.54s |
+| resident AdamW + Muon + promote | ~29.9s | ~37s (est.) |
+| marginal step | 44.13s | 102.98s |
+| optimizer share | ~68% | ~36% |
 
-The optimizer cost is per-step and independent of tokens/step, and nanochat pays
-it over 64x more tokens. So raising tokens/step is worth as much as any kernel:
-seq512 -> seq2048 alone quadruples tokens/step against an unchanged optimizer
-cost.
+(The 2.9GB reduced-gradient emit is not in the marginal step; the K-loop skips it
+on every step but the last.)
+
+The optimizer cost is per-step and independent of tokens/step. That is why
+running the real context is worth 1.71x on its own, and why it is now the biggest
+single lever left: nanochat pays the same optimizer over 64x more tokens than
+seq512 does. Attacking it needs a fresh `FUSE_PROFILE` P&lt;F|A|M&gt; split; the last
+one, from when F was 284s, put AdamW at ~20-26s and Muon+promote at ~4s.
 
 ## Context length (parity)
 

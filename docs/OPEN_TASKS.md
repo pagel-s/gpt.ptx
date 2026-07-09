@@ -1007,10 +1007,40 @@ A6000 — 65.64s, zero fail lines, all six artifacts written, CE token count 65,
 runtime step. seq512 stayed byte-identical throughout (`SEQ512_VERIFIED` against
 `2e8f7f1`). See `docs/SCOREBOARD.md`.
 
-NEXT: (1) run the fused K-loop at seq2048 to get the true marginal step and
-tok/s — the optimizer cost is per-step and now amortizes over 4x the tokens;
-(2) `f32_to_bf16`'s 59,511 launches (weights are constant within a step but are
-re-converted every pass); (3) the still-naive backward attention kernels.
+**FUSED K-LOOP AT FULL CONTEXT (875b239):** K=1 172.0s, K=3 377.97s -> marginal
+**102.98s** for 65,536 tokens = **636 tok/s**, against 371 at seq512. Running the
+real context is worth 1.71x on its own, because the optimizer costs the same per
+step and now amortizes over 4x the tokens (its share falls ~68% -> ~36%).
+
+## Tiled backward dProbs (2026-07-09, seq512 VERIFIED, -23% at seq2048)
+`attention_value_backward_probs_f32` is structurally `attention_scores_f32` with
+`d_out` for Q and `V` for K: one thread per element, 32-thread blocks, V loaded
+with a `head_count*head_dim` stride, no causal skip. 1,149us per launch at seq512
+geometry, and O(seq^2).
+
+`attention_value_backward_probs_f32_tiled` reuses the verified tiled-scores shape
+and stores 0 for fully-masked tiles. Its only consumer is `softmax_backward`,
+which forms `probs[c] * (d_probs[c] - sum_k probs[k]*d_probs[k])`, and `probs[c]`
+is exactly `+0.0` at masked `c`, so nothing downstream can observe the stored
+value. Gated on `FUSE_RACE` — the non-RACE build checksums `d_backward_probs`
+directly and keeps the naive kernel plus its bit-exact golden.
+
+Standalone (RTX 4080, seq512 geometry): 1,149us -> 63.8us at window=512 (18.0x),
+-> 40.5us at window=128 (28.4x). maddog seq512 byte-identity vs `875b239`: 13.79s
+-> 13.28s, all six artifacts identical. **seq2048 runtime step 65.64s -> 50.54s
+(-23%)** — four times the seq512 payoff, because the kernel is O(seq^2).
+LESSON: measuring kernel work at seq512 systematically understates it.
+
+NEXT, in order:
+1. **The optimizer**, ~37s of the 102.98s seq2048 marginal step and now the
+   biggest single item. Needs a fresh `FUSE_PROFILE` P<F|A|M> split.
+2. The three remaining naive O(seq^2) backward attention kernels:
+   `attention_scores_backward_q_f32`, `attention_scores_backward_k_f32`,
+   `attention_value_backward_v_f32`. Same tiling, same masked-tile skip
+   (`d_scores` is exactly 0 at masked positions after softmax_backward).
+3. `f32_to_bf16`'s 59,511 launches per step — weights are constant within a step
+   but are re-converted every pass. A resident bf16 mirror of `d_frontier_source`
+   (1.46GB), converted once per step, kills them all.
 
 ## Campaign position (2026-07-09)
 seq512 RACE standalone runtime step (fwd/bwd/reduce, `CUDA_VISIBLE_DEVICES=1`):
