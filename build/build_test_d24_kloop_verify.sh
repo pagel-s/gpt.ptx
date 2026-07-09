@@ -55,6 +55,11 @@ d24_frontier_backward_all_transition_scalars_mean_f32.bin
 d24_frontier_backward_all_value_stream_samples_mean_f32.bin
 d24_lm_head_weight_grad_mean_f32.bin"
 
+# What AdamW ACTUALLY consumes: the assembled reduced gradient, in AdamW's own
+# chunk layout. It is built by DIFFERENT code on the two paths (K-loop: on-device
+# d_adamw_grad via dtod; staged: host loops + HtoD + pwrite), and no harness has
+# ever compared it. The four means (stage 5b) are only its *sources*.
+AGRAD="$SCHED/d24_adamw_reduced_parameter_grads_f32.bin"
 ACKPT="$SCHED/d24_adamw_optimizer_checkpoint_f32.bin"
 ANEXT="$SCHED/d24_adamw_optimizer_checkpoint_next_f32.bin"
 
@@ -67,6 +72,8 @@ require_fresh "$ACKPT" "K-loop K=2"
 cp "$GRAD" "$SCHED/kloop_grad2.bin"
 cp "$ACKPT" "$SCHED/kloop_adamw_ckpt2.bin"
 for m in $MEANS; do require_fresh "$SCHED/$m" "K-loop K=2"; cp "$SCHED/$m" "$SCHED/kloop_$m"; done
+require_fresh "$AGRAD" "K-loop K=2"
+cp "$AGRAD" "$SCHED/kloop_adamw_grad2.bin"
 
 echo "=== [2/8] Fused K=1 -> step-1 optimizer checkpoints ==="
 touch "$STAMP"
@@ -126,12 +133,27 @@ echo "=== [7/8] Staged step 2 AdamW: carry ckpt_1, schedule step 2, step-2 grads
 # Carrying reads $ACKPT (params AND moments), writes $ANEXT, then the build script
 # PROMOTES it: `mv $ANEXT $ACKPT`. So the staged step-2 checkpoint ends up at
 # $ACKPT, not $ANEXT.
+# The build script PROMOTES its output over $ACKPT with `mv`, destroying ckpt_1.
+# Keep a copy: the stage-8 forensics need step-1's params AND moments to
+# reconstruct either path's step-2 update.
+cp "$ACKPT" "$SCHED/staged_adamw_ckpt1.bin"
 touch "$STAMP"
 D24_ADAMW_CARRY_STATE=1 D24_ADAMW_STEP=2 D24_REUSE_D24_RUNTIME=1 \
   D24_SKIP_REFERENCE_CHECKS=1 CUDA_VISIBLE_DEVICES="$CVD" \
   bash build/build_test_d24_adamw_optimizer.sh 2>&1 | tail -3
 require_fresh "$ACKPT" "staged carried step-2 AdamW"
+require_fresh "$AGRAD" "staged carried step-2 AdamW"
 STAGED_CKPT2="$ACKPT"
+
+echo "=== [7b] Compare AdamW's ASSEMBLED reduced gradient (K-loop vs staged) ==="
+if cmp -s "$SCHED/kloop_adamw_grad2.bin" "$AGRAD"; then
+  echo "  OK   d24_adamw_reduced_parameter_grads_f32.bin"
+else
+  echo "  DIFF $(cmp "$SCHED/kloop_adamw_grad2.bin" "$AGRAD" 2>&1 | head -1)"
+  echo "ADAMW ASSEMBLED GRADIENT DIFFERS: the optimizer's real input is not the same"
+  echo "on the two paths, even though its four mean SOURCES are (stage 5b). The bug is"
+  echo "in the gradient assembly (.chunk_source_loop), not in the update."
+fi
 
 echo "=== [8/8] Verify: K-loop step-2 AdamW checkpoint == staged carried step-2 ==="
 if cmp -s "$SCHED/kloop_adamw_ckpt2.bin" "$STAGED_CKPT2"; then

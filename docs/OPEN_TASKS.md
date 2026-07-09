@@ -1196,22 +1196,49 @@ ADAMW_CARRIED_CHECKPOINT_BIN`, ~L1090) `sys_pread`s `current_param_offset`,
 `current_first_offset` AND `current_second_offset` from ckpt_1 — it really does
 carry the moments.
 
-Remaining suspects, in order:
-1. **Split the 13.89GB checkpoint into its param / first / second regions and see
-   which differ.** If only `param` differs, step-1's params diverged. If the
-   moments differ too, step-1's whole state diverged. This is one `cmp -i` away
-   and should be the first thing done.
-2. ckpt_1 (written by stage 2's K=1 run at its final step) vs the K-loop's
-   resident `d_state` at the end of step 1. These are nominally the same
-   computation; confirm rather than assume.
-3. The schedule row: the K-loop reads `optimizer_schedule_in[(kloop_step-1)*
-   SCHEDULE_STEP_BYTES]`; the staged run uses `D24_ADAMW_STEP=2` via
-   `d24_adamw_step_i64.bin`. Same row in principle -- check the bias-correction
-   fields actually landed the same.
-4. The `.resident_init` guard (9946403) itself: it now skips on `kloop_step > 1`,
-   so `d_state` must already hold step-1's params. Verify `d_state` is not being
-   disturbed between the AdamW phase and the next outer step (Muon, promote, and
-   `kloop_reenter` all run in between and Muon shares the context).
+### Region split: all three regions differ from byte 1
+Checkpoint layout, read off the chunk plan (`CHUNK_PARAM_OFFSET` 7,
+`CHUNK_FIRST_OFFSET` 9, `CHUNK_SECOND_OFFSET` 10): `param [0, 5,536,488,488)`,
+`first [5,536,488,488, 11,072,976,976)`, `second [11,072,976,976, 13,893,319,608)`.
+Chunk 0's three offsets equal the three region starts, so `param[0]`, `first[0]`
+and `second[0]` **are the same element**. First floats:
+
+| region | K-loop | staged | ratio |
+|---|---|---|---|
+| param | 0.7274833 | 0.73036134 | |
+| first (m) | 0.40383452 | 0.23122138 | 1.746 |
+| second (v) | 0.012552043 | 0.00630092 | 1.992 |
+
+Schedule (group 0): `lr` 2e-4 -> 4e-4, `b1` 0.8, `b2` 0.96; fields 5/6 are the
+precomputed `1-b^t` (0.2 / 0.04 at t=1, 0.36 / 0.0784 at t=2).
+
+Ruled out:
+- **The staged path is NOT running from zero moments.** If it were, `m = 0.2g` and
+  `v = 0.04g^2`, so `m/sqrt(v) = 1`. Observed 2.913 (K-loop 3.604). Both carry
+  moments, so the golden is a fair comparison.
+- **Not a code-path split.** `%ifdef FUSE_KLOOP -> ADAMW_RESIDENT_BLOCK 1`
+  (asm ~L57), so stage 1 (`D24_ADAMW_RESIDENT_STEPS=2`) and stage 2 (`=1`) both
+  take the resident block. And under `FUSE_KLOOP` the resident step loop runs
+  exactly once per entry (`jmp .rows_done`, ~L1584), as intended.
+- **The regions are element-aligned**, so `first[0]` really is the moment of
+  `param[0]`. Two-step AdamW algebra therefore should close on a shared `g1, g2`.
+  It does not -- so one of the two paths is not seeing the gradient we think.
+
+### The gap stage 5b did NOT cover
+Stage 5b compares the four mean gradient FILES. But AdamW consumes
+`d24_adamw_reduced_parameter_grads_f32.bin` -- the **assembled** gradient in
+AdamW's own chunk layout, built by *different code* on each path (K-loop:
+on-device `d_adamw_grad` via dtod; staged: host element loops + HtoD + pwrite).
+**No harness has ever compared it.** The means are only its sources.
+
+New stage 7b does exactly that. Run it: if the assembled gradients differ while
+the means agree, the bug is in `.chunk_source_loop`, not in the update -- and the
+per-step emit gate added in 9946403 touched precisely that loop, so it is the
+first thing to re-examine.
+
+Also: `staged_adamw_ckpt1.bin` is now snapshotted before stage 7, because
+`build_test_d24_adamw_optimizer.sh` promotes its output over `$ACKPT` with `mv`
+and destroys the step-1 state the forensics need.
 
 Until stage 8 is green, the moment-carry fix (9946403) is NOT verified end to end,
 and stage 8 is the only thing in the repo that can see it.
