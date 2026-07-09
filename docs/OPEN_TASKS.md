@@ -697,6 +697,26 @@ dedicated persistent RACE-gated activation buffers for the recompute writes
 value-resid ~12648/13696->slot5 + matmul ~13654 + bf16 ~12882), repoint the
 downstream reads, THEN switch the remaining reload sites to BIND. Resolve
 slot 0's activation alias while there (likely the same recompute family).
+## Recompute-scratch + full reload binding LANDED + VERIFIED (2026-07-09)
+Increment 1 (4c3ace9, RACE_RELOC_SEQ512_VERIFIED): BW_ACTn defines relocate
+ALL forward/recompute activation traffic off weight buffers 0-5 onto six
+dedicated RACE buffers (~36MB; same time-multiplexing, different base) — 17
+logical-slot binds + 37 literal consumers repointed, 14 weight reads left.
+Byte-identical, timing flat (32.61/32.40s). Gotchas hit: (a) buffers must
+alloc with the frontier scratch, BEFORE the first forward binds them (first
+attempt alloc'd at backward entry -> pass-1 forward wrote through NULL);
+(b) the deterministic loss value makes a stale ce_loss file look like a
+pass — delete artifacts and check mtime before trusting it.
+Increment 2 (c30bb71, RACE_BINDALL_SEQ512_VERIFIED): all 14 backward reload
+sites became pointer binds at d_frontier_source (BIND also rebinds the
+logical slot: recompute forward macros read weights through it); terminal
+forward staging targets frontier_owned_ptrs[phys] explicitly; the
+logical==physical aliasing self-check is RACE-gated. Byte-identical;
+runtime-only 35.19 -> 34.30s. LESSON: the ~131GB/step of reload DtoD was
+only ~0.3-0.9s of wall — on-device copies run at ~400GB/s; PCIe dtoh and
+host loops were the real whales (already killed). The structural win is
+that the whole reload/staging class is now pointer arithmetic.
+
 STRUCTURAL NOTE (2026-07-09): recompute_backward_row re-runs the FORWARD
 MACROS (RUN_FORWARD_ATTENTION_OUTPUT / RUN_FORWARD_MLP / RUN_FORWARD_
 TRANSITION at ~12699-12715) against the reloaded weights, with RELOAD order
