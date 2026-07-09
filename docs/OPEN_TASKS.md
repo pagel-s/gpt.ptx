@@ -649,6 +649,25 @@ NEXT: fresh nsys on this binary to re-attribute the remaining 51.5s
 (candidates: naive f32 attention family ~6s GPU, residual ~230K launches,
 remaining host work, optimizer phases ~25s).
 
+## RACE tiny diagnostic API roundtrip gate (2026-07-09, local-verified; seq512 pending)
+Two RACE-only diagnostic roundtrip classes are now skipped: (1) the
+`STREAM_FRONTIER_PARAMETER` 16-byte host mirror + device self-check after each
+resident-source bind, and (2) the per-frontier-row 16-byte probe HtoD +
+`vec_copy` launch + DtoH + checksum. These do not feed training state; the
+device tensors and forward/backward/reduce path are unchanged. Non-RACE keeps
+both checks.
+
+Verification: local non-RACE
+`bash build/build_test_d24_runtime_plan_skeleton.sh` passed with unchanged
+`runtime_train_ce_loss_mean=68.989494`; seq512 RACE fused-runtime object compiled
+with `BENCHMARK_PREFIX=nanochat_d24_speedrun_seq512`, `D24_FORWARD_BF16=1`,
+`D24_FRONTIER_BF16=1`, `D24_INRUNTIME_REDUCE=1`, `D24_LEAN=1`, `FUSE_KLOOP=1`,
+`FUSE_RACE=1`; local bounded RACE K-loop object linked with the
+`adamw_kloop_d_state` stub and exited 0; `./build/test_all_ptx` exited 0. Full
+seq512 byte/perf verification remains pending: `ssh maddog` still fails local
+hostname resolution, and a local seq512 stub retry with `CUDA_VISIBLE_DEVICES=0`
+left a defunct child with an empty log, so it is not counted as a valid result.
+
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus

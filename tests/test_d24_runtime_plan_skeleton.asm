@@ -2402,6 +2402,10 @@ extern adamw_kloop_d_state
     mov rdx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     call cuda_memcpy_dtod
 %endif
+%ifdef FUSE_RACE
+    inc qword [summary_buf + 1075 * 8]
+    jmp %%probe_done
+%else
     ; mirror the first probe words into the host staging buffer so the host-vs-
     ; device self-check below still compares equal copies (the disk read is gone).
     mov r15, [frontier_stream_index]
@@ -2413,6 +2417,7 @@ extern adamw_kloop_d_state
     mov rdx, 16
     call cuda_memcpy_dtoh
     inc qword [summary_buf + 1075 * 8]
+%endif
 %else
     mov rdi, [frontier_stream_fd]
     mov rsi, [frontier_stream_host]
@@ -11894,6 +11899,12 @@ generation_reforward:
     inc qword [summary_buf + 1006 * 8]
 .frontier_successor_bound:
 
+%ifdef FUSE_RACE
+    inc qword [summary_buf + 1002 * 8]
+    inc qword [summary_buf + 1001 * 8]
+    mov r12, [summary_buf + 1001 * 8]
+    jmp .frontier_rebind_loop
+%endif
     mov rdi, [d_frontier_probe_src]
     lea rsi, [probe_in]
     mov rdx, 16
