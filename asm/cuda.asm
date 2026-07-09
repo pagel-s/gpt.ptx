@@ -70,10 +70,24 @@ section .data
     len_cuModuleUnload equ $ - err_cuModuleUnload
     err_cuCtxDestroy db "cuCtxDestroy failed: ", 0
     len_cuCtxDestroy equ $ - err_cuCtxDestroy
+    err_call_site db "  caller return addr: ", 0
+    len_call_site equ $ - err_call_site
+    err_call_args db "  args rdi/rsi/rdx: ", 0
+    len_call_args equ $ - err_call_args
+
+section .bss
+    cuda_fail_site resq 1
+    cuda_fail_args resq 3
 
 section .text
 
 %macro CUDA_CALL 3
+    ; Stash the arguments: the driver call clobbers them, and on failure they are
+    ; the only thing that says WHICH copy/alloc broke. Three stores against a
+    ; driver call is free.
+    mov [cuda_fail_args + 0], rdi
+    mov [cuda_fail_args + 8], rsi
+    mov [cuda_fail_args + 16], rdx
     ; We are already 16-byte aligned assuming standard SysV ABI entry (with push rbp)
     ; But just to be absolutely safe across all calls, we'll enforce 16-byte alignment
     push rbp
@@ -86,11 +100,27 @@ section .text
     jne %%fail
     ret
 %%fail:
+    mov rcx, [rsp]              ; return address = the call site in the runtime
+    mov [cuda_fail_site], rcx
     push rax
     mov rdi, %2
     mov rsi, %3
     call sys_print
     pop rdi
+    call print_uint
+    mov rdi, err_call_site
+    mov rsi, len_call_site
+    call sys_print
+    mov rdi, [cuda_fail_site]
+    call print_uint
+    mov rdi, err_call_args
+    mov rsi, len_call_args
+    call sys_print
+    mov rdi, [cuda_fail_args + 0]
+    call print_uint
+    mov rdi, [cuda_fail_args + 8]
+    call print_uint
+    mov rdi, [cuda_fail_args + 16]
     call print_uint
     mov rdi, 1
     mov rax, SYS_EXIT

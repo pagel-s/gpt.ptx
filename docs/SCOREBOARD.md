@@ -19,9 +19,10 @@ Ada) and are marked; **do not compare across devices**.
 
 ## Marginal step, fused K-loop (the honest throughput number)
 
-Marginal = `(t[K=3] - t[K=1]) / 2`, which cancels one-time init and the final
-checkpoint writeback. Includes the optimizer phases and the per-step ~2.9GB
-reduced-gradient disk emit.
+Marginal = `(t[K=3] - t[K=1]) / 2`, which cancels one-time init, the final
+checkpoint writeback, and the single ~2.9GB reduced-gradient emit (the K-loop
+already skips that emit on every step but the last). So it is forward, backward,
+in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 
 | commit | profile | device | marginal step | tok/s | note |
 |---|---|---|---|---|---|
@@ -47,13 +48,17 @@ Cumulative -28.3%.
 ## Where the seq512 marginal step goes
 
 Marginal 44.13s, of which the runtime (fwd/bwd/reduce over 32 microsteps) is
-14.24s. **The other ~30s is optimizer + disk**, not math. Two consequences:
+14.24s. **The other ~30s is the resident AdamW + Muon + promote phases**, and it
+is now the largest single item in the step — bigger than all the forward and
+backward math combined. (The 2.9GB emit is not in it; the K-loop skips that on
+every step but the last.) Needs a fresh `FUSE_PROFILE` P&lt;F|A|M&gt; split before
+attacking; the last one, from when F was 284s, put AdamW at ~20-26s and
+Muon+promote at ~4s, which would account for essentially all of the 30s.
 
-1. The per-step ~2.9GB reduced-gradient `pwrite` is only needed so the standalone
-   golden can read it. Under the K-loop it is consumed on-device. Gate it.
-2. nanochat pays the same optimizer cost over 64x more tokens per step. Raising
-   tokens/step is worth as much as any kernel. Going seq512 -> seq2048 alone
-   quadruples tokens/step against an unchanged optimizer cost.
+The optimizer cost is per-step and independent of tokens/step, and nanochat pays
+it over 64x more tokens. So raising tokens/step is worth as much as any kernel:
+seq512 -> seq2048 alone quadruples tokens/step against an unchanged optimizer
+cost.
 
 ## Context length (parity)
 
