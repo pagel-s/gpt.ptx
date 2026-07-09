@@ -32,19 +32,38 @@ SCHED="tests/benchmark_schedule"
 GRAD="$SCHED/d24_frontier_reduced_parameter_grads_f32.bin"
 export BENCHMARK_PREFIX="$PREFIX"
 CVD="${CUDA_VISIBLE_DEVICES:-0}"
+STAMP="$(mktemp)"
+
+# The two `|| true` stages below are load-bearing: build_test_d24_fuse_runtime_full.sh
+# ends by comparing its checkpoints to standalone-resident goldens computed on a
+# FIXED gradient, which a K>=2 K-loop (fresh gradient per step) cannot match. So a
+# nonzero exit there is expected. But `|| true` also swallows a real crash, and the
+# artifacts it should have produced are prefix-independent d24_* files that a
+# previous run may have left behind -- the docs' known false-MISMATCH mode. Assert
+# freshness instead of trusting the exit code.
+require_fresh() {
+  local f="$1" what="$2"
+  [ -f "$f" ] || { echo "FATAL: $what did not produce $f" >&2; exit 1; }
+  [ "$f" -nt "$STAMP" ] || { echo "FATAL: $what left a STALE $f (older than the stage) -- its run failed" >&2; exit 1; }
+}
 
 ACKPT="$SCHED/d24_adamw_optimizer_checkpoint_f32.bin"
 ANEXT="$SCHED/d24_adamw_optimizer_checkpoint_next_f32.bin"
 
 echo "=== [1/8] K-loop K=2 -> capture its step-2 reduced gradient + AdamW checkpoint ==="
+touch "$STAMP"
 CUDA_VISIBLE_DEVICES="$CVD" FUSE_KLOOP=1 FUSE_KLOOP_STEPS=2 FUSE_RESIDENT_STEPS=2 \
-  bash build/build_test_d24_fuse_runtime_full.sh 2>&1 | tail -2 || true
+  bash build/build_test_d24_fuse_runtime_full.sh 2>&1 | tail -6 || true
+require_fresh "$GRAD" "K-loop K=2"
+require_fresh "$ACKPT" "K-loop K=2"
 cp "$GRAD" "$SCHED/kloop_grad2.bin"
 cp "$ACKPT" "$SCHED/kloop_adamw_ckpt2.bin"
 
 echo "=== [2/8] Fused K=1 -> step-1 optimizer checkpoints ==="
+touch "$STAMP"
 CUDA_VISIBLE_DEVICES="$CVD" FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 FUSE_RESIDENT_STEPS=1 \
-  bash build/build_test_d24_fuse_runtime_full.sh 2>&1 | tail -2 || true
+  bash build/build_test_d24_fuse_runtime_full.sh 2>&1 | tail -6 || true
+require_fresh "$ACKPT" "fused K=1"
 
 echo "=== [3/8] Disk promote from step-1 checkpoints (--carry-adamw --suffix step1) ==="
 ./.venv/bin/python tools/apply_nanochat_frontier_step.py \
@@ -55,9 +74,11 @@ D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 CUDA_VISIBLE_DEVICES="$CVD" \
   bash build/build_test_d24_runtime_plan_skeleton.sh 2>&1 | tail -2
 
 echo "=== [5/8] Staged step 2: reuse the runtime with the promoted suffix (manifest-driven) ==="
+touch "$STAMP"
 D24_FRONTIER_SOURCE_SUFFIX=step1 D24_RUNTIME_PLAN_REUSE_BUILD=1 D24_INRUNTIME_REDUCE=1 \
   D24_SKIP_REFERENCE_CHECKS=1 CUDA_VISIBLE_DEVICES="$CVD" \
   bash build/build_test_d24_runtime_plan_skeleton.sh 2>&1 | tail -2
+require_fresh "$GRAD" "staged step 2"
 cp "$GRAD" "$SCHED/staged_grad2.bin"
 
 echo "=== [6/8] Verify: K-loop step-2 grad == staged step-2 grad ==="
