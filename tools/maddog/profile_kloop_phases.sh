@@ -45,4 +45,5 @@ echo "wall: $(echo "$end - $start" | bc)s"
 echo "=== phase marks ==="
 grep -aE "^P" prof_kloop_out.log | sort | uniq -c | head -20
 echo "=== per-step phase marks (F=fwd/bwd/reduce, A=AdamW, M=Muon+promote) ==="
-grep -aE "^P[FAM]" prof_kloop_out.log | awk '{printf "%s  %.3fs\n", $1, $2/1e9}'
+grep -aE "^P[FAMRSIU]" prof_kloop_out.log | awk '{printf "%s  %.3fs\n", $1, $2/1e9}'
+echo "  F=fwd/bwd/reduce tail  R=grad reload from disk  S=grad assembly  I=state init  U=adamw_update  A=AdamW total-since-U  M=Muon+promote"

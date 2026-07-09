@@ -474,6 +474,10 @@ _start:
     lea rsi, [lm_head_grad_in]
     mov rdx, lm_head_grad_in_size
     call reload_fresh_grad
+%ifdef FUSE_PROFILE
+    mov dil, 'R'                        ; fresh mean-gradient reload from disk
+    call kloop_prof_mark
+%endif
 %else
     xor rdi, rdi
     call cuda_init
@@ -953,6 +957,10 @@ _start:
     inc r12
     jmp .chunk_source_loop
 .chunk_source_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'S'                        ; gradient assembly (host loops + HtoD)
+    call kloop_prof_mark
+%endif
     mov qword [fail_code], 13
     mov rdi, [parameter_fd]
     mov rsi, [max_parameter_end]
@@ -1383,6 +1391,10 @@ _start:
     inc qword [resident_chunk]
     jmp .resident_init
 .resident_init_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'I'                        ; resident state init (step 1 only)
+    call kloop_prof_mark
+%endif
 
     ; ---- K optimizer steps; the state stays resident across steps ----
 %ifdef FUSE_KLOOP
@@ -1493,6 +1505,10 @@ _start:
     inc qword [resident_chunk]
     jmp .resident_chunk_loop
 .resident_chunk_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'U'                        ; the actual adamw_update chunks
+    call kloop_prof_mark
+%endif
 %ifdef FUSE_KLOOP
     ; K-loop: push this step's updated seed-kind params (lm_head/head, resid & x0
     ; lambdas) from d_state into the runtime's seed buffers so the next forward
