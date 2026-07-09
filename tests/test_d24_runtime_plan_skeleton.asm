@@ -1109,6 +1109,8 @@ section .data
     rotary_qk_kernel_name db "rotary_qk_rmsnorm_f32", 0
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
     attention_scores_kernel_name db "attention_scores_f32", 0
+    attention_scores_tiled_kernel_name db "attention_scores_f32_tiled", 0
+    attention_value_tiled_kernel_name db "attention_value_f32_tiled", 0
     softmax_kernel_name db "softmax", 0
     attention_value_kernel_name db "attention_value_f32", 0
     kv_cache_append_kernel_name db "kv_cache_append_f32", 0
@@ -1823,6 +1825,8 @@ section .bss
     cu_func_rotary_qk resq 1
     cu_func_rotary_qk_backward resq 1
     cu_func_attention_scores resq 1
+    cu_func_attention_scores_tiled resq 1
+    cu_func_attention_value_tiled resq 1
     cu_func_softmax resq 1
     cu_func_attention_value resq 1
     cu_func_kv_cache_append resq 1
@@ -3428,11 +3432,14 @@ extern adamw_kloop_d_state
     lea rax, [kv_score_scale_bits]
     mov [kernel_args + 7 * 8], rax
 
-    mov rdi, [cu_func_attention_scores]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_GRID_BLOCKS * 8]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_THREAD_COUNT * 8]
+    ; tiled kernel: grid = (32-col tiles, 32-row tiles, heads), block = 256
+    mov rdi, [cu_func_attention_scores_tiled]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rsi, 31
+    shr rsi, 5
+    mov rdx, rsi
+    mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 256
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -3563,12 +3570,19 @@ extern adamw_kloop_d_state
     mov [kernel_args + 5 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 6 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 7 * 8], rax
 
-    mov rdi, [cu_func_attention_value]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_AGGREGATE_GRID_BLOCKS * 8]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_AGGREGATE_THREAD_COUNT * 8]
+    ; tiled kernel: grid = (64-wide head-dim chunks, 16-row tiles, heads), block = 256
+    mov rdi, [cu_func_attention_value_tiled]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 15
+    shr rdx, 4
+    mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 256
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -5802,6 +5816,10 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [attention_scores_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_attention_scores_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_tiled_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_softmax]
     mov rsi, [cu_module]
     lea rdx, [softmax_kernel_name]
@@ -5809,6 +5827,10 @@ _start:
     lea rdi, [cu_func_attention_value]
     mov rsi, [cu_module]
     lea rdx, [attention_value_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_value_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_tiled_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_kv_cache_append]
     mov rsi, [cu_module]
@@ -13971,11 +13993,17 @@ run_backward_block:
     mov [kernel_args + 5 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 6 * 8], rax
-    mov rdi, [cu_func_attention_value]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_AGGREGATE_GRID_BLOCKS * 8]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_AGGREGATE_THREAD_COUNT * 8]
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 7 * 8], rax
+    mov rdi, [cu_func_attention_value_tiled]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 15
+    shr rdx, 4
+    mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 256
     mov r9, 1
     push 0
     lea rax, [kernel_args]

@@ -844,6 +844,61 @@ NEXT PROFILE PRIORITY: copy cleanup is now marginal. Target measured GPU math:
 `attention_value_f32` (~1.1s), while preserving nanochat seq/context dimensions
 and the handwritten PTX-only constraint.
 
+## Tiled attention kernels (2026-07-09, seq512 VERIFIED — biggest GPU-math win)
+`attention_scores_f32` ran one thread per score element in **32-thread blocks**
+with K loads strided by `head_count*head_dim` (uncoalesced), at ~0.3% of f32
+peak. Two hand-written PTX kernels replace it on the hot paths:
+
+- `attention_scores_f32_tiled`: 32x32 score tiles, 256-thread blocks,
+  grid `(ceil(rows/32), ceil(rows/32), head_count)`. Q and K^T stage through
+  shared memory (K padded to 33 floats/row to kill bank conflicts), so global
+  loads are coalesced and each K row is reused across 32 queries. Tiles that the
+  causal or left-window mask fully covers skip the dot product and just store
+  -inf. The head_dim accumulation order is unchanged, so it is bit-exact.
+- `attention_value_f32_tiled`: 16-row x 64-dim output tiles, 256-thread blocks,
+  grid `(ceil(head_dim/64), ceil(rows/16), head_count)`, V and Probs staged in
+  shared memory. Takes `WindowLeft` (which the naive kernel does not) and skips
+  whole 32-token chunks the mask has zeroed: softmax feeds -inf through
+  `ex2.approx.f32`, which returns exactly +0.0, and `fma(+0.0, v, acc)` leaves a
+  nonzero acc untouched. The one value this cannot reproduce is a -0.0
+  accumulator, which needs every in-window V element of a column to be exactly
+  -0.0.
+
+Standalone benchmark (`tests/bench_attention.asm`, RTX 4080, seq512 geometry
+rows=512 heads=12 head_dim=64, per launch):
+  scores naive 577us -> tiled 60.6us (9.5x) at window=512
+  scores naive 261us -> tiled 39.3us (6.6x) at window=128
+  value  naive 217us -> tiled 101us (2.1x) at window=512, 44.3us (4.9x) at 128
+The SSSL window pattern gives 18 of 24 layers the 128-token window.
+
+Wired into the three hot launch sites only — `RUN_FORWARD_SCORE`,
+`RUN_FORWARD_ATTENTION_VALUE`, and the backward's retained-probs aggregate
+(~L13996). The one-time embedding/attention/layer3 pilot launches keep the naive
+kernels. No plan-generator change: the tiled grids are computed at the launch
+site from `TOKEN_ROWS` / `ROTARY_HEAD_COUNT` / `ROTARY_HEAD_DIM` /
+`ATTENTION_WINDOW`, which the plan rows already carry. Not gated on FUSE_RACE —
+the kernels are bit-exact, so base mode benefits too.
+
+Verification: `bash build/build_test_attention_tiled.sh` (new; rows=37 heads=3
+head_dim=40 window=13, so partial tiles, partial head_dim chunks, causal-masked
+tiles and window-masked tiles all run) shows naive == tiled bit-exact and both
+match a numpy reference. Local non-RACE
+`bash build/build_test_d24_runtime_plan_skeleton.sh` passed with unchanged
+`runtime_train_ce_loss_mean=68.989494` (artifact deleted first), and
+`bash build/build_test_all_ptx.sh` passed. Remote maddog verifier applied the
+candidate to a detached `e3863e5` worktree, seq512 RACE standalone runtime on
+`CUDA_VISIBLE_DEVICES=1`: baseline 19.85s vs candidate 16.61s, all six required
+artifacts byte-identical. Marker: `ATTENTION_TILED_SEQ512_VERIFIED`.
+
+This is the O(seq^2) term, so the win grows with sequence length — it matters
+more at nanochat's real context than the 3.2s it saves here.
+
+NEXT: `matmul_transb` (naive f32, ~2.6s GPU, ~4.7K calls) is now the top GPU
+item. The same trick applies — a shared-memory-tiled f32 variant that keeps the
+K-accumulation order is bit-exact, and `matmul_transb_mma_tiled` already shows
+the 64x64/128-thread shape works. After that the residual is host work between
+calls and ~195K `cuLaunchKernel`s.
+
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus
