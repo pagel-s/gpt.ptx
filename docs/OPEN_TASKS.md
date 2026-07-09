@@ -641,6 +641,14 @@ K=3 wall: 273s, fail-lines 0 -> MARGINAL STEP = (273-130)/2 = 71.5s
 one-time checkpoint writeback) = ~58.5s, amortizes across K. Campaign
 marginal progression: ~334s/step start -> 71.5s/step = 4.7x.
 
+RE-MEASURED at 9110619 (2026-07-09, post recompute-scratch + reload-bind +
+all parallel-agent slices): K=1 wall 137s (cross-session box variance vs
+130), K=3 wall 240s -> MARGINAL STEP = (240-137)/2 = 51.5s (~318 tok/s),
+fail-lines 0 both. Campaign marginal: ~334 -> 71.5 -> 51.5s/step = 6.5x.
+NEXT: fresh nsys on this binary to re-attribute the remaining 51.5s
+(candidates: naive f32 attention family ~6s GPU, residual ~230K launches,
+remaining host work, optimizer phases ~25s).
+
 ## NEXT SLICE MAPPED: backward reload direct-binding (full kernel-level audit done)
 The remaining ~567GB/step DtoD is RELOAD_BACKWARD_PARAMETER (dtod from
 d_frontier_source into 7 rotating physical buffers, per layer per pass) plus
