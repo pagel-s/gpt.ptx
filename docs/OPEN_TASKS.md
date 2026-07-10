@@ -34,7 +34,20 @@
 > `test_d24_muon_gate_optimizer.asm` (14 dtoh sites) and/or
 > `test_d24_adamw_optimizer.asm` (10 sites).
 >
-> **Next step:** find the loop, and replace `rows x 6,144B` with one contiguous copy.
+> **DONE (db67429, fcce252).** gdb named it: `kloop_gather_value_embedding_rows`,
+> inner loop `.tok`. It pulled the window's value-embed rows out of the resident
+> AdamW state one token at a time. Replaced with a `gather_rows_f32` kernel plus one
+> contiguous copy, gathering into the already-existing `d_value_stream_seed_table`
+> so no device memory is added. Bit-exact: `kloop_verify` reports both
+> `KLOOP VERIFIED` and `KLOOP ADAMW VERIFIED`.
+>
+> **The wall-clock benefit is UNMEASURED.** The seq2048 fused K>=2 run now OOMs on
+> the A6000 -- and it OOMs on the *pre-gather* commit too, whose runtime object is
+> byte-identical to one that ran fine an hour earlier. The run holds ~38.5GB and then
+> requests 10.5GB on a 49GB card, so it sits at ~100% and fails nondeterministically.
+> **Cut the peak before benchmarking K>=2 again.**
+>
+> Old next step, for the record:
 > At ~17.5us of latency per copy this is worth on the order of 7-9s/step, several
 > times more than the entire remaining bf16 attention programme (~2s/step after the
 > ~30% kernel-to-wall conversion rate). Do this before any more kernel work.
