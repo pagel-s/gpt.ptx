@@ -1297,9 +1297,17 @@ The host-side API totals look alarming and are not:
 | `cuMemAlloc_v2` | 0.33s | 1,853 | |
 
 **This kills three plausible-sounding plans:** a device memory arena to remove
-alloc/free churn (worth ≤1.3s), batching launches (worth ≤0.8s), and killing
-`f32_to_bf16`'s 59,511 launches *for launch-overhead reasons* (its GPU time is the
-real cost, not its launches). The passes are kernel-bound; make kernels faster.
+alloc/free churn, batching launches (worth ≤0.8s), and killing `f32_to_bf16`'s
+59,511 launches *for launch-overhead reasons* (its GPU time is the real cost, not
+its launches). The passes are kernel-bound; make kernels faster.
+
+**The arena is MEASURED dead, not guessed dead.** `tools/maddog/probe_leak_free.sh`
+builds the standalone seq2048 step twice, once with `cuda_mem_free` compiled to a
+`ret` (`CUDA_LEAK_FREE`). Removing *every* `cuMemFree` -- all 1,782 calls, 18.0s of
+host API time -- ran clean (`rc=0`, no OOM) and was **1.7s faster: 40.82s ->
+39.11s**. So a caching allocator's entire ceiling is 1.7s on a 40s step, because
+`cuMemFree`'s cost is waiting for kernels that have to run anyway; skipping the
+free just moves the wait to the next sync. Do not build one.
 
 ### Kernel ranking at seq2048 (share of the 22.57s GPU busy)
 
