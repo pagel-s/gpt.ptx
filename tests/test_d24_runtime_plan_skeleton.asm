@@ -995,6 +995,9 @@ extern sys_print
 %define FRONTIER_BF16_WEIGHT_BYTES (FRONTIER_BF16_WEIGHT_VALUES * 2)
 %endif
 %define FRONTIER_BF16_ACT_BYTES (D24_BOUNDED_TOKEN_ROWS * FRONTIER_BF16_MLP_MULT * D24_HIDDEN_DIM * 2)
+; Q/K for the bf16 scores kernel: token-major [rows, heads, head_dim], and
+; heads * head_dim == D24_HIDDEN_DIM.
+%define FRONTIER_BF16_QK_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_HIDDEN_DIM * 2)
 %define D24_POS_VALUES (D24_SEQ_LEN * D24_HIDDEN_DIM)
 %define D24_POS_BYTES (D24_POS_VALUES * 4)
 %define D24_EMBED_BLOCK_X 16
@@ -1146,6 +1149,7 @@ section .data
     matmul_transb_kernel_name db "matmul_transb", 0
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
+    attention_scores_mma_kernel_name db "attention_scores_mma", 0
     matmul_transb_bf16_kernel_name db "matmul_transb_bf16", 0
     matmul_transb_mma_kernel_name db "matmul_transb_mma", 0
     matmul_transb_mma_tiled_kernel_name db "matmul_transb_mma_tiled", 0
@@ -1848,6 +1852,7 @@ section .bss
     cu_func_rotary_qk_backward resq 1
     cu_func_attention_scores resq 1
     cu_func_attention_scores_tiled resq 1
+    cu_func_attention_scores_mma resq 1
     cu_func_attention_value_tiled resq 1
     cu_func_softmax resq 1
     cu_func_attention_value resq 1
@@ -1950,6 +1955,9 @@ section .bss
     d_lm_head_res2_bf16 resq 1
     d_frontier_proj_weight_bf16 resq 1
     d_frontier_proj_ln1_bf16 resq 1
+    d_frontier_score_q_bf16 resq 1
+    d_frontier_score_k_bf16 resq 1
+    frontier_score_qk_count resq 1
     frontier_proj_weight_count resq 1
     frontier_proj_ln1_count resq 1
     d_lm_head_dlogits resq 1
@@ -3470,6 +3478,129 @@ extern adamw_kloop_d_state
     lea rax, [kv_score_scale_bits]
     mov [kernel_args + 7 * 8], rax
 
+%if D24_FRONTIER_BF16
+    ; bf16 tensor-core Q @ K^T with the scale and causal/window mask fused into the
+    ; store (attention_scores_mma). Base mode (mode 0) falls through to the f32
+    ; tiled kernel below, keeping its bit-exact XOR gate intact.
+    cmp qword [forward_projection_frontier_mode], 0
+    je %%score_f32
+    cmp qword [d_frontier_score_q_bf16], 0
+    jne %%score_bufs_ready
+    lea rdi, [d_frontier_score_q_bf16]
+    mov rsi, FRONTIER_BF16_QK_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_score_q_bf16], 0
+    je fail
+    lea rdi, [d_frontier_score_k_bf16]
+    mov rsi, FRONTIER_BF16_QK_BYTES
+    call cuda_mem_alloc
+    cmp qword [d_frontier_score_k_bf16], 0
+    je fail
+%%score_bufs_ready:
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
+    mov [frontier_score_qk_count], rax
+
+    ; Q -> bf16
+    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
+    lea rax, [d_ptrs + r10]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_score_q_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_score_qk_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_score_qk_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+
+    ; K -> bf16 (cuda_launch_kernel clobbers the cached plan registers)
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
+    lea rax, [d_ptrs + r11]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_score_k_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [frontier_score_qk_count]
+    mov [kernel_args + 2 * 8], rax
+    mov rsi, [frontier_score_qk_count]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_f32_to_bf16]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    lea rax, [d_frontier_score_q_bf16]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [d_frontier_score_k_bf16]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_attention_scores]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
+    mov [kernel_args + 5 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 6 * 8], rax
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_SCALE_F32_BITS * 8]
+    mov [kv_score_scale_bits], rax
+    lea rax, [kv_score_scale_bits]
+    mov [kernel_args + 7 * 8], rax
+
+    ; mma kernel: grid = (64-col tiles, 64-row tiles, heads), block = 128
+    mov rdi, [cu_func_attention_scores_mma]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, rsi
+    mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp %%score_done
+%%score_f32:
+%endif
     ; tiled kernel: grid = (32-col tiles, 32-row tiles, heads), block = 256
     mov rdi, [cu_func_attention_scores_tiled]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
@@ -3488,6 +3619,9 @@ extern adamw_kloop_d_state
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+%%score_done:
+%endif
 
 %ifndef FUSE_RACE
     mov r12, [forward_loop_index]
@@ -5949,6 +6083,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_tiled128_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_scores_mma]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_mma_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_bf16]
     mov rsi, [cu_module]
