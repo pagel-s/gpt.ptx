@@ -1222,21 +1222,51 @@ Ruled out by code reading (sound):
   `current_param_offset`, `current_first_offset` AND `current_second_offset` from
   ckpt_1.
 
-**RETRACTED — do not trust algebra on these values.** An earlier pass here claimed
-the observed `m/sqrt(v)` ratios proved both paths carry moments. That reasoning
-assumed the textbook update `m <- b1*m + (1-b1)*g`, `v <- b2*v + (1-b2)*g^2`.
-Under ANY such EMA form, a two-step run from zero moments satisfies
-`v2 >= 0.6*m2^2`. Staged has `v2 = 0.0063` against `0.6*m2^2 = 0.032`, and the
-K-loop likewise -- **no real `(g1, g2)` exists for either path**. So the assumed
-update form is wrong (this AdamW carries weight decay and precomputed bias
-corrections, and may be a cautious/normalized variant), and every algebraic
-conclusion drawn from `param[0]/first[0]/second[0]` is unsupported. Read
-`adamw_update` in `ptx/kernels.ptx` before doing this again.
+### THE BETAS ARE PER GROUP. Two of my own analyses died on this.
+`adamw_update` (ptx/kernels.ptx ~L4855) IS textbook: `m <- b1*m + (1-b1)*g`,
+`v <- b2*v + (1-b2)*g^2`, stored raw (not bias-corrected). The checkpoint layout
+IS three regions at the chunk plan's d_state offsets (the writeback pwrites at
+`current_{param,first,second}_offset`). Both confirmed by reading the code.
 
-The offsets ARE element-aligned at chunk 0 (its param/first/second offsets equal
-the three region starts), but note the `second` region spans only 2,820,342,632
-bytes against `param`'s 5,536,488,488 -- some later chunks store a reduced second
-moment, so alignment does not hold globally.
+But **`b1`/`b2` come from `optimizer_schedule[step][chunk.group]`**, and the chunk
+plan's `CHUNK_GROUP` (field 12) is NOT 0 for every chunk:
+
+| group | b1 | b2 | 1-step `m^2/v` must be |
+|---|---|---|---|
+| 0 | 0.80 | 0.960 | 1.000000 |
+| **1** (chunk 0) | 0.80 | **0.995** | **8.000007** |
+| 2 | 0.80 | 0.995 | 8.000007 |
+| 3, 5 | 0.80 | 0.950 | 0.800000 |
+| 4 | 0.96 | 0.950 | 0.032000 |
+
+With group 0's betas, chunk 0 looks mathematically impossible (`v2 >= 0.6*m2^2`
+violated by 2.3-2.8x on BOTH paths) and two separate "impossibility" conclusions
+follow, both wrong. With group 1's betas the observed `m^2/v = 8.000009` matches
+`8.000007` and the 2-step bound `3.6257` comfortably contains the observed
+`3.6045`. **Both checkpoints are internally consistent. Nothing is wrong with the
+moments.** `tools/check_adamw_moment_invariant.py` now reads the per-chunk group.
+
+### What the corrected algebra says: step 1's GRADIENT diverged
+Solving `m2 = b1(1-b1)g1 + (1-b1)g2`, `v2 = b2(1-b2)g1^2 + (1-b2)g2^2` for chunk 0
+with group 1's betas:
+
+| path | implied g1 | implied g2 |
+|---|---|---|
+| K-loop | **1.121758** | 1.121766 |
+| staged | **0.042931** | 1.121762 |
+
+`g2` agrees to 6 significant figures across the two paths — exactly as stage 5b
+and stage 6 (identical means, identical reduced gradient) predict. **`g1` does
+not.** So the two runs' step-2 inputs agree and their step-1 inputs do not: the
+divergence is in **step 1's AdamW gradient**, upstream of the update and of the
+moments. Note the K-loop's `g1 ~= g2`, as if it consumed the same gradient twice.
+
+ckpt_1 comes from stage 2 (a fused K=1 run); the K-loop's step-1 state comes from
+stage 1 (a fused K=2 run). Those should be the same step-1 computation. Things
+that differ between the two builds: `FUSE_KLOOP_STEPS` (1 vs 2), hence the
+per-step gradient emit gate added in 9946403 fires differently at step 1; and
+`FUSE_RESIDENT_STEPS` (1 vs 2), hence `D24_ADAMW_RESIDENT_STEPS` and
+`MUON_RESIDENT_STEPS`. Start there.
 
 ### The gap stage 5b did NOT cover
 Stage 5b compares the four mean gradient FILES. But AdamW consumes
