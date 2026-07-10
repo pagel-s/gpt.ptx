@@ -1150,6 +1150,7 @@ section .data
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
     attention_scores_mma_kernel_name db "attention_scores_mma", 0
+    gather_rows_f32_kernel_name db "gather_rows_f32", 0
     matmul_transb_bf16_kernel_name db "matmul_transb_bf16", 0
     matmul_transb_mma_kernel_name db "matmul_transb_mma", 0
     matmul_transb_mma_tiled_kernel_name db "matmul_transb_mma_tiled", 0
@@ -1853,6 +1854,12 @@ section .bss
     cu_func_attention_scores resq 1
     cu_func_attention_scores_tiled resq 1
     cu_func_attention_scores_mma resq 1
+    cu_func_gather_rows_f32 resq 1
+    d_gather_scratch resq 1
+    d_gather_idx resq 1
+    kloop_gather_dim resq 1
+    kloop_gather_rows resq 1
+    kloop_gather_src resq 1
     cu_func_attention_value_tiled resq 1
     cu_func_softmax resq 1
     cu_func_attention_value resq 1
@@ -6087,6 +6094,10 @@ _start:
     lea rdi, [cu_func_attention_scores_mma]
     mov rsi, [cu_module]
     lea rdx, [attention_scores_mma_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_gather_rows_f32]
+    mov rsi, [cu_module]
+    lea rdx, [gather_rows_f32_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_bf16]
     mov rsi, [cu_module]
@@ -18670,11 +18681,18 @@ kloop_gather_value_embedding_rows:
     shl rax, 2
     cmp rax, layer3_value_stream_seed_in_size
     jne fail
+    ; Gather the window's rows ON DEVICE, then pull the whole contiguous block back
+    ; in ONE copy. This loop used to issue D24_BOUNDED_TOKEN_ROWS separate dtoh
+    ; calls of dim*4 bytes each: at seq2048 that is 2,048 x 6,144B per plan row per
+    ; pass, ~510,000 cuMemcpyDtoH and 3.14GB per step, at ~17.5us of latency apiece.
+    ; Pure data movement, so the bytes landed in the seed buffer are identical.
+
+    ; bounds-check the window tokens host-side (the kernel cannot jump to fail)
     mov qword [kloop_ve_tok], 0
 .tok:
     mov rax, [kloop_ve_tok]
     cmp rax, D24_BOUNDED_TOKEN_ROWS
-    jge .row_done
+    jge .tok_checked
     mov rax, [kloop_ve_row]
     imul rax, KLOOP_ADAMW_ROW_BYTES
     lea r10, [kloop_adamw_plan_in + rax]
@@ -18682,24 +18700,77 @@ kloop_gather_value_embedding_rows:
     mov eax, [gen_window_buf + rbx * 4]
     cmp rax, [r10 + KLOOP_ADAMW_DIM0 * 8]
     jae fail
-    imul rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
-    shl rax, 2
-    add rax, [r10 + KLOOP_ADAMW_PARAM_OFF * 8]
-    mov rsi, [adamw_kloop_d_state]
-    add rsi, rax
-    mov rdi, [r10 + KLOOP_ADAMW_LAYER * 8]
-    imul rdi, layer3_value_stream_seed_in_size
-    mov rax, [value_stream_carried_seed_ptr]
-    add rdi, rax
-    mov rax, [kloop_ve_tok]
-    imul rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
-    shl rax, 2
-    add rdi, rax
-    mov rdx, [r10 + KLOOP_ADAMW_DIM1 * 8]
-    shl rdx, 2
-    call cuda_memcpy_dtoh
     inc qword [kloop_ve_tok]
     jmp .tok
+.tok_checked:
+    ; lazily allocate the device gather scratch + index buffer (once)
+    cmp qword [d_gather_scratch], 0
+    jne .gather_bufs_ready
+    lea rdi, [d_gather_scratch]
+    mov rsi, layer3_value_stream_seed_in_size
+    call cuda_mem_alloc
+    cmp qword [d_gather_scratch], 0
+    je fail
+    lea rdi, [d_gather_idx]
+    mov rsi, D24_BOUNDED_TOKEN_ROWS * 4
+    call cuda_mem_alloc
+    cmp qword [d_gather_idx], 0
+    je fail
+.gather_bufs_ready:
+    mov rdi, [d_gather_idx]
+    lea rsi, [gen_window_buf]
+    mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
+    call cuda_memcpy_htod
+
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    lea r10, [kloop_adamw_plan_in + rax]
+    mov rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
+    mov [kloop_gather_dim], rax
+    mov qword [kloop_gather_rows], D24_BOUNDED_TOKEN_ROWS
+    mov rax, [adamw_kloop_d_state]
+    add rax, [r10 + KLOOP_ADAMW_PARAM_OFF * 8]
+    mov [kloop_gather_src], rax         ; src base, passed by reference
+
+    lea rax, [d_gather_scratch]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [kloop_gather_src]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [d_gather_idx]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [kloop_gather_rows]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [kloop_gather_dim]
+    mov [kernel_args + 4 * 8], rax
+
+    mov rdi, [cu_func_gather_rows_f32]
+    mov rsi, [kloop_gather_dim]
+    add rsi, 255
+    shr rsi, 8
+    mov rdx, D24_BOUNDED_TOKEN_ROWS
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+
+    ; one contiguous dtoh: token_rows x dim floats == layer3_value_stream_seed_in_size
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    lea r10, [kloop_adamw_plan_in + rax]
+    mov rdi, [r10 + KLOOP_ADAMW_LAYER * 8]
+    imul rdi, layer3_value_stream_seed_in_size
+    add rdi, [value_stream_carried_seed_ptr]
+    mov rsi, [d_gather_scratch]
+    mov rdx, layer3_value_stream_seed_in_size
+    call cuda_memcpy_dtoh
 .row_done:
     ; repoint the layer's seed-table entry + keep the layer3 value-residual
     ; fixture buffer coherent (same as the file-based gather does)

@@ -2548,6 +2548,62 @@ $L_interlayer_scalar_bwd_ret:
     ret;
 }
 
+// 1g. Row gather: dst[r, :] = src[idx[r], :]   (f32, dim columns)
+// Replaces a host-side loop that issued one cuMemcpyDtoH per row. At seq2048 the
+// K-loop's value-embedding gather did 2,048 copies of 6,144 bytes per plan row per
+// pass -- ~510,000 DtoH calls and 3.14GB per step, ~17.5us of latency each. Pure
+// data movement, so the gathered bytes are identical.
+// Launch: block=(256,1,1), grid=(ceil(dim/256), rows).
+.visible .entry gather_rows_f32(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .u64 idx,
+    .param .u32 rows,
+    .param .u32 dim
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.u64 %rd3, [idx];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [dim];
+
+    mov.u32 %r3, %ctaid.y;              // r
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra $L_gather_ret;
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r4, %r4, %r5, %r6;      // j
+    setp.ge.u32 %p2, %r4, %r2;
+    @%p2 bra $L_gather_ret;
+
+    mul.wide.u32 %rd4, %r3, 4;
+    add.s64 %rd5, %rd3, %rd4;
+    ld.global.u32 %r7, [%rd5];          // i = idx[r]
+
+    mul.wide.u32 %rd6, %r7, %r2;        // i * dim
+    cvt.u64.u32 %rd7, %r4;
+    add.s64 %rd6, %rd6, %rd7;
+    shl.b64 %rd6, %rd6, 2;
+    add.s64 %rd8, %rd2, %rd6;
+    ld.global.f32 %f1, [%rd8];
+
+    mul.wide.u32 %rd9, %r3, %r2;        // r * dim
+    add.s64 %rd9, %rd9, %rd7;
+    shl.b64 %rd9, %rd9, 2;
+    add.s64 %rd10, %rd1, %rd9;
+    st.global.f32 [%rd10], %f1;
+
+$L_gather_ret:
+    ret;
+}
+
 // 3. rowwise add
 .visible .entry rowwise_add(
     .param .u64 A,
