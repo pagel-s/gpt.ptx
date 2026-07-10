@@ -1316,22 +1316,35 @@ real cost, not its launches). The passes are kernel-bound; make kernels faster.
 | `matmul_transb_backward_a` | 1.22s | 5.4% | **24** | **50,663** |
 | `attention_backward_colreduce_f32_tiled` | 0.68s | 3.0% | 1,114 | 609 |
 
-Ranked by *tractable* win, all bit-exact:
-1. **`matmul_transb_backward_a/b`: 2.82s in 48 calls.** Naive scalar f32, no smem.
-   Register-block them with the `matmul_transb_tiled64` template. `dA = dC @ B` is
-   NN and `dB = dC^T @ A` is TN, so neither reuses `matmul_transb_tiled64` directly
-   — two new kernels. Accumulation stays a single sequential chain over the
-   reduction index, so the result is bit-identical. Expect ~1.9s.
-2. **`interlayer_blend_scalar_backward_f32`: 1.72s at grid = 2 blocks.** 1,024
-   threads on an 84-SM GPU, each strided-looping 3.1M elements with a
-   `div.full.f32` per element — memory-latency bound, not div bound. A wider grid
-   changes the summation order and cannot be bit-exact, but unrolling the strided
-   loop to issue several loads before the (still sequential) FMA chain preserves
-   order exactly. Expect ~1.1s.
-3. **`f32_to_bf16`: 1.44s / 59,511 launches.** Weights are constant within a step
+Ranked by *tractable* win, all bit-exact. Items 1 and 2 are DONE (144f41d,
+9b1a2b0), both `SEQ512_VERIFIED` byte-identical on all six artifacts:
+1. ~~`matmul_transb_backward_a/b`: 2.82s in 48 calls.~~ DONE. Added
+   `matmul_transb_backward_a_tiled64` (NN) and `_b_tiled64` (TN) -- neither could
+   reuse `matmul_transb_tiled64`, which is NT. 1.22s -> **0.30s** and 1.60s ->
+   **0.26s**. Bit-exact because each accumulator still walks the reduction index
+   in one ascending fma chain and the tail is bounded, not zero-padded.
+2. ~~`interlayer_blend_scalar_backward_f32`: 1.72s at grid = 2 blocks.~~ DONE.
+   4x unrolled strided loop (same elements, same order, one fma chain) plus
+   predicating block 1's dead `Successor` load and `div.full.f32` off. 1.72s ->
+   **0.53s**. A wider grid would be far faster but changes the summation order.
+3. **`f32_to_bf16`: 1.44s / 59,507 launches.** Weights are constant within a step
    but re-converted every pass. A resident bf16 mirror of `d_frontier_source`,
    converted once per step, is bit-identical (same rounding, done once).
    Expect ~0.7s. Note: do this for the GPU time, not the launch count.
+
+**After 1 and 2, GPU busy on the standalone step is 22.57s -> 18.94s (-16%)** and
+the kernel span 26.13s -> 23.77s. Idle inside the span GREW, 3.56s -> 4.83s: we
+are now bumping into the host. The passes are no longer purely kernel-bound.
+
+**Measurement trap that cost a wrong conclusion here.** `bench_d24_kloop.sh`
+reports `(t3 - t1) / 2` where t1 ~ 130s and t3 ~ 210s. Machine noise on maddog is
++-5s per run, so a 3-5s/step change is invisible: the LM-head slice made both
+walls fall ~9s, and the marginal step read 40.83s -> 41.10s (i.e. "no change").
+The same profile script's own wall fell 222.16s -> 205.31s with the per-step
+non-pass marks unchanged to 0.001s, so the saving is real and lives in the passes.
+**Use `profile_kloop_phases.sh` step-2 marks to attribute a kernel change; the
+bench marginal is only for headline numbers, and then only when the change is
+large.**
 
 `attention_value_f32_tiled` / `attention_scores_f32_tiled` are at ~18-20 TFLOP/s
 f32 (~50% of peak) and `softmax` is at ~834 GB/s (bandwidth-bound). Going faster
