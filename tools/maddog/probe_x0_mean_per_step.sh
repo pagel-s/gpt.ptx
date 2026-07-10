@@ -42,9 +42,9 @@ ld build/sys.o build/cuda.o \
 echo "=== running K=$K ==="
 CUDA_VISIBLE_DEVICES="$CVD" ./build/probe_x0 > probe_x0_out.log 2>&1 || true
 
-echo "=== per-step reloaded x0 mean (first float, u32 bits) ==="
+echo "=== per-step: GX0BITS = reloaded x0 mean[0]; UPDGRAD = what the update consumes ==="
 grep -aA1 "^GX0STEP" probe_x0_out.log | paste - - - | sed 's/--//' || true
-grep -aE "^GX0STEP|^GX0BITS|^[0-9]+$" probe_x0_out.log | head -12
+grep -aE "^GX0STEP|^GX0BITS|^UPDGRAD|^[0-9]+$" probe_x0_out.log | head -16
 echo
 echo "  1026545601 = 0.04293037 (correct step-1 x0 mean)"
 echo "  1066374630 = 1.121762   (what the K-loop's step-1 update implies)"
