@@ -9267,6 +9267,815 @@ $L_mtb64_ret:
     ret;
 }
 
+// 16c. matmul_transb with 128x128 block tiles and 8x8 register blocking.
+// C[M,N] = A[M,K] @ B[N,K]^T, same as matmul_transb. Same 256 threads (16x16) as
+// matmul_transb_tiled64, but each owns 64 outputs instead of 16, so the inner loop
+// issues 16 shared loads per 64 fma (ratio 0.25) where tiled64 issues 8 per 16
+// (ratio 0.5). tiled64 sustains ~10.6 TFLOP/s on an A6000, ~27% of f32 peak.
+// Every accumulator still walks k in strictly increasing order with one fma per
+// step, and the k tail is bounded rather than zero-padded, so results are
+// bit-identical to matmul_transb and matmul_transb_tiled64.
+// Grid is (ceil(N/128), ceil(M/128)), block (16,16).
+.visible .entry matmul_transb_tiled128(
+    .param .u64 A,
+    .param .u64 B,
+    .param .u64 C_out,
+    .param .u32 M,
+    .param .u32 K,
+    .param .u32 N_mat
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<96>;
+    .shared .align 4 .b8 mtb128_a[8704];   // [128 rows][17 k] (pad -> no bank conflicts)
+    .shared .align 4 .b8 mtb128_b[8704];
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [B];
+    ld.param.u64 %rd3, [C_out];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [K];
+    ld.param.u32 %r3, [N_mat];
+
+    mov.u32 %r4, %ctaid.x;
+    shl.b32 %r4, %r4, 7;            // n0
+    mov.u32 %r5, %ctaid.y;
+    shl.b32 %r5, %r5, 7;            // m0
+    mov.u32 %r6, %tid.x;            // tx 0..15
+    mov.u32 %r7, %tid.y;            // ty 0..15
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mov.f32 %f4, 0f00000000;
+    mov.f32 %f5, 0f00000000;
+    mov.f32 %f6, 0f00000000;
+    mov.f32 %f7, 0f00000000;
+    mov.f32 %f8, 0f00000000;
+    mov.f32 %f9, 0f00000000;
+    mov.f32 %f10, 0f00000000;
+    mov.f32 %f11, 0f00000000;
+    mov.f32 %f12, 0f00000000;
+    mov.f32 %f13, 0f00000000;
+    mov.f32 %f14, 0f00000000;
+    mov.f32 %f15, 0f00000000;
+    mov.f32 %f16, 0f00000000;
+    mov.f32 %f17, 0f00000000;
+    mov.f32 %f18, 0f00000000;
+    mov.f32 %f19, 0f00000000;
+    mov.f32 %f20, 0f00000000;
+    mov.f32 %f21, 0f00000000;
+    mov.f32 %f22, 0f00000000;
+    mov.f32 %f23, 0f00000000;
+    mov.f32 %f24, 0f00000000;
+    mov.f32 %f25, 0f00000000;
+    mov.f32 %f26, 0f00000000;
+    mov.f32 %f27, 0f00000000;
+    mov.f32 %f28, 0f00000000;
+    mov.f32 %f29, 0f00000000;
+    mov.f32 %f30, 0f00000000;
+    mov.f32 %f31, 0f00000000;
+    mov.f32 %f32, 0f00000000;
+    mov.f32 %f33, 0f00000000;
+    mov.f32 %f34, 0f00000000;
+    mov.f32 %f35, 0f00000000;
+    mov.f32 %f36, 0f00000000;
+    mov.f32 %f37, 0f00000000;
+    mov.f32 %f38, 0f00000000;
+    mov.f32 %f39, 0f00000000;
+    mov.f32 %f40, 0f00000000;
+    mov.f32 %f41, 0f00000000;
+    mov.f32 %f42, 0f00000000;
+    mov.f32 %f43, 0f00000000;
+    mov.f32 %f44, 0f00000000;
+    mov.f32 %f45, 0f00000000;
+    mov.f32 %f46, 0f00000000;
+    mov.f32 %f47, 0f00000000;
+    mov.f32 %f48, 0f00000000;
+    mov.f32 %f49, 0f00000000;
+    mov.f32 %f50, 0f00000000;
+    mov.f32 %f51, 0f00000000;
+    mov.f32 %f52, 0f00000000;
+    mov.f32 %f53, 0f00000000;
+    mov.f32 %f54, 0f00000000;
+    mov.f32 %f55, 0f00000000;
+    mov.f32 %f56, 0f00000000;
+    mov.f32 %f57, 0f00000000;
+    mov.f32 %f58, 0f00000000;
+    mov.f32 %f59, 0f00000000;
+    mov.f32 %f60, 0f00000000;
+    mov.f32 %f61, 0f00000000;
+    mov.f32 %f62, 0f00000000;
+    mov.f32 %f63, 0f00000000;
+    mov.f32 %f64, 0f00000000;
+
+    mov.u32 %r8, mtb128_a;
+    mov.u32 %r9, mtb128_b;
+    mad.lo.u32 %r10, %r7, 17, %r6;
+    shl.b32 %r10, %r10, 2;
+    add.u32 %r11, %r8, %r10;        // &As[ty][tx]
+    add.u32 %r12, %r9, %r10;        // &Bs[ty][tx]
+
+    mul.lo.u32 %r13, %r7, 68;
+    add.u32 %r13, %r13, %r8;        // &As[ty][0]
+    mul.lo.u32 %r14, %r6, 68;
+    add.u32 %r14, %r14, %r9;        // &Bs[tx][0]
+
+    add.u32 %r15, %r5, %r7;         // staging row: m0 + ty
+    add.u32 %r16, %r4, %r7;         // staging row: n0 + ty
+
+    mov.u32 %r17, 0;                // k0
+$L_mtb128_k0:
+    setp.ge.u32 %p1, %r17, %r2;
+    @%p1 bra $L_mtb128_end;
+    sub.u32 %r18, %r2, %r17;
+    min.u32 %r18, %r18, 16;         // kmax
+    add.u32 %r19, %r17, %r6;        // k = k0 + tx
+    setp.ge.u32 %p2, %r19, %r2;
+
+    mov.u32 %r21, 0;                // s: eight 16-row slabs
+    mov.u32 %r22, %r15;
+    mov.u32 %r23, %r16;
+    mov.u32 %r24, %r11;
+    mov.u32 %r25, %r12;
+$L_mtb128_stage:
+    setp.ge.u32 %p3, %r21, 8;
+    @%p3 bra $L_mtb128_stage_done;
+    mov.f32 %f89, 0f00000000;
+    setp.ge.u32 %p4, %r22, %r1;
+    or.pred %p5, %p4, %p2;
+    @%p5 bra $L_mtb128_skip_a;
+    mad.lo.u32 %r26, %r22, %r2, %r19;
+    mul.wide.u32 %rd4, %r26, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f89, [%rd5];
+$L_mtb128_skip_a:
+    st.shared.f32 [%r24], %f89;
+    mov.f32 %f90, 0f00000000;
+    setp.ge.u32 %p4, %r23, %r3;
+    or.pred %p5, %p4, %p2;
+    @%p5 bra $L_mtb128_skip_b;
+    mad.lo.u32 %r26, %r23, %r2, %r19;
+    mul.wide.u32 %rd4, %r26, 4;
+    add.s64 %rd5, %rd2, %rd4;
+    ld.global.f32 %f90, [%rd5];
+$L_mtb128_skip_b:
+    st.shared.f32 [%r25], %f90;
+    add.u32 %r22, %r22, 16;
+    add.u32 %r23, %r23, 16;
+    add.u32 %r24, %r24, 1088;
+    add.u32 %r25, %r25, 1088;
+    add.u32 %r21, %r21, 1;
+    bra $L_mtb128_stage;
+$L_mtb128_stage_done:
+    bar.sync 0;
+
+    mov.u32 %r27, 0;                // kk
+$L_mtb128_kk:
+    setp.ge.u32 %p6, %r27, %r18;
+    @%p6 bra $L_mtb128_kk_done;
+    shl.b32 %r28, %r27, 2;
+    add.u32 %r29, %r13, %r28;
+    add.u32 %r30, %r14, %r28;
+    ld.shared.f32 %f65, [%r29];
+    ld.shared.f32 %f66, [%r29 + 1088];
+    ld.shared.f32 %f67, [%r29 + 2176];
+    ld.shared.f32 %f68, [%r29 + 3264];
+    ld.shared.f32 %f69, [%r29 + 4352];
+    ld.shared.f32 %f70, [%r29 + 5440];
+    ld.shared.f32 %f71, [%r29 + 6528];
+    ld.shared.f32 %f72, [%r29 + 7616];
+    ld.shared.f32 %f73, [%r30];
+    ld.shared.f32 %f74, [%r30 + 1088];
+    ld.shared.f32 %f75, [%r30 + 2176];
+    ld.shared.f32 %f76, [%r30 + 3264];
+    ld.shared.f32 %f77, [%r30 + 4352];
+    ld.shared.f32 %f78, [%r30 + 5440];
+    ld.shared.f32 %f79, [%r30 + 6528];
+    ld.shared.f32 %f80, [%r30 + 7616];
+    fma.rn.f32 %f1, %f65, %f73, %f1;
+    fma.rn.f32 %f2, %f65, %f74, %f2;
+    fma.rn.f32 %f3, %f65, %f75, %f3;
+    fma.rn.f32 %f4, %f65, %f76, %f4;
+    fma.rn.f32 %f5, %f65, %f77, %f5;
+    fma.rn.f32 %f6, %f65, %f78, %f6;
+    fma.rn.f32 %f7, %f65, %f79, %f7;
+    fma.rn.f32 %f8, %f65, %f80, %f8;
+    fma.rn.f32 %f9, %f66, %f73, %f9;
+    fma.rn.f32 %f10, %f66, %f74, %f10;
+    fma.rn.f32 %f11, %f66, %f75, %f11;
+    fma.rn.f32 %f12, %f66, %f76, %f12;
+    fma.rn.f32 %f13, %f66, %f77, %f13;
+    fma.rn.f32 %f14, %f66, %f78, %f14;
+    fma.rn.f32 %f15, %f66, %f79, %f15;
+    fma.rn.f32 %f16, %f66, %f80, %f16;
+    fma.rn.f32 %f17, %f67, %f73, %f17;
+    fma.rn.f32 %f18, %f67, %f74, %f18;
+    fma.rn.f32 %f19, %f67, %f75, %f19;
+    fma.rn.f32 %f20, %f67, %f76, %f20;
+    fma.rn.f32 %f21, %f67, %f77, %f21;
+    fma.rn.f32 %f22, %f67, %f78, %f22;
+    fma.rn.f32 %f23, %f67, %f79, %f23;
+    fma.rn.f32 %f24, %f67, %f80, %f24;
+    fma.rn.f32 %f25, %f68, %f73, %f25;
+    fma.rn.f32 %f26, %f68, %f74, %f26;
+    fma.rn.f32 %f27, %f68, %f75, %f27;
+    fma.rn.f32 %f28, %f68, %f76, %f28;
+    fma.rn.f32 %f29, %f68, %f77, %f29;
+    fma.rn.f32 %f30, %f68, %f78, %f30;
+    fma.rn.f32 %f31, %f68, %f79, %f31;
+    fma.rn.f32 %f32, %f68, %f80, %f32;
+    fma.rn.f32 %f33, %f69, %f73, %f33;
+    fma.rn.f32 %f34, %f69, %f74, %f34;
+    fma.rn.f32 %f35, %f69, %f75, %f35;
+    fma.rn.f32 %f36, %f69, %f76, %f36;
+    fma.rn.f32 %f37, %f69, %f77, %f37;
+    fma.rn.f32 %f38, %f69, %f78, %f38;
+    fma.rn.f32 %f39, %f69, %f79, %f39;
+    fma.rn.f32 %f40, %f69, %f80, %f40;
+    fma.rn.f32 %f41, %f70, %f73, %f41;
+    fma.rn.f32 %f42, %f70, %f74, %f42;
+    fma.rn.f32 %f43, %f70, %f75, %f43;
+    fma.rn.f32 %f44, %f70, %f76, %f44;
+    fma.rn.f32 %f45, %f70, %f77, %f45;
+    fma.rn.f32 %f46, %f70, %f78, %f46;
+    fma.rn.f32 %f47, %f70, %f79, %f47;
+    fma.rn.f32 %f48, %f70, %f80, %f48;
+    fma.rn.f32 %f49, %f71, %f73, %f49;
+    fma.rn.f32 %f50, %f71, %f74, %f50;
+    fma.rn.f32 %f51, %f71, %f75, %f51;
+    fma.rn.f32 %f52, %f71, %f76, %f52;
+    fma.rn.f32 %f53, %f71, %f77, %f53;
+    fma.rn.f32 %f54, %f71, %f78, %f54;
+    fma.rn.f32 %f55, %f71, %f79, %f55;
+    fma.rn.f32 %f56, %f71, %f80, %f56;
+    fma.rn.f32 %f57, %f72, %f73, %f57;
+    fma.rn.f32 %f58, %f72, %f74, %f58;
+    fma.rn.f32 %f59, %f72, %f75, %f59;
+    fma.rn.f32 %f60, %f72, %f76, %f60;
+    fma.rn.f32 %f61, %f72, %f77, %f61;
+    fma.rn.f32 %f62, %f72, %f78, %f62;
+    fma.rn.f32 %f63, %f72, %f79, %f63;
+    fma.rn.f32 %f64, %f72, %f80, %f64;
+    add.u32 %r27, %r27, 1;
+    bra $L_mtb128_kk;
+$L_mtb128_kk_done:
+    bar.sync 0;
+    add.u32 %r17, %r17, 16;
+    bra $L_mtb128_k0;
+
+$L_mtb128_end:
+    add.u32 %r35, %r5, %r7;         // m = m0 + ty
+    add.u32 %r36, %r4, %r6;         // n = n0 + tx
+    add.u32 %r33, %r36, 0;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col0;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f1;
+$L_mtb128_c0r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f9;
+$L_mtb128_c0r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f17;
+$L_mtb128_c0r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f25;
+$L_mtb128_c0r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f33;
+$L_mtb128_c0r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f41;
+$L_mtb128_c0r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f49;
+$L_mtb128_c0r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c0r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f57;
+$L_mtb128_c0r7:
+$L_mtb128_col0:
+    add.u32 %r33, %r36, 16;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col1;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f2;
+$L_mtb128_c1r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f10;
+$L_mtb128_c1r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f18;
+$L_mtb128_c1r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f26;
+$L_mtb128_c1r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f34;
+$L_mtb128_c1r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f42;
+$L_mtb128_c1r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f50;
+$L_mtb128_c1r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c1r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f58;
+$L_mtb128_c1r7:
+$L_mtb128_col1:
+    add.u32 %r33, %r36, 32;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col2;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f3;
+$L_mtb128_c2r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f11;
+$L_mtb128_c2r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f19;
+$L_mtb128_c2r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f27;
+$L_mtb128_c2r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f35;
+$L_mtb128_c2r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f43;
+$L_mtb128_c2r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f51;
+$L_mtb128_c2r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c2r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f59;
+$L_mtb128_c2r7:
+$L_mtb128_col2:
+    add.u32 %r33, %r36, 48;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col3;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f4;
+$L_mtb128_c3r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f12;
+$L_mtb128_c3r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f20;
+$L_mtb128_c3r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f28;
+$L_mtb128_c3r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f36;
+$L_mtb128_c3r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f44;
+$L_mtb128_c3r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f52;
+$L_mtb128_c3r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c3r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f60;
+$L_mtb128_c3r7:
+$L_mtb128_col3:
+    add.u32 %r33, %r36, 64;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col4;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f5;
+$L_mtb128_c4r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f13;
+$L_mtb128_c4r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f21;
+$L_mtb128_c4r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f29;
+$L_mtb128_c4r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f37;
+$L_mtb128_c4r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f45;
+$L_mtb128_c4r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f53;
+$L_mtb128_c4r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c4r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f61;
+$L_mtb128_c4r7:
+$L_mtb128_col4:
+    add.u32 %r33, %r36, 80;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col5;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f6;
+$L_mtb128_c5r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f14;
+$L_mtb128_c5r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f22;
+$L_mtb128_c5r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f30;
+$L_mtb128_c5r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f38;
+$L_mtb128_c5r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f46;
+$L_mtb128_c5r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f54;
+$L_mtb128_c5r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c5r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f62;
+$L_mtb128_c5r7:
+$L_mtb128_col5:
+    add.u32 %r33, %r36, 96;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col6;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f7;
+$L_mtb128_c6r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f15;
+$L_mtb128_c6r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f23;
+$L_mtb128_c6r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f31;
+$L_mtb128_c6r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f39;
+$L_mtb128_c6r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f47;
+$L_mtb128_c6r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f55;
+$L_mtb128_c6r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c6r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f63;
+$L_mtb128_c6r7:
+$L_mtb128_col6:
+    add.u32 %r33, %r36, 112;
+    setp.ge.u32 %p7, %r33, %r3;
+    @%p7 bra $L_mtb128_col7;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r0;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f8;
+$L_mtb128_c7r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r1;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f16;
+$L_mtb128_c7r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r2;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f24;
+$L_mtb128_c7r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r3;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f32;
+$L_mtb128_c7r3:
+    add.u32 %r32, %r35, 64;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r4;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f40;
+$L_mtb128_c7r4:
+    add.u32 %r32, %r35, 80;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r5;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f48;
+$L_mtb128_c7r5:
+    add.u32 %r32, %r35, 96;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r6;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f56;
+$L_mtb128_c7r6:
+    add.u32 %r32, %r35, 112;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mtb128_c7r7;
+    mad.lo.u32 %r34, %r32, %r3, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f64;
+$L_mtb128_c7r7:
+$L_mtb128_col7:
+    ret;
+}
+
 // 17b. matmul_transb backward dA with 64x64 block tiles and 4x4 register blocking.
 // dA[M,K] = dC[M,N] @ B[N,K], the NN companion of matmul_transb_tiled64 (which is
 // NT and cannot serve this shape). Each of the 256 threads owns 16 outputs. Every
