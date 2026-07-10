@@ -1277,6 +1277,66 @@ Probes retained (all `FUSE_PROFILE`-gated): `tools/maddog/probe_x0_mean_per_step
    expected K>=2 internal mismatch and a real crash. `require_fresh()` now asserts
    the artifact, not the exit code.
 
+## The forward/backward passes are 86.4% GPU-bound (nsys, 2026-07-10)
+
+Measured from `prof2048b.sqlite` (seq2048), not guessed. Over the kernel span:
+
+| | |
+|---|---|
+| kernel span | 26.13s |
+| GPU busy (merged kernel intervals) | 22.57s (**86.4%**) |
+| GPU idle inside the span | 3.56s |
+
+The host-side API totals look alarming and are not:
+
+| API | total | calls | reading |
+|---|---|---|---|
+| `cuMemFree_v2` | 17.54s | 1,782 | **16.24s of it overlaps a running kernel** — `cuMemFree` is the implicit sync point where the host drains the async launch queue. Only **1.30s** is truly idle. |
+| `cuMemcpyHtoD_v2` | 5.64s | 351 | parameter upload, once |
+| `cuLaunchKernel` | 0.82s | **161,608** | launch overhead is 3.6% of GPU busy. Not a target. |
+| `cuMemAlloc_v2` | 0.33s | 1,853 | |
+
+**This kills three plausible-sounding plans:** a device memory arena to remove
+alloc/free churn (worth ≤1.3s), batching launches (worth ≤0.8s), and killing
+`f32_to_bf16`'s 59,511 launches *for launch-overhead reasons* (its GPU time is the
+real cost, not its launches). The passes are kernel-bound; make kernels faster.
+
+### Kernel ranking at seq2048 (share of the 22.57s GPU busy)
+
+| kernel | total | share | calls | us/call |
+|---|---|---|---|---|
+| `matmul_transb_mma_tiled` | 3.11s | 13.8% | 23,083 | 135 |
+| `attention_value_f32_tiled` | 2.93s | 13.0% | 5,048 | 581 |
+| `matmul_transb_tiled64` | 2.85s | 12.6% | 3,368 | 846 |
+| `attention_scores_f32_tiled` | 2.04s | 9.0% | 3,934 | 519 |
+| `softmax` | 1.90s | 8.4% | 3,936 | 483 |
+| `interlayer_blend_scalar_backward_f32` | 1.72s | 7.6% | 533 | 3,225 |
+| `matmul_transb_backward_b` | 1.60s | 7.1% | **24** | **66,563** |
+| `f32_to_bf16` | 1.44s | 6.4% | 59,511 | 24 |
+| `matmul_transb_backward_a` | 1.22s | 5.4% | **24** | **50,663** |
+| `attention_backward_colreduce_f32_tiled` | 0.68s | 3.0% | 1,114 | 609 |
+
+Ranked by *tractable* win, all bit-exact:
+1. **`matmul_transb_backward_a/b`: 2.82s in 48 calls.** Naive scalar f32, no smem.
+   Register-block them with the `matmul_transb_tiled64` template. `dA = dC @ B` is
+   NN and `dB = dC^T @ A` is TN, so neither reuses `matmul_transb_tiled64` directly
+   — two new kernels. Accumulation stays a single sequential chain over the
+   reduction index, so the result is bit-identical. Expect ~1.9s.
+2. **`interlayer_blend_scalar_backward_f32`: 1.72s at grid = 2 blocks.** 1,024
+   threads on an 84-SM GPU, each strided-looping 3.1M elements with a
+   `div.full.f32` per element — memory-latency bound, not div bound. A wider grid
+   changes the summation order and cannot be bit-exact, but unrolling the strided
+   loop to issue several loads before the (still sequential) FMA chain preserves
+   order exactly. Expect ~1.1s.
+3. **`f32_to_bf16`: 1.44s / 59,511 launches.** Weights are constant within a step
+   but re-converted every pass. A resident bf16 mirror of `d_frontier_source`,
+   converted once per step, is bit-identical (same rounding, done once).
+   Expect ~0.7s. Note: do this for the GPU time, not the launch count.
+
+`attention_value_f32_tiled` / `attention_scores_f32_tiled` are at ~18-20 TFLOP/s
+f32 (~50% of peak) and `softmax` is at ~834 GB/s (bandwidth-bound). Going faster
+means bf16 tensor cores, which changes numerics and breaks the byte-identity gate.
+
 NEXT, ranked at seq2048 by measured cost:
 1. ~~**BUILD THE 2-STAGED ADAMW GOLDEN.**~~ DONE. `kloop_verify` stages 7/7b/8
    stage a real carried step 2 and compare its checkpoint to the K-loop's.
