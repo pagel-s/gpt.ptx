@@ -1,5 +1,45 @@
 # Open Tasks
 
+> ## THE BIGGEST ITEM, found 2026-07-10: 510,000 tiny DtoH copies per step
+>
+> The **unbiased** steady-state step is 45.39s (`(t5-t3)/2`; see SCOREBOARD for why
+> `(t3-t1)/2` was wrong). Total GPU busy is ~16.3s. **~29s of every step is not GPU
+> work.** `tools/maddog/nsys_fused_step.sh` profiles the *fused* binary (all prior
+> nsys work profiled the standalone runtime, which does not show this) and
+> `tools/analyze_fused_trace.py` splits the idle:
+>
+> | | K=3 run | per step |
+> |---|---|---|
+> | GPU span | 150.12s | |
+> | GPU busy (kernels + memcpy) | 86.49s (57.6%) | ~28.8s |
+> | **GPU idle inside the span** | **63.64s** | ~21.2s |
+> | ...idle spent blocked in a CUDA API | 24.70s | ~8.2s |
+> | ...idle **outside any CUDA API** (pure host) | **38.94s** | **~13.0s** |
+>
+> | API | total | GPU-idle | calls |
+> |---|---|---|---|
+> | **`cuMemcpyDtoH_v2`** | **26.78s** | **20.56s** | **1,531,667** |
+> | `cuMemFree_v2` | 57.94s | 3.30s | 6,867 |
+> | `cuLaunchKernel` | 3.72s | 0.19s | 704,679 |
+>
+> **1,530,869 of those copies are exactly 6,144 bytes** — 1,536 f32, one hidden-dim
+> row. 9.43GB moved one row at a time, ~510,000 copies per step. (The *standalone*
+> runtime makes 121 DtoH calls total, which is why this was invisible until now.)
+>
+> Localisation so far: they arrive in 148 bursts of 4k-24.5k copies; the first burst
+> starts at t=57.4s, just after the first Muon kernel (t=53.1s); 786,432 of them
+> fall inside the Muon kernel window; they continue past the last Muon kernel. Every
+> `cuda_memcpy_dtoh` site in the runtime that survives `FUSE_RACE` has the wrong
+> size, so the source is almost certainly the row-wise state streaming in
+> `test_d24_muon_gate_optimizer.asm` (14 dtoh sites) and/or
+> `test_d24_adamw_optimizer.asm` (10 sites).
+>
+> **Next step:** find the loop, and replace `rows x 6,144B` with one contiguous copy.
+> At ~17.5us of latency per copy this is worth on the order of 7-9s/step, several
+> times more than the entire remaining bf16 attention programme (~2s/step after the
+> ~30% kernel-to-wall conversion rate). Do this before any more kernel work.
+
+
 Snapshot of remaining work on branch `tensor-core-forward-and-resident-adamw`
 (base `main` = 5fd723f). Everything below the "Done" line is verified + pushed.
 
