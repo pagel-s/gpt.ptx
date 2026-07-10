@@ -20,6 +20,20 @@ There are two step times in this document and they are not comparable.
   It is a clean signal for *kernel* work and nothing more. Quoting it as tok/s
   (e.g. "1,296 tok/s at seq2048") flatters us by the whole optimizer.
 
+> **METRIC CORRECTION, 2026-07-10.** Every `tok/s` below the "marginal step"
+> heading was computed as `(t3 - t1)/2` from `bench_d24_kloop.sh`. That formula is
+> **biased low** by `W/(K-1)`, where `W` is one-time work the K=1 run's single step
+> carries because it is simultaneously the first step (optimizer-state init,
+> truncations) and the final step (13.9GB checkpoint writeback, 2.9GB gradient
+> emit). Measured by sweeping `KS="1 3 5"`: `W = 13.0s`, agreeing to 0.1s whether
+> solved from K=3 or K=5. The unbiased steady-state step is `(t5 - t3)/2`, since
+> both walls share startup, step 1 and the writeback.
+>
+> **At HEAD the steady-state step is 45.39s = 1,444 tok/s, not 32.32s = 2,028.**
+> The historical rows are kept because they were all computed the same way, but `W`
+> shrank as the AdamW I/O work landed, so even the *relative* gains they show are
+> distorted. Re-measure with `KS="1 3 5"` before quoting any of them.
+
 ## The gap
 
 | | tokens/step | step time | tok/s |
@@ -27,9 +41,11 @@ There are two step times in this document and they are not comparable.
 | nanochat d24 speedrun, **8x H100 aggregate** | 1,048,576 | — | ~15,000 [unverified] |
 | ...implied **per GPU** (15,000 / 8) | | | ~1,875 |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, **1x RTX A6000** | 65,536 | **32.32s** | **2,028** |
+| us, **seq2048 (full context)**, **1x RTX A6000**, steady state | 65,536 | **45.39s** | **1,444** |
+| ...as the old biased `(t3-t1)/2` reported it | 65,536 | 32.32s | 2,028 |
 
-From ~49 tok/s at campaign start to 2,028: **41.4x**.
+From ~49 tok/s at campaign start to 1,444 (unbiased): **29.5x**, and the campaign
+start figure is itself a biased measurement, so treat the ratio as approximate.
 
 **Read the comparison carefully.** nanochat's speedrun is reported on an 8xH100
 cluster (owner-reported, 2026-07-10), so the ~15,000 figure is aggregate. Per GPU
@@ -37,11 +53,13 @@ that is ~1,875 tok/s on an H100, whose dense bf16 throughput is roughly **6x** a
 RTX A6000's. We are at 1,765 tok/s on one A6000. Neither number is a controlled
 measurement — the 15,000 traces to a single undated line with no derivation, and
 per-GPU throughput in a data-parallel run carries collective overhead we do not
-pay. The honest statement is: **single-GPU throughput now exceeds nanochat's
-implied per-GPU rate (2,017 vs ~1,875) on hardware roughly 6x slower.** That is
-not the same as beating nanochat: it is one GPU vs one of eight, the 15,000 is
-undated and underived, and the two have never run on the same machine. Say exactly
-this and nothing stronger.
+**RETRACTED:** an earlier revision of this file claimed single-GPU throughput
+*exceeded* nanochat's implied per-GPU rate (2,017 vs ~1,875). That rested on the
+biased `(t3-t1)/2` metric. The corrected steady-state figure is **1,444 tok/s, or
+77% of the implied ~1,875 per-GPU rate**, on hardware roughly 6x slower in bf16.
+That is still a strong result and it is the strongest thing the data supports.
+It is one GPU vs one of eight, the 15,000 is undated and underived, and the two
+have never run on the same machine.
 
 Running the real context was worth **1.71x on its own** (371 -> 636 tok/s before
 any further kernel work), because the optimizer costs the same per step and now

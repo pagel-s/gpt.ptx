@@ -43,4 +43,7 @@ build_and_time() {
 # Sweep K to expose the bias: KS="1 3 5".
 KS=${KS:-1 3}
 for k in $KS; do build_and_time "$k"; done
-echo "=== marginal per-step = (t_K - t_1) / (K - 1); biased low by W/(K-1), see the note above ==="
+echo "=== DO NOT use (t_K - t_1)/(K-1): it is biased LOW by W/(K-1). ==="
+echo "=== The unbiased steady-state step is (t_K - t_J)/(K - J) for two K >= 2, ==="
+echo "=== because both walls share startup, step 1, and the final-step writeback. ==="
+echo "=== Measured 2026-07-10: W = 13.0s, consistent from K=3 and K=5. ==="
