@@ -27,9 +27,9 @@ There are two step times in this document and they are not comparable.
 | nanochat d24 speedrun, **8x H100 aggregate** | 1,048,576 | — | ~15,000 [unverified] |
 | ...implied **per GPU** (15,000 / 8) | | | ~1,875 |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, **1x RTX A6000** | 65,536 | **32.50s** | **2,017** |
+| us, **seq2048 (full context)**, **1x RTX A6000** | 65,536 | **32.32s** | **2,028** |
 
-From ~49 tok/s at campaign start to 2,017: **41.2x**.
+From ~49 tok/s at campaign start to 2,028: **41.4x**.
 
 **Read the comparison carefully.** nanochat's speedrun is reported on an 8xH100
 cluster (owner-reported, 2026-07-10), so the ~15,000 figure is aggregate. Per GPU
@@ -109,7 +109,8 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | 9946403 | **seq2048** | A6000 | 65.34s | 1,003 | AdamW: carry moments + drop the per-step 2.8GB emit |
 | 4651b13 | **seq2048** | A6000 | 40.83s | 1,605 | AdamW: truncate/rewrite the multi-GB files on step 1 only |
 | 9b1a2b0 | **seq2048** | A6000 | 37.13s | 1,765 | register-blocked LM-head backward + 4x-unrolled interlayer blend |
-| 092f65d | **seq2048** | A6000 | **32.50s** | **2,017** | matmul_transb_tiled128 (8x8 register blocking) |
+| 092f65d | **seq2048** | A6000 | 32.50s | 2,017 | matmul_transb_tiled128 (8x8 register blocking) |
+| d36ab04 | **seq2048** | A6000 | **32.32s** | **2,028** | attention_scores_mma (bf16 wmma, fused scale+mask) |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
@@ -196,6 +197,20 @@ wall bounces: 137.85 / 128.24 / 132.71 / 134.26. Trust the K=3 wall.
 
 `tiled128` bought 2.57s/step against only 0.76s of GPU busy: bigger tiles also cut
 the launch tail, so GPU idle inside the span fell 4.83s -> 2.20s.
+
+### Kernel time no longer converts 1:1 into step time
+
+`attention_scores_mma` (d36ab04) makes its kernel **2.3x faster** -- 518us -> 234us
+per call, ~1.1s/step of GPU busy -- and moves the step by only **0.32s** (K=3 wall
+199.25s -> 198.30s; marginal 32.50s -> 32.32s, inside the noise band). Once the
+launch tail was cut by tiled128, the passes stopped being purely kernel-bound.
+Expect the remaining attention work (`attention_value` 2.72s, `softmax` 1.84s) to
+return a similar fraction, and re-profile before promising a number.
+
+CAVEAT on the nsys deltas: call counts fell ~4.5% between the `prof_t128` and
+`prof_attn` traces (softmax 3,936 -> 3,761), so the raw GPU-busy drop (18.22s ->
+16.25s) overstates the win. Normalised it is ~1.1s, which is what the wall agrees
+with. Always check the call counts before differencing two traces.
 
 Use the K=3 wall or the step-2 phase marks. Quote the marginal step only for the
 headline, and only when the change is large.
