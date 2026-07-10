@@ -16187,6 +16187,10 @@ backward_block_complete:
     WRITE_OUTPUT_KEEP_PTR lm_head_grad_mean_output_file, adamw_lm_head_grad_accum_ptr, LM_HEAD_SAMPLE_BYTES
 .adamw_mean_done:
 .accum_mean_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'm'                        ; grad means scaled + written
+    call kloop_prof_mark
+%endif
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1 finalize: merge the deferred anchor (highest-ordinal) contribution
     ; LAST so per-slice accumulation order matches the reducer's ordinal order, then
@@ -16272,6 +16276,10 @@ backward_block_complete:
     inc r15
     jmp .reduce_write_loop
 .reduce_write_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'a'                        ; anchor merge (+ emit, final step only)
+    call kloop_prof_mark
+%endif
 %ifdef FUSE_KLOOP
     cmp byte [kloop_skip_emit], 0
     jne .kloop_emit_closed
