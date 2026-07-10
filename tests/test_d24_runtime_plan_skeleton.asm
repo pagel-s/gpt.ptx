@@ -1149,6 +1149,7 @@ section .data
     matmul_transb_kernel_name db "matmul_transb", 0
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
+    weight_mirror_gen dq 1
     attention_scores_mma_kernel_name db "attention_scores_mma", 0
     gather_rows_f32_kernel_name db "gather_rows_f32", 0
     matmul_transb_bf16_kernel_name db "matmul_transb_bf16", 0
@@ -1964,6 +1965,9 @@ section .bss
     d_frontier_proj_weight_bf16 resq 1
     d_frontier_proj_ln1_bf16 resq 1
     d_frontier_score_q_bf16 resq 1
+    proj_weight_mirror resq (D24_LAYER_COUNT * 3)
+    proj_weight_mirror_gen resq (D24_LAYER_COUNT * 3)
+    proj_wmirror_slot resq 1
     d_frontier_score_k_bf16 resq 1
     frontier_score_qk_count resq 1
     frontier_proj_weight_count resq 1
@@ -3218,11 +3222,36 @@ extern adamw_kloop_d_state
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_ln1_count], rax
-    ; round the weight (d_ptrs+r10, resident in frontier mode) to bf16
+    ; --- resident bf16 weight mirror: convert this (layer,qkv) weight to bf16 ONCE
+    ; per outer step into a per-slot buffer, reused across the step's microstep passes
+    ; (was reconverted every pass -> most of the 92k/step f32_to_bf16 launches).
+    ; Bit-identical (same round-to-nearest, fewer times). Slot = layer*3 + qkv (%6).
+    mov r12, [forward_loop_index]
+    lea rbx, [r12 + r12*2]
+    add rbx, %6
+    mov [proj_wmirror_slot], rbx
+    mov rax, [proj_weight_mirror + rbx*8]
+    test rax, rax
+    jnz %%proj_wmirror_alloced
+    mov rsi, [frontier_proj_weight_count]
+    shl rsi, 1
+    lea rdi, [proj_weight_mirror + rbx*8]
+    call cuda_mem_alloc
+    mov rbx, [proj_wmirror_slot]
+    cmp qword [proj_weight_mirror + rbx*8], 0
+    je fail
+%%proj_wmirror_alloced:
+    mov rax, [proj_weight_mirror_gen + rbx*8]
+    cmp rax, [weight_mirror_gen]
+    je %%proj_wmirror_fresh
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r10, [layer_forward_plan_in + r13 + %1 * 8]
     lea rax, [d_ptrs + r10]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov rbx, [proj_wmirror_slot]
+    lea rax, [proj_weight_mirror + rbx*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [frontier_proj_weight_count]
     mov [kernel_args + 2 * 8], rax
@@ -3242,6 +3271,10 @@ extern adamw_kloop_d_state
     push 1
     call cuda_launch_kernel
     add rsp, 40
+    mov rbx, [proj_wmirror_slot]
+    mov rax, [weight_mirror_gen]
+    mov [proj_weight_mirror_gen + rbx*8], rax
+%%proj_wmirror_fresh:
     ; round ln1 (d_ptrs+LN1_SLOT) to bf16
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -3277,7 +3310,8 @@ extern adamw_kloop_d_state
     mov r14, [layer_forward_plan_in + r13 + %3 * 8]
     lea rax, [d_frontier_proj_ln1_bf16]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov rbx, [proj_wmirror_slot]
+    lea rax, [proj_weight_mirror + rbx*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_ptrs + r14]
     mov [kernel_args + 2 * 8], rax
@@ -18553,6 +18587,9 @@ commit_dataloader_cursor:
 ; final step exits inside the Muon phase), so this always loops. Placed at end of
 ; .text (own scope) so the global label does not split any local-label region.
 kloop_reenter:
+    ; the optimizer just rewrote the weights, so every resident bf16 weight mirror
+    ; slice is stale; bump the generation so the next pass reconverts each layer once
+    inc qword [weight_mirror_gen]
     ; free this pass's reduction scratch (the next forward pass re-allocs it);
     ; the Muon phase already consumed d_reduced as its gradient source.
     FREE_DEVICE_PTR d_reduced
