@@ -659,11 +659,12 @@ _start:
 %ifdef FUSE_ADAMW
     ; allocate the resident reduced-gradient buffer now that max_gradient_end is
     ; final; the source loop below device-copies each assembled chunk grad into it.
-    ; K-loop: the buffer persists across outer steps — allocate only on step 1.
-%ifdef FUSE_KLOOP
-    cmp qword [kloop_step], 1
+    ; K-loop: freed at the end of each non-final step (see .kloop_seed_done) so it
+    ; never coexists with the runtime's d_reduced_anchor -- the seq2048 fused run is
+    ; ~2.9GB over the A6000's 49,140MiB when both are resident. Re-zeroed on every
+    ; allocation, so hole regions still read as 0 exactly as before.
+    cmp qword [d_adamw_grad], 0
     jne .adamw_grad_buffer_ready
-%endif
     lea rdi, [d_adamw_grad]
     mov rsi, [max_gradient_end]
     call cuda_mem_alloc
@@ -1658,6 +1659,12 @@ _start:
     mov rax, [kloop_step]
     cmp rax, FUSE_KLOOP_STEPS
     jge .resident_steps_done
+    ; release the 2.8GB assembled gradient before chaining to Muon: it is dead until
+    ; the next step's source loop rebuilds it, and holding it across Muon's ~10.5GB
+    ; resident-state allocation is what pushes this run over the device ceiling.
+    mov rdi, [d_adamw_grad]
+    call cuda_mem_free
+    mov qword [d_adamw_grad], 0
     jmp .rows_done
 %else
     inc qword [resident_step]
@@ -1756,8 +1763,12 @@ _start:
     mov rdi, [d_state]
     call cuda_mem_free
 %ifdef FUSE_ADAMW
+    cmp qword [d_adamw_grad], 0
+    je .adamw_grad_already_freed
     mov rdi, [d_adamw_grad]
     call cuda_mem_free
+    mov qword [d_adamw_grad], 0
+.adamw_grad_already_freed:
 %endif
     jmp .rows_done
 
