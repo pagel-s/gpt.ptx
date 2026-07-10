@@ -2410,7 +2410,7 @@ $L_interlayer_bwd_ret:
     .reg .pred %p<12>;
     .reg .b32 %r<32>;
     .reg .b64 %rd<28>;
-    .reg .f32 %f<16>;
+    .reg .f32 %f<40>;
     .shared .align 4 .b8 interlayer_bwd_smem[1024];
     ld.param.u64 %rd1, [dOut];
     ld.param.u64 %rd2, [Successor];
@@ -2432,6 +2432,71 @@ $L_interlayer_bwd_ret:
     ld.global.f32 %f2, [%rd9];
     mov.f32 %f3, 0f00000000;
     mov.u32 %r6, %r5;
+    neg.f32 %f10, %f2;              // hoisted out of the loop
+    setp.eq.u32 %p3, %r3, 0;        // block 0 owns the residual scalar
+    shl.b32 %r14, %r4, 2;           // byte stride between a thread's elements
+    cvt.u64.u32 %rd16, %r14;
+    mul.lo.u32 %r15, %r4, 4;        // element step per unrolled iteration
+    mul.lo.u32 %r16, %r4, 3;
+
+// Grid is 2 blocks, so this loop is the whole kernel: 1,024 threads each walking
+// ~3.1M elements, memory-latency bound. Unroll it 4x -- the same elements in the
+// same order down one sequential fma chain into %f3, so the sum stays
+// bit-identical; only the loads and the four independent divides overlap.
+// Successor and the divide are predicated on block 0: block 1 selects x0 and
+// never uses either.
+$L_interlayer_scalar_bwd_unroll:
+    add.u32 %r17, %r6, %r16;
+    setp.ge.u32 %p2, %r17, %r2;
+    @%p2 bra $L_interlayer_scalar_bwd_loop;
+    mul.wide.u32 %rd10, %r6, 4;
+    add.s64 %rd11, %rd1, %rd10;
+    add.s64 %rd12, %rd2, %rd10;
+    add.s64 %rd13, %rd3, %rd10;
+    ld.global.f32 %f20, [%rd11];
+    ld.global.f32 %f28, [%rd13];
+    @%p3 ld.global.f32 %f24, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    add.s64 %rd13, %rd13, %rd16;
+    ld.global.f32 %f21, [%rd11];
+    ld.global.f32 %f29, [%rd13];
+    @%p3 ld.global.f32 %f25, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    add.s64 %rd13, %rd13, %rd16;
+    ld.global.f32 %f22, [%rd11];
+    ld.global.f32 %f30, [%rd13];
+    @%p3 ld.global.f32 %f26, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    add.s64 %rd13, %rd13, %rd16;
+    ld.global.f32 %f23, [%rd11];
+    ld.global.f32 %f31, [%rd13];
+    @%p3 ld.global.f32 %f27, [%rd12];
+    mov.f32 %f32, 0f00000000;
+    mov.f32 %f33, 0f00000000;
+    mov.f32 %f34, 0f00000000;
+    mov.f32 %f35, 0f00000000;
+    @%p3 fma.rn.f32 %f32, %f28, %f10, %f24;
+    @%p3 fma.rn.f32 %f33, %f29, %f10, %f25;
+    @%p3 fma.rn.f32 %f34, %f30, %f10, %f26;
+    @%p3 fma.rn.f32 %f35, %f31, %f10, %f27;
+    @%p3 div.full.f32 %f32, %f32, %f1;
+    @%p3 div.full.f32 %f33, %f33, %f1;
+    @%p3 div.full.f32 %f34, %f34, %f1;
+    @%p3 div.full.f32 %f35, %f35, %f1;
+    selp.f32 %f32, %f32, %f28, %p3;
+    selp.f32 %f33, %f33, %f29, %p3;
+    selp.f32 %f34, %f34, %f30, %p3;
+    selp.f32 %f35, %f35, %f31, %p3;
+    fma.rn.f32 %f3, %f20, %f32, %f3;
+    fma.rn.f32 %f3, %f21, %f33, %f3;
+    fma.rn.f32 %f3, %f22, %f34, %f3;
+    fma.rn.f32 %f3, %f23, %f35, %f3;
+    add.u32 %r6, %r6, %r15;
+    bra $L_interlayer_scalar_bwd_unroll;
+
 $L_interlayer_scalar_bwd_loop:
     setp.ge.u32 %p2, %r6, %r2;
     @%p2 bra $L_interlayer_scalar_bwd_reduce_start;
@@ -2440,12 +2505,11 @@ $L_interlayer_scalar_bwd_loop:
     add.s64 %rd12, %rd2, %rd10;
     add.s64 %rd13, %rd3, %rd10;
     ld.global.f32 %f4, [%rd11];
-    ld.global.f32 %f5, [%rd12];
     ld.global.f32 %f6, [%rd13];
-    neg.f32 %f10, %f2;
-    fma.rn.f32 %f7, %f6, %f10, %f5;
-    div.full.f32 %f7, %f7, %f1; // reconstructed res2
-    setp.eq.u32 %p3, %r3, 0;
+    mov.f32 %f7, 0f00000000;
+    @%p3 ld.global.f32 %f5, [%rd12];
+    @%p3 fma.rn.f32 %f7, %f6, %f10, %f5;
+    @%p3 div.full.f32 %f7, %f7, %f1; // reconstructed res2
     selp.f32 %f8, %f7, %f6, %p3;
     fma.rn.f32 %f3, %f4, %f8, %f3;
     add.u32 %r6, %r6, %r4;
