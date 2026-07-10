@@ -8,7 +8,12 @@
 set -e
 cd "$(dirname "$0")/.."
 export BENCHMARK_PREFIX="${BENCHMARK_PREFIX:-nanochat_d24_speedrun}"
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+# maddog is HETEROGENEOUS: GPUs 0,3,4,5 are RTX 6000 Ada; GPUs 1,2 are RTX A6000
+# (Ampere). The whole scoreboard history was measured on device 1. Defaulting to 0
+# would silently benchmark different, much faster silicon and compare it to that
+# history, so default to 1 and make the choice visible.
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1}"
+echo "=== device $CUDA_VISIBLE_DEVICES: $(nvidia-smi --id="$CUDA_VISIBLE_DEVICES" --query-gpu=name --format=csv,noheader 2>/dev/null || echo unknown) ==="
 export D24_REUSE_D24_RUNTIME=1 D24_REUSE_D24_GRADIENTS=1
 
 build_and_time() {

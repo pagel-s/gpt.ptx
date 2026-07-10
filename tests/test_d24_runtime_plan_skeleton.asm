@@ -18794,6 +18794,19 @@ kloop_gather_value_embedding_rows:
     inc qword [kloop_ve_row]
     jmp .row
 .done:
+    ; Release the gather scratch before returning. The fused K-loop runs within a
+    ; few MB of the device ceiling at seq2048 -- holding 12.6MB across the pass made
+    ; a later 10.5GB optimizer allocation fail with CUDA_ERROR_OUT_OF_MEMORY. Two
+    ; allocs + two frees per pass is nothing against the 510,000 copies removed.
+    cmp qword [d_gather_scratch], 0
+    je .gather_freed
+    mov rdi, [d_gather_scratch]
+    call cuda_mem_free
+    mov qword [d_gather_scratch], 0
+    mov rdi, [d_gather_idx]
+    call cuda_mem_free
+    mov qword [d_gather_idx], 0
+.gather_freed:
 %ifdef FUSE_KLOOP_DUMP
     ; diagnostic: on step 2's first pass dump the gathered rows + window tokens.
     ; WRITE_OUTPUT is suppressed during accum_replay, so clear/restore it.

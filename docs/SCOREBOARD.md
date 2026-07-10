@@ -34,6 +34,24 @@ There are two step times in this document and they are not comparable.
 > shrank as the AdamW I/O work landed, so even the *relative* gains they show are
 > distorted. Re-measure with `KS="1 3 5"` before quoting any of them.
 
+## The machine
+
+maddog is **heterogeneous**. `nvidia-smi`:
+
+| GPU | model |
+|---|---|
+| 0, 3, 4, 5 | RTX 6000 **Ada** |
+| **1, 2** | RTX **A6000** (Ampere, GA102) |
+
+**Every number in this file was measured on device 1, an RTX A6000.** Always pass
+`CUDA_VISIBLE_DEVICES=1` (or `DEV=1`). `bench_d24_kloop.sh` used to default to
+device 0 — an Ada card — which would have silently produced numbers incomparable to
+this history; it now defaults to 1 and prints the GPU name it selected.
+
+The A6000's dense bf16 throughput is roughly 6x lower than an H100 SXM's, which is
+the basis for the comparison below. An RTX 6000 Ada would be substantially faster,
+so do not mix devices across rows.
+
 ## The gap
 
 | | tokens/step | step time | tok/s |
