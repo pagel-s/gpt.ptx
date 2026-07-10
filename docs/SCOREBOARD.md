@@ -26,9 +26,9 @@ There are two step times in this document and they are not comparable.
 |---|---|---|---|
 | nanochat equivalent, this class of GPU | 1,048,576 | — | ~15,000 [unverified] |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **40.83s** | **1,605** |
+| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **37.13s** | **1,765** |
 
-From ~49 tok/s at campaign start to 1,605: **32.8x**. Roughly **9x to go** — but
+From ~49 tok/s at campaign start to 1,765: **36.0x**. Roughly **8.5x to go** — but
 the 15,000 figure has exactly one source, an undated estimate in OPEN_TASKS with
 no derivation. Treat it as a target, not a measurement, until someone runs
 nanochat on this GPU.
@@ -97,7 +97,8 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | 3cff1bc | **seq2048** | A6000 | 90.45s | 724 | tiled backward dProbs |
 | 62de263 | **seq2048** | A6000 | 73.52s | 891 | tiled backward dQ/dK/dV |
 | 9946403 | **seq2048** | A6000 | 65.34s | 1,003 | AdamW: carry moments + drop the per-step 2.8GB emit |
-| 4651b13 | **seq2048** | A6000 | **40.83s** | **1,605** | AdamW: truncate/rewrite the multi-GB files on step 1 only |
+| 4651b13 | **seq2048** | A6000 | 40.83s | 1,605 | AdamW: truncate/rewrite the multi-GB files on step 1 only |
+| 9b1a2b0 | **seq2048** | A6000 | **37.13s** | **1,765** | register-blocked LM-head backward + 4x-unrolled interlayer blend |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
@@ -155,6 +156,26 @@ stream outputs, then pwrote the whole parameter source back. Under `FUSE_KLOOP`
 step 1 truncates and seeds; later steps reuse the extents. `PS` fell from 6.76s to
 0.97s for the same reason (the 5.5GB parameter pwrite is step-1 only). Verified:
 `kloop_verify` still reports `KLOOP VERIFIED` and `KLOOP ADAMW VERIFIED`.
+
+### The marginal step is noisy; do not attribute a kernel change with it
+
+`bench_d24_kloop.sh` reports `(t3 - t1) / 2`, the difference of two walls around
+130s and 210s. Run-to-run noise on maddog is about +-5s, mostly in the K=1 wall
+(137.85 / 128.24 / 132.71 across three consecutive builds). A 3-5s/step kernel win
+therefore reads as zero: the LM-head slice measured 40.83s -> 41.10s, "no change",
+while it had in fact removed 2.26s/step of GPU work.
+
+Three signals that DO resolve it, all agreeing on ~4-5.6s/step for the two kernel
+slices together:
+
+| signal | before | after | per step |
+|---|---|---|---|
+| nsys GPU busy, standalone step | 22.57s | 18.94s | -3.63s |
+| `bench_d24_kloop` **K=3 wall** (3 steps, shared init) | 219.51s | 206.98s | -4.18s |
+| `profile_kloop_phases` wall (K=3) | 222.16s | 205.31s | -5.62s |
+
+Use the K=3 wall or the step-2 phase marks. Quote the marginal step only for the
+headline, and only when the change is large.
 
 ### Superseded (pre-4651b13) split, kept for the record
 
