@@ -16461,6 +16461,16 @@ backward_block_complete:
 %ifdef FUSE_KLOOP
 .kloop_emit_closed:
 %endif
+    ; The anchor is dead the moment the merge loop above folded it into d_reduced,
+    ; and the stream scratch is dead with it. They used to live until kloop_reenter,
+    ; i.e. across BOTH optimizer phases -- so muon_fused_entry's ~10.5GB resident
+    ; state allocation happened with 2.9GB + 36MB of corpses still held. The seq2048
+    ; fused run sits at ~100% of the A6000's 49,140MiB, so that is the difference
+    ; between running and CUDA_ERROR_OUT_OF_MEMORY. Only d_reduced itself is still
+    ; needed: AdamW assembles its gradient from it and Muon consumes it as
+    ; fuse_grad_devptr. The next step's reduce setup re-allocates and re-zeroes both.
+    FREE_DEVICE_PTR d_reduced_anchor
+    FREE_DEVICE_PTR d_reduce_scratch
 %ifdef FUSE_MUON
     ; Phase 3 S3 Slice 2: instead of freeing d_reduced + tearing down, keep the
     ; reduced gradient + context + module resident and hand off to the fused Muon
@@ -16486,8 +16496,8 @@ backward_block_complete:
 %endif
 %endif
     FREE_DEVICE_PTR d_reduced
-    FREE_DEVICE_PTR d_reduced_anchor
-    FREE_DEVICE_PTR d_reduce_scratch
+    FREE_DEVICE_PTR_IF_ALLOCATED d_reduced_anchor
+    FREE_DEVICE_PTR_IF_ALLOCATED d_reduce_scratch
 .reduce_finalize_done:
 %endif
 
@@ -18546,8 +18556,8 @@ kloop_reenter:
     ; free this pass's reduction scratch (the next forward pass re-allocs it);
     ; the Muon phase already consumed d_reduced as its gradient source.
     FREE_DEVICE_PTR d_reduced
-    FREE_DEVICE_PTR d_reduced_anchor
-    FREE_DEVICE_PTR d_reduce_scratch
+    FREE_DEVICE_PTR_IF_ALLOCATED d_reduced_anchor
+    FREE_DEVICE_PTR_IF_ALLOCATED d_reduce_scratch
 %ifdef FUSE_RACE
     ; head buffers persist across passes; the optimizer just rewrote the
     ; lm-head weights, so drop the device copy to force a fresh upload
