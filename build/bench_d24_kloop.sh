@@ -37,6 +37,10 @@ build_and_time() {
   echo "K=$K wall: $(echo "$t1 - $t0" | bc)s"
 }
 
-build_and_time 1
-build_and_time 3
-echo "=== marginal per-step = (t3 - t1) / 2; includes the per-step ~2.9GB reduced-grad disk emit ==="
+# (t_K - t_1)/(K-1) is biased LOW by W/(K-1), where W is one-time work carried by
+# the K=1 run's single step (it is both the first step and the final step, so it
+# pays optimizer-state init AND the checkpoint writeback AND the gradient emit).
+# Sweep K to expose the bias: KS="1 3 5".
+KS=${KS:-1 3}
+for k in $KS; do build_and_time "$k"; done
+echo "=== marginal per-step = (t_K - t_1) / (K - 1); biased low by W/(K-1), see the note above ==="
