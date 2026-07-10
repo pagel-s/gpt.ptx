@@ -24,14 +24,22 @@ There are two step times in this document and they are not comparable.
 
 | | tokens/step | step time | tok/s |
 |---|---|---|---|
-| nanochat equivalent, this class of GPU | 1,048,576 | — | ~15,000 [unverified] |
+| nanochat d24 speedrun, **8x H100 aggregate** | 1,048,576 | — | ~15,000 [unverified] |
+| ...implied **per GPU** (15,000 / 8) | | | ~1,875 |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **37.13s** | **1,765** |
+| us, **seq2048 (full context)**, **1x RTX A6000** | 65,536 | **37.13s** | **1,765** |
 
-From ~49 tok/s at campaign start to 1,765: **36.0x**. Roughly **8.5x to go** — but
-the 15,000 figure has exactly one source, an undated estimate in OPEN_TASKS with
-no derivation. Treat it as a target, not a measurement, until someone runs
-nanochat on this GPU.
+From ~49 tok/s at campaign start to 1,765: **36.0x**.
+
+**Read the comparison carefully.** nanochat's speedrun is reported on an 8xH100
+cluster (owner-reported, 2026-07-10), so the ~15,000 figure is aggregate. Per GPU
+that is ~1,875 tok/s on an H100, whose dense bf16 throughput is roughly **6x** an
+RTX A6000's. We are at 1,765 tok/s on one A6000. Neither number is a controlled
+measurement — the 15,000 traces to a single undated line with no derivation, and
+per-GPU throughput in a data-parallel run carries collective overhead we do not
+pay. The honest statement is: **single-GPU throughput is now within ~6% of
+nanochat's implied per-GPU rate on hardware ~6x faster.** Do not upgrade that to a
+claim of beating nanochat until both run on the same machine.
 
 Running the real context was worth **1.71x on its own** (371 -> 636 tok/s before
 any further kernel work), because the optimizer costs the same per step and now
