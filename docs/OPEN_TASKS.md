@@ -1278,15 +1278,22 @@ Probes retained (all `FUSE_PROFILE`-gated): `tools/maddog/probe_x0_mean_per_step
    the artifact, not the exit code.
 
 NEXT, ranked at seq2048 by measured cost:
-1. **The rest of AdamW's per-step file I/O (~15s/step).** Gate the ~2.8GB
-   parameter pwrite and the per-step ftruncate/close/reopen of the multi-GB files
-   (see above). Then assemble the four mean-gradient sources on device instead of
-   host loops + HtoD — the runtime already holds those means resident, so the
-   disk round trip goes too. Biggest single win available.
-2. **The reduce finalize, 11.23s/step.** Never profiled. Second-biggest item.
-3. **BUILD THE 2-STAGED ADAMW GOLDEN.** The moment-carry bug shipped undetected
-   because it does not exist. Until it does, no K>=2 checkpoint claim is verified.
-3. **The 32 forward/backward passes, ~37.6s/step.** GPU kernels are ~22.5s of the
+1. ~~**BUILD THE 2-STAGED ADAMW GOLDEN.**~~ DONE. `kloop_verify` stages 7/7b/8
+   stage a real carried step 2 and compare its checkpoint to the K-loop's.
+   Both `KLOOP VERIFIED` and `KLOOP ADAMW VERIFIED` at 0b2c444.
+2. **AdamW's per-step file I/O (~17s/step).** PARTIALLY DONE (4651b13): the
+   parameter-source pwrite (5.5GB) is skipped after step 1 and the six multi-GB
+   outputs are truncated on step 1 only. That targets `S` (6.76s) and `I`
+   (10.89s). Remaining: the four mean-gradient files are still written *and* read
+   back every step (~516MB each way) even though both buffers live in the same
+   process — see the reduce finalize below.
+3. **The reduce finalize, 11.23s/step.** Now split by the `m` / `a` marks: `m`
+   covers three `scalar_mul` launches + ~516MB DtoH + four `O_TRUNC`+write of the
+   mean files; `a` covers the 156-row anchor merge (and the emit on the final
+   step). The mean files are the runtime->AdamW handoff, so the fix is a direct
+   buffer copy (both `adamw_*_accum` and `x0_grad_in` are globals in the same
+   link) plus writing the files on the final step only.
+4. **The 32 forward/backward passes, ~37.6s/step.** GPU kernels are ~22.5s of the
    37.55s standalone runtime step, so ~40% of the pass time is not GPU work.
    Remaining kernel items (fresh nsys at 62de263, seq2048):
    `matmul_transb_mma_tiled` 3.11s/23,083 | `attention_value_f32_tiled`
@@ -1306,7 +1313,7 @@ NEXT, ranked at seq2048 by measured cost:
    - `attention_value_f32_tiled` / `attention_scores_f32_tiled` are already at
      ~18-20 TFLOP/s f32 (~50% of peak). Going faster needs bf16 tensor cores,
      which changes numerics and breaks the byte-identity gate.
-4. `f32_to_bf16`'s 59,511 launches — weights are constant within a step but are
+5. `f32_to_bf16`'s 59,511 launches — weights are constant within a step but are
    re-converted every pass. A resident bf16 mirror of `d_frontier_source` (1.46GB),
    converted once per step, kills them all.
 
