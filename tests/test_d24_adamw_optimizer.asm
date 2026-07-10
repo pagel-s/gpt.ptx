@@ -180,6 +180,12 @@ section .data
     db 0
 
     adamw_name db "adamw_update", 0
+%ifdef FUSE_PROFILE
+    dbg_step_label db "GX0STEP ", 0
+    dbg_step_label_len equ $ - dbg_step_label - 1
+    dbg_bits_label db "GX0BITS ", 0
+    dbg_bits_label_len equ $ - dbg_bits_label - 1
+%endif
     scalar_mul_name db "scalar_mul", 0
     accum_name db "accum_add_div_f32", 0
     adamw_plan_in incbin ADAMW_PLAN_BIN
@@ -309,6 +315,7 @@ extern muon_fused_entry
 extern kloop_step               ; shared outer-step counter (1..K)
 %ifdef FUSE_PROFILE
 extern kloop_prof_mark
+extern print_uint
 %endif
 ; K-loop: after each step, dtoh the updated seed-kind params from d_state into the
 ; runtime's seed buffers (keyed by the plan's PLAN_KIND) so the next forward uses
@@ -475,6 +482,21 @@ _start:
     mov rdx, lm_head_grad_in_size
     call reload_fresh_grad
 %ifdef FUSE_PROFILE
+%ifdef FUSE_KLOOP
+    ; DIAGNOSTIC: chunk 0 of the AdamW plan is sourced from the x0 mean
+    ; (BACKWARD_X0, 3072 real values). Print its first float's bit pattern per
+    ; outer step to see whether reload_fresh_grad got a fresh step-1 mean.
+    lea rdi, [dbg_step_label]
+    mov rsi, dbg_step_label_len
+    call sys_print
+    mov rdi, [kloop_step]
+    call print_uint
+    lea rdi, [dbg_bits_label]
+    mov rsi, dbg_bits_label_len
+    call sys_print
+    mov edi, dword [x0_grad_in]
+    call print_uint
+%endif
     mov dil, 'R'                        ; fresh mean-gradient reload from disk
     call kloop_prof_mark
 %endif
