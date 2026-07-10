@@ -61,6 +61,12 @@ d24_lm_head_weight_grad_mean_f32.bin"
 # ever compared it. The four means (stage 5b) are only its *sources*.
 AGRAD="$SCHED/d24_adamw_reduced_parameter_grads_f32.bin"
 ACKPT="$SCHED/d24_adamw_optimizer_checkpoint_f32.bin"
+# build_test_d24_fuse_runtime_full.sh runs the FUSED binary, stashes its checkpoint
+# here, and THEN runs a standalone resident K-step golden that OVERWRITES $ACKPT.
+# The standalone golden applies the same fixed gradient K times, so at K=2 its
+# moments are 0.36*g2 rather than the K-loop's 0.16*g1 + 0.2*g2. Always read the
+# fused K-loop's checkpoint from the stash, never from $ACKPT.
+AFUSED="$SCHED/d24_adamw_fusedfull_checkpoint_f32.bin"
 ANEXT="$SCHED/d24_adamw_optimizer_checkpoint_next_f32.bin"
 
 echo "=== [1/8] K-loop K=2 -> capture its step-2 reduced gradient + AdamW checkpoint ==="
@@ -68,9 +74,9 @@ touch "$STAMP"
 CUDA_VISIBLE_DEVICES="$CVD" FUSE_KLOOP=1 FUSE_KLOOP_STEPS=2 FUSE_RESIDENT_STEPS=2 \
   bash build/build_test_d24_fuse_runtime_full.sh 2>&1 | tail -6 || true
 require_fresh "$GRAD" "K-loop K=2"
-require_fresh "$ACKPT" "K-loop K=2"
+require_fresh "$AFUSED" "K-loop K=2"
 cp "$GRAD" "$SCHED/kloop_grad2.bin"
-cp "$ACKPT" "$SCHED/kloop_adamw_ckpt2.bin"
+cp "$AFUSED" "$SCHED/kloop_adamw_ckpt2.bin"
 for m in $MEANS; do require_fresh "$SCHED/$m" "K-loop K=2"; cp "$SCHED/$m" "$SCHED/kloop_$m"; done
 require_fresh "$AGRAD" "K-loop K=2"
 cp "$AGRAD" "$SCHED/kloop_adamw_grad2.bin"
@@ -79,7 +85,10 @@ echo "=== [2/8] Fused K=1 -> step-1 optimizer checkpoints ==="
 touch "$STAMP"
 CUDA_VISIBLE_DEVICES="$CVD" FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 FUSE_RESIDENT_STEPS=1 \
   bash build/build_test_d24_fuse_runtime_full.sh 2>&1 | tail -6 || true
-require_fresh "$ACKPT" "fused K=1"
+require_fresh "$AFUSED" "fused K=1"
+# Same trap: $ACKPT now holds stage 2's standalone golden. ckpt_1 must be the
+# FUSED K=1 checkpoint, which is what the K-loop's step 1 actually produced.
+cp "$AFUSED" "$ACKPT"
 
 echo "=== [3/8] Disk promote from step-1 checkpoints (--carry-adamw --suffix step1) ==="
 ./.venv/bin/python tools/apply_nanochat_frontier_step.py \
