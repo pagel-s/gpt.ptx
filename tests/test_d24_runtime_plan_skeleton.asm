@@ -1968,6 +1968,12 @@ section .bss
     proj_weight_mirror resq (D24_LAYER_COUNT * 3)
     proj_weight_mirror_gen resq (D24_LAYER_COUNT * 3)
     proj_wmirror_slot resq 1
+    attnout_weight_mirror resq D24_LAYER_COUNT
+    attnout_weight_mirror_gen resq D24_LAYER_COUNT
+    fc_weight_mirror resq D24_LAYER_COUNT
+    fc_weight_mirror_gen resq D24_LAYER_COUNT
+    mlpproj_weight_mirror resq D24_LAYER_COUNT
+    mlpproj_weight_mirror_gen resq D24_LAYER_COUNT
     d_frontier_score_k_bf16 resq 1
     frontier_score_qk_count resq 1
     frontier_proj_weight_count resq 1
@@ -4103,11 +4109,32 @@ extern adamw_kloop_d_state
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_ln1_count], rax
-    ; round the output-proj weight (d_ptrs+PROJ_PARAM_SLOT, resident) to bf16
+    ; --- resident bf16 weight mirror (attnout): convert this layer's weight ONCE per
+    ; outer step, reuse across the step's passes (bit-identical, fewer launches) ---
+    mov r12, [forward_loop_index]
+    mov [proj_wmirror_slot], r12
+    mov rax, [attnout_weight_mirror + r12*8]
+    test rax, rax
+    jnz %%attnout_wmirror_alloced
+    mov rsi, [frontier_proj_weight_count]
+    shl rsi, 1
+    lea rdi, [attnout_weight_mirror + r12*8]
+    call cuda_mem_alloc
+    mov r12, [proj_wmirror_slot]
+    cmp qword [attnout_weight_mirror + r12*8], 0
+    je fail
+%%attnout_wmirror_alloced:
+    mov rax, [attnout_weight_mirror_gen + r12*8]
+    cmp rax, [weight_mirror_gen]
+    je %%attnout_wmirror_fresh
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJ_PARAM_SLOT * 8]
     lea rax, [d_ptrs + r11]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov r12, [proj_wmirror_slot]
+    lea rax, [attnout_weight_mirror + r12*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [frontier_proj_weight_count]
     mov [kernel_args + 2 * 8], rax
@@ -4127,6 +4154,10 @@ extern adamw_kloop_d_state
     push 1
     call cuda_launch_kernel
     add rsp, 40
+    mov r12, [proj_wmirror_slot]
+    mov rax, [weight_mirror_gen]
+    mov [attnout_weight_mirror_gen + r12*8], rax
+%%attnout_wmirror_fresh:
     ; round the attention activation (d_ptrs+ATTN_OUTPUT_SLOT) to bf16
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -4161,7 +4192,8 @@ extern adamw_kloop_d_state
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_PROJECTION_SLOT * 8]
     lea rax, [d_frontier_proj_ln1_bf16]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov r12, [proj_wmirror_slot]
+    lea rax, [attnout_weight_mirror + r12*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_ptrs + r14]
     mov [kernel_args + 2 * 8], rax
@@ -4459,10 +4491,32 @@ extern adamw_kloop_d_state
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_ln1_count], rax
+    ; --- resident bf16 weight mirror (fc): convert this layer's weight ONCE per
+    ; outer step, reuse across the step's passes (bit-identical, fewer launches) ---
+    mov r12, [forward_loop_index]
+    mov [proj_wmirror_slot], r12
+    mov rax, [fc_weight_mirror + r12*8]
+    test rax, rax
+    jnz %%fc_wmirror_alloced
+    mov rsi, [frontier_proj_weight_count]
+    shl rsi, 1
+    lea rdi, [fc_weight_mirror + r12*8]
+    call cuda_mem_alloc
+    mov r12, [proj_wmirror_slot]
+    cmp qword [fc_weight_mirror + r12*8], 0
+    je fail
+%%fc_wmirror_alloced:
+    mov rax, [fc_weight_mirror_gen + r12*8]
+    cmp rax, [weight_mirror_gen]
+    je %%fc_wmirror_fresh
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_PARAM_SLOT * 8]
     lea rax, [d_ptrs + r11]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov r12, [proj_wmirror_slot]
+    lea rax, [fc_weight_mirror + r12*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [frontier_proj_weight_count]
     mov [kernel_args + 2 * 8], rax
@@ -4482,6 +4536,10 @@ extern adamw_kloop_d_state
     push 1
     call cuda_launch_kernel
     add rsp, 40
+    mov r12, [proj_wmirror_slot]
+    mov rax, [weight_mirror_gen]
+    mov [fc_weight_mirror_gen + r12*8], rax
+%%fc_wmirror_fresh:
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -4514,7 +4572,8 @@ extern adamw_kloop_d_state
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
     lea rax, [d_frontier_proj_ln1_bf16]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov r12, [proj_wmirror_slot]
+    lea rax, [fc_weight_mirror + r12*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_ptrs + r14]
     mov [kernel_args + 2 * 8], rax
@@ -4694,10 +4753,32 @@ extern adamw_kloop_d_state
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [frontier_proj_ln1_count], rax
+    ; --- resident bf16 weight mirror (mlpproj): convert this layer's weight ONCE per
+    ; outer step, reuse across the step's passes (bit-identical, fewer launches) ---
+    mov r12, [forward_loop_index]
+    mov [proj_wmirror_slot], r12
+    mov rax, [mlpproj_weight_mirror + r12*8]
+    test rax, rax
+    jnz %%mlpproj_wmirror_alloced
+    mov rsi, [frontier_proj_weight_count]
+    shl rsi, 1
+    lea rdi, [mlpproj_weight_mirror + r12*8]
+    call cuda_mem_alloc
+    mov r12, [proj_wmirror_slot]
+    cmp qword [mlpproj_weight_mirror + r12*8], 0
+    je fail
+%%mlpproj_wmirror_alloced:
+    mov rax, [mlpproj_weight_mirror_gen + r12*8]
+    cmp rax, [weight_mirror_gen]
+    je %%mlpproj_wmirror_fresh
+    mov r12, [forward_loop_index]
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_PARAM_SLOT * 8]
     lea rax, [d_ptrs + r11]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov r12, [proj_wmirror_slot]
+    lea rax, [mlpproj_weight_mirror + r12*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [frontier_proj_weight_count]
     mov [kernel_args + 2 * 8], rax
@@ -4717,6 +4798,10 @@ extern adamw_kloop_d_state
     push 1
     call cuda_launch_kernel
     add rsp, 40
+    mov r12, [proj_wmirror_slot]
+    mov rax, [weight_mirror_gen]
+    mov [mlpproj_weight_mirror_gen + r12*8], rax
+%%mlpproj_wmirror_fresh:
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -4749,7 +4834,8 @@ extern adamw_kloop_d_state
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
     lea rax, [d_frontier_proj_ln1_bf16]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
+    mov r12, [proj_wmirror_slot]
+    lea rax, [mlpproj_weight_mirror + r12*8]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_ptrs + r14]
     mov [kernel_args + 2 * 8], rax
