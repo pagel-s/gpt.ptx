@@ -35,7 +35,15 @@
 > count.** Every second of GPU saved was buying ~0.3s of wall (measured on
 > `attention_scores_mma`) precisely because the wall is host-launch-bound.
 >
-> ### #1 — resident bf16 weight mirror (removes ~90k launches/step, bit-exact)
+> ### #1 — resident bf16 weight mirror (removes the weight half of f32_to_bf16, bit-exact)
+> **SLICE 1 LANDED + VERIFIED (827acae): forward Q/K/V projection.** seq512
+> SEQ512_VERIFIED byte-identical + seq768 deep checker (train_ce 911.827393) + base
+> mode exact. Convert each (layer,qkv) weight to bf16 once per outer step into a
+> resident per-slot mirror, reuse across the ~32 passes; a generation stamp bumped at
+> kloop_reenter invalidates it after the optimizer rewrites the weights. TRAP (libcuda
+> SIGSEGV, gdb-diagnosed): kernel_args holds the ADDRESS of the devptr slot (lea), not
+> the value (mov). Remaining families (attn-output, MLP fc/proj, backward) are the
+> same pattern — see task #3. Original note:
 > `f32_to_bf16` re-converts the CONSTANT weights to bf16 on every one of the ~32
 > passes per step. Weights change once per step (after the optimizer), so converting
 > them once and reusing the bf16 copy across all passes is bit-identical (same
