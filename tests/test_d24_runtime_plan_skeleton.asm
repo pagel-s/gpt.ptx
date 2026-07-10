@@ -1071,6 +1071,9 @@ extern sys_print
 %endif
 %define LM_HEAD_VOCAB_BLOCKS (LM_HEAD_BOUND_VOCAB / 16)
 %define LM_HEAD_TOKEN_BLOCKS ((D24_BOUNDED_TOKEN_ROWS + 15) / 16)
+%define LM_HEAD_K_BLOCKS64 ((D24_HIDDEN_DIM + 63) / 64)
+%define LM_HEAD_VOCAB_BLOCKS64 ((LM_HEAD_BOUND_VOCAB + 63) / 64)
+%define LM_HEAD_TOKEN_BLOCKS64 ((D24_BOUNDED_TOKEN_ROWS + 63) / 64)
 %define LM_HEAD_WEIGHT_VALUES (LM_HEAD_BOUND_VOCAB * D24_HIDDEN_DIM)
 %define LM_HEAD_WEIGHT_BYTES (LM_HEAD_WEIGHT_VALUES * 4)
 %define LM_HEAD_LOGIT_VALUES (D24_BOUNDED_TOKEN_ROWS * LM_HEAD_BOUND_VOCAB)
@@ -1148,6 +1151,8 @@ section .data
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
+    matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
+    matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
     matmul_transb_mma_backward_a_kernel_name db "matmul_transb_mma_backward_a_tiled", 0
     matmul_transb_mma_backward_b_kernel_name db "matmul_transb_mma_backward_b_tiled", 0
     ce_grad_kernel_name db "softmax_cross_entropy_grad", 0
@@ -1867,6 +1872,8 @@ section .bss
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a resq 1
     cu_func_matmul_transb_backward_b resq 1
+    cu_func_matmul_transb_backward_a_tiled64 resq 1
+    cu_func_matmul_transb_backward_b_tiled64 resq 1
     cu_func_matmul_transb_mma_backward_a resq 1
     cu_func_matmul_transb_mma_backward_b resq 1
     cu_func_ce_grad resq 1
@@ -5960,6 +5967,14 @@ _start:
     lea rdi, [cu_func_matmul_transb_backward_b]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_tiled64]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_tiled64_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tiled64]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tiled64_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_mma_backward_a]
     mov rsi, [cu_module]
@@ -12554,9 +12569,9 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, 96
-    mov rdx, LM_HEAD_TOKEN_BLOCKS
+    mov rdi, [cu_func_matmul_transb_backward_a_tiled64]
+    mov rsi, LM_HEAD_K_BLOCKS64
+    mov rdx, LM_HEAD_TOKEN_BLOCKS64
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -12589,9 +12604,9 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, 96
-    mov rdx, LM_HEAD_VOCAB_BLOCKS
+    mov rdi, [cu_func_matmul_transb_backward_b_tiled64]
+    mov rsi, LM_HEAD_K_BLOCKS64
+    mov rdx, LM_HEAD_VOCAB_BLOCKS64
     mov rcx, 1
     mov r8, 16
     mov r9, 16
