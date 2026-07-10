@@ -1,5 +1,49 @@
 # Open Tasks
 
+> ### The device budget, resolved (2026-07-10). K=5 still does not fit.
+>
+> Real sizes, read off the failing `cuMemAlloc` requests (resolve the caller from the
+> return address the `CUDA_CALL` error path prints; `nasm` emits local labels, so
+> `nm` / gdb `info symbol` names the exact line — do not guess):
+>
+> | buffer | size | live during |
+> |---|---|---|
+> | Muon resident state (`muon_fused_entry.res_size_done+21`) | **10.50 GiB** | all steps |
+> | `d_adamw_grad` (`adamw_fused_entry.source_fixture_done+32`, `max_gradient_end`) | **5.16 GiB** | AdamW only |
+> | `d_reduced` | 2.72 GiB | merge -> Muon |
+> | `d_reduced_anchor` | 2.72 GiB | backward -> merge |
+> | card | 47.99 GiB | |
+>
+> Note `d_adamw_grad` is **5.16 GiB**, not the 2.8GB this doc used to say.
+>
+> Two experiments, each moving the failure rather than removing it:
+> - Free the anchor at the merge (ec0c1cb): Muon's 10.50 GiB now **succeeds**, and the
+>   next step's 2.72 GiB anchor re-allocation fails instead.
+> - Also alternate `d_adamw_grad` (e4e39c3): the anchor re-alloc fits, K=3 runs, and
+>   the 5.16 GiB grad re-alloc fails at K=5.
+>
+> **Conclusion: the run is genuinely short by one of these buffers, and shuffling
+> lifetimes cannot fix it.** Repeated multi-GiB alloc/free also fragments.
+>
+> **The buffer to delete is `d_reduced_anchor`.** It exists for exactly one reason
+> (see `PERSIST_BACKWARD_PARAMETER`): microstep 0 produces the *highest-ordinal*
+> contribution *first*, and it must be added *last* so the float accumulation order
+> matches the file reducer's, bit for bit. It holds 2.72 GiB to reorder one addition.
+> Options, in order of preference:
+> 1. Process the smoke row (`train_microstep == 0`) **last** in the microstep loop, so
+>    the fold order is naturally ordinal. Blocker: microstep 0 also writes the verified
+>    summary/probes and sets `accum_summary_saved`, which the checker keys on.
+> 2. Recompute microstep 0's backward at the end of the step and fold it then. Costs
+>    ~1 pass (~1.1s/step of ~35s), saves 2.72 GiB permanently, needs the probe side
+>    effects suppressed on the second run.
+> 3. Keep the anchor in host memory and stage it through the existing 36 MiB
+>    `d_reduce_scratch` during the 156-row merge loop. No extra device memory, one
+>    2.72 GiB HtoD per step (~0.25s).
+>
+> Until one of these lands, **no unbiased throughput number is obtainable at
+> seq2048**: `(t5 - t3)/2` needs a K=5 run.
+
+
 > ## THE BIGGEST ITEM, found 2026-07-10: 510,000 tiny DtoH copies per step
 >
 > The **unbiased** steady-state step is 45.39s (`(t5-t3)/2`; see SCOREBOARD for why
