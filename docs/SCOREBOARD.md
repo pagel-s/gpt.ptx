@@ -29,7 +29,11 @@ There are two step times in this document and they are not comparable.
 > solved from K=3 or K=5. The unbiased steady-state step is `(t5 - t3)/2`, since
 > both walls share startup, step 1 and the writeback.
 >
-> **At HEAD the steady-state step is 45.39s = 1,444 tok/s, not 32.32s = 2,028.**
+> **UPDATE 2026-07-10: the unbiased steady step is best read from the K=3 phase
+> marks, since K=5 now OOMs (see below).** Summing every FUSE_PROFILE mark in step 2
+> of `profile_kloop_phases.sh K=3` gives that step's wall directly, with no bias and
+> no K=5 needed -- it agreed with `(t5-t3)/2` to within noise when both ran. At HEAD
+> that is **45.2s = 1,449 tok/s**. The old `(t3-t1)/2` reported 32.32s = 2,028.
 > The historical rows are kept because they were all computed the same way, but `W`
 > shrank as the AdamW I/O work landed, so even the *relative* gains they show are
 > distorted. Re-measure with `KS="1 3 5"` before quoting any of them.
@@ -59,11 +63,15 @@ so do not mix devices across rows.
 | nanochat d24 speedrun, **8x H100 aggregate** | 1,048,576 | — | ~15,000 [unverified] |
 | ...implied **per GPU** (15,000 / 8) | | | ~1,875 |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, **1x RTX A6000**, steady state | 65,536 | **45.39s** | **1,444** |
+| us, **seq2048 (full context)**, **1x RTX A6000**, steady state | 65,536 | **45.2s** | **1,449** |
 | ...as the old biased `(t3-t1)/2` reported it | 65,536 | 32.32s | 2,028 |
 
-From ~49 tok/s at campaign start to 1,444 (unbiased): **29.5x**, and the campaign
-start figure is itself a biased measurement, so treat the ratio as approximate.
+Steady step measured from K=3 phase marks (step 2). Over this session's kernel +
+data-movement work the step went **51.8s -> 45.2s** (1,265 -> 1,449 tok/s), entirely
+in the forward/backward passes (36.1s -> 29.2s); the reduce + optimizer tail (~16s)
+is unchanged. **The A6000 is a dev proxy** -- the real target is nanochat's own
+hardware class (8x H100). Local numbers track *relative* progress; only structural,
+portable wins carry to the target, so we do not device-tune.
 
 **Read the comparison carefully.** nanochat's speedrun is reported on an 8xH100
 cluster (owner-reported, 2026-07-10), so the ~15,000 figure is aggregate. Per GPU
@@ -73,7 +81,7 @@ measurement — the 15,000 traces to a single undated line with no derivation, a
 per-GPU throughput in a data-parallel run carries collective overhead we do not
 **RETRACTED:** an earlier revision of this file claimed single-GPU throughput
 *exceeded* nanochat's implied per-GPU rate (2,017 vs ~1,875). That rested on the
-biased `(t3-t1)/2` metric. The corrected steady-state figure is **1,444 tok/s, or
+biased `(t3-t1)/2` metric. The corrected steady-state figure is **1,449 tok/s, or
 77% of the implied ~1,875 per-GPU rate**, on hardware roughly 6x slower in bf16.
 That is still a strong result and it is the strongest thing the data supports.
 It is one GPU vs one of eight, the 15,000 is undated and underived, and the two
