@@ -187,6 +187,8 @@ section .data
     dbg_bits_label_len equ $ - dbg_bits_label - 1
     dbg_upd_label db "UPDGRAD ", 0
     dbg_upd_label_len equ $ - dbg_upd_label - 1
+    dbg_m_label db "M_AT_ENTRY ", 0
+    dbg_m_label_len equ $ - dbg_m_label - 1
 %endif
     scalar_mul_name db "scalar_mul", 0
     accum_name db "accum_add_div_f32", 0
@@ -1488,9 +1490,20 @@ _start:
     call cuda_memcpy_dtod
 %ifdef FUSE_PROFILE
 %ifdef FUSE_KLOOP
-    ; DIAGNOSTIC: print the first float of chunk 0's gradient as the update sees it.
+    ; DIAGNOSTIC: chunk 0's gradient as the update sees it, and the first
+    ; moment already resident in d_state at this step's entry.
     cmp qword [resident_chunk], 0
     jne .dbg_upd_skip
+    lea rdi, [dbg_grad_probe]
+    mov rsi, [d_state]
+    add rsi, [current_first_offset]
+    mov rdx, 4
+    call cuda_memcpy_dtoh
+    lea rdi, [dbg_m_label]
+    mov rsi, dbg_m_label_len
+    call sys_print
+    mov edi, dword [dbg_grad_probe]
+    call print_uint
     lea rdi, [dbg_grad_probe]
     mov rsi, [d_ptrs + 8]
     mov rdx, 4

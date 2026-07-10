@@ -44,10 +44,11 @@ CUDA_VISIBLE_DEVICES="$CVD" ./build/probe_x0 > probe_x0_out.log 2>&1 || true
 
 echo "=== per-step: GX0BITS = reloaded x0 mean[0]; UPDGRAD = what the update consumes ==="
 grep -aA1 "^GX0STEP" probe_x0_out.log | paste - - - | sed 's/--//' || true
-grep -aE "^GX0STEP|^GX0BITS|^UPDGRAD|^[0-9]+$" probe_x0_out.log | head -16
+grep -aE "^GX0STEP|^GX0BITS|^UPDGRAD|^M_AT_ENTRY|^[0-9]+$" probe_x0_out.log | head -20
 echo
 echo "  1026545601 = 0.04293037 (correct step-1 x0 mean)"
-echo "  1066374630 = 1.121762   (what the K-loop's step-1 update implies)"
+echo "  1066374630 = 1.121762   (correct step-2 x0 mean)"
+echo "  M_AT_ENTRY: 0 = zero | 1007463574 = 0.2*g1 (step-1 result) | 1046854825 = 0.2*g2"
 echo
 echo "=== what the x0 mean FILE holds after the run ==="
 ./.venv/bin/python - <<'PY'
