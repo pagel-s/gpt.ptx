@@ -1,5 +1,66 @@
 # Open Tasks
 
+> ## THE REAL BOTTLENECK, resolved 2026-07-10: the GPU is STARVED, not slow
+>
+> After the value-embed gather removed 510k DtoH copies/step (db67429), a fresh nsys
+> of the FUSED binary (`tools/maddog/nsys_fused_step.sh`, K=3) shows the step is now
+> **launch-bound / host-bound**, not kernel-bound:
+>
+> | | K=3 | per step |
+> |---|---|---|
+> | GPU span | 145.01s | |
+> | GPU busy | 96.45s (66.5%) | ~32s |
+> | GPU idle | 48.56s | ~16s |
+> | ...idle blocked in a CUDA API | 5.15s | ~1.7s |
+> | ...idle **outside any CUDA API** (pure host) | **43.42s** | **~14.5s** |
+> | `cuLaunchKernel` calls | 721,212 | **~240,000** |
+> | `cuMemcpyDtoH` calls (was 1.53M) | 1,752 | ~580 |
+>
+> **~14.5s/step is the host feeding the GPU 240,000 tiny launches.** Kernel launches
+> by count per step:
+>
+> | kernel | launches/step | share | GPU s (K=3) |
+> |---|---|---|---|
+> | **`f32_to_bf16`** | **92,257** | **38%** | 7.39 |
+> | `matmul_transb_mma_tiled` | 31,552 | 13% | 14.46 |
+> | `rmsnorm_f32` | 15,395 | 6% | 0.59 |
+> | `residual_add` | 14,243 | 6% | 0.93 |
+> | `rotary_qk_rmsnorm_f32` | 12,291 | 5% | 0.92 |
+> | `accum_add_div_f32` | 8,382 | 3% | 1.08 |
+> | `scalar_mul` | 7,077 | 3% | 0.49 |
+> | `attention_value_f32_tiled` | 6,912 | 3% | 13.87 |
+> | `softmax` | 5,377 | 2% | 8.65 |
+>
+> **This is the pivot: stop making individual kernels faster, start cutting launch
+> count.** Every second of GPU saved was buying ~0.3s of wall (measured on
+> `attention_scores_mma`) precisely because the wall is host-launch-bound.
+>
+> ### #1 — resident bf16 weight mirror (removes ~90k launches/step, bit-exact)
+> `f32_to_bf16` re-converts the CONSTANT weights to bf16 on every one of the ~32
+> passes per step. Weights change once per step (after the optimizer), so converting
+> them once and reusing the bf16 copy across all passes is bit-identical (same
+> round-to-nearest, done fewer times). This is the known "resident bf16 mirror of
+> d_frontier_source, 1.46GB" item. It removes the single biggest launch source AND
+> 7.4s of GPU time. Verify at seq768 (deep checker, tolerance) + kloop_verify.
+> MEMORY: +1.46GB, and the seq2048 fused run is already ~3GB over the A6000 -- but
+> the A6000 is a dev proxy (H100 has 80GB), and this pairs with deleting the anchor
+> (-2.72GB) for a net -1.26GB. Do the anchor first.
+>
+> ### #2 — delete d_reduced_anchor (-2.72GB), enables #1 locally + unblocks K=5
+> Already scoped below. It holds 2.72GB to reorder one float add. Host-stage it
+> through the existing 36MB d_reduce_scratch during the 156-row merge (bit-exact,
+> ~0.25s/step of HtoD), OR recompute microstep 0's backward last (~1.1s/step).
+>
+> ### #3 — batch the elementwise / reduce launches
+> rmsnorm, residual_add, rotary, accum_add_div, scalar_mul are ~57k launches/step
+> combined for ~4s of GPU. Many are per-row or per-slice over the 156-row reduce and
+> the 24 layers; a grid-stride kernel covering more work per launch cuts the count.
+> Portable, bit-exact if the reduction order is preserved.
+>
+> Only after the launch count is down does more bf16 kernel work (attention_value
+> 13.9s, softmax 8.65s) convert to wall time at better than ~30%.
+
+
 > ### The device budget, resolved (2026-07-10). K=5 still does not fit.
 >
 > Real sizes, read off the failing `cuMemAlloc` requests (resolve the caller from the
