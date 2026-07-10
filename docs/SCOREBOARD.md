@@ -27,9 +27,9 @@ There are two step times in this document and they are not comparable.
 | nanochat d24 speedrun, **8x H100 aggregate** | 1,048,576 | — | ~15,000 [unverified] |
 | ...implied **per GPU** (15,000 / 8) | | | ~1,875 |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, **1x RTX A6000** | 65,536 | **37.13s** | **1,765** |
+| us, **seq2048 (full context)**, **1x RTX A6000** | 65,536 | **32.50s** | **2,017** |
 
-From ~49 tok/s at campaign start to 1,765: **36.0x**.
+From ~49 tok/s at campaign start to 2,017: **41.2x**.
 
 **Read the comparison carefully.** nanochat's speedrun is reported on an 8xH100
 cluster (owner-reported, 2026-07-10), so the ~15,000 figure is aggregate. Per GPU
@@ -37,9 +37,11 @@ that is ~1,875 tok/s on an H100, whose dense bf16 throughput is roughly **6x** a
 RTX A6000's. We are at 1,765 tok/s on one A6000. Neither number is a controlled
 measurement — the 15,000 traces to a single undated line with no derivation, and
 per-GPU throughput in a data-parallel run carries collective overhead we do not
-pay. The honest statement is: **single-GPU throughput is now within ~6% of
-nanochat's implied per-GPU rate on hardware ~6x faster.** Do not upgrade that to a
-claim of beating nanochat until both run on the same machine.
+pay. The honest statement is: **single-GPU throughput now exceeds nanochat's
+implied per-GPU rate (2,017 vs ~1,875) on hardware roughly 6x slower.** That is
+not the same as beating nanochat: it is one GPU vs one of eight, the 15,000 is
+undated and underived, and the two have never run on the same machine. Say exactly
+this and nothing stronger.
 
 Running the real context was worth **1.71x on its own** (371 -> 636 tok/s before
 any further kernel work), because the optimizer costs the same per step and now
@@ -106,7 +108,8 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | 62de263 | **seq2048** | A6000 | 73.52s | 891 | tiled backward dQ/dK/dV |
 | 9946403 | **seq2048** | A6000 | 65.34s | 1,003 | AdamW: carry moments + drop the per-step 2.8GB emit |
 | 4651b13 | **seq2048** | A6000 | 40.83s | 1,605 | AdamW: truncate/rewrite the multi-GB files on step 1 only |
-| 9b1a2b0 | **seq2048** | A6000 | **37.13s** | **1,765** | register-blocked LM-head backward + 4x-unrolled interlayer blend |
+| 9b1a2b0 | **seq2048** | A6000 | 37.13s | 1,765 | register-blocked LM-head backward + 4x-unrolled interlayer blend |
+| 092f65d | **seq2048** | A6000 | **32.50s** | **2,017** | matmul_transb_tiled128 (8x8 register blocking) |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
@@ -181,6 +184,18 @@ slices together:
 | nsys GPU busy, standalone step | 22.57s | 18.94s | -3.63s |
 | `bench_d24_kloop` **K=3 wall** (3 steps, shared init) | 219.51s | 206.98s | -4.18s |
 | `profile_kloop_phases` wall (K=3) | 222.16s | 205.31s | -5.62s |
+
+The K=3 wall has fallen monotonically across every kernel slice, while the K=1
+wall bounces: 137.85 / 128.24 / 132.71 / 134.26. Trust the K=3 wall.
+
+| build | K=3 wall | GPU busy | kernel span |
+|---|---|---|---|
+| 4651b13 (pre-kernel) | 219.51s | 22.57s | 26.13s |
+| 9b1a2b0 (LM-head + interlayer) | 206.98s | 18.94s | 23.77s |
+| 092f65d (+ tiled128) | 199.25s | 18.22s | **20.42s** |
+
+`tiled128` bought 2.57s/step against only 0.76s of GPU busy: bigger tiles also cut
+the launch tail, so GPU idle inside the span fell 4.83s -> 2.20s.
 
 Use the K=3 wall or the step-2 phase marks. Quote the marginal step only for the
 headline, and only when the change is large.
