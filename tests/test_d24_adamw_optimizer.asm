@@ -269,6 +269,7 @@ section .bss
     first_out_fd resq 1
     second_out_fd resq 1
     parameter_fd resq 1
+    out_open_flags resq 1
     gradient_fd resq 1
     checkpoint_fd resq 1
 %ifdef ADAMW_CARRIED_CHECKPOINT_BIN
@@ -369,7 +370,7 @@ extern muon_optimizer_entry
 
 %macro OPEN_STREAM_OUTPUT 2
     mov rdi, %1
-    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rsi, [out_open_flags]
     mov rdx, 420
     call sys_open
     cmp rax, 0
@@ -549,8 +550,20 @@ _start:
     mov [checkpoint_in_fd], rax
 %endif
 
+    ; O_TRUNC on the multi-GB outputs (parameter source 5.5GB, gradient 2.8GB,
+    ; checkpoint 13.9GB, three stream outputs) releases their extents. Under the
+    ; K-loop this entry runs every outer step, so truncate only on the first;
+    ; afterwards every byte is rewritten at the same offsets and the holes stay
+    ; holes.
+    mov qword [out_open_flags], O_WRONLY | O_CREAT | O_TRUNC
+%ifdef FUSE_KLOOP
+    cmp qword [kloop_step], 1
+    je .kloop_open_flags_done
+    mov qword [out_open_flags], O_WRONLY | O_CREAT
+.kloop_open_flags_done:
+%endif
     mov rdi, parameter_file
-    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rsi, [out_open_flags]
     mov rdx, 420
     call sys_open
     cmp rax, 0
@@ -559,7 +572,7 @@ _start:
     mov qword [max_parameter_end], 0
 
     mov rdi, gradient_file
-    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rsi, [out_open_flags]
     mov rdx, 420
     call sys_open
     cmp rax, 0
@@ -703,6 +716,12 @@ _start:
     mov rax, r10
     shl rax, 2
     mov [current_sample_bytes], rax
+%ifdef FUSE_KLOOP
+    ; the ~5.5GB parameter source is read only by .resident_init, which runs on
+    ; the first outer step; d_state carries the params from then on
+    cmp qword [kloop_step], 1
+    jne .chunk_param_source_done
+%endif
     mov rdi, [parameter_fd]
     lea rsi, [seed_param_in]
     mov rdx, [current_sample_bytes]
@@ -710,6 +729,7 @@ _start:
     call sys_pwrite
     cmp rax, [current_sample_bytes]
     jne fail
+.chunk_param_source_done:
 
     mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_KIND * 8]
     cmp rax, ADAMW_COVERAGE_FIXTURE
@@ -1040,7 +1060,7 @@ _start:
     mov [parameter_fd], rax
 
     mov rdi, checkpoint_out_file
-    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rsi, [out_open_flags]
     mov rdx, 420
     call sys_open
     cmp rax, 0
