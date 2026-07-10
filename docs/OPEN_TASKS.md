@@ -1335,10 +1335,20 @@ Ranked by *tractable* win, all bit-exact. Items 1 and 2 are DONE (144f41d,
    4x unrolled strided loop (same elements, same order, one fma chain) plus
    predicating block 1's dead `Successor` load and `div.full.f32` off. 1.72s ->
    **0.53s**. A wider grid would be far faster but changes the summation order.
-3. **`f32_to_bf16`: 1.44s / 59,507 launches.** Weights are constant within a step
-   but re-converted every pass. A resident bf16 mirror of `d_frontier_source`,
-   converted once per step, is bit-identical (same rounding, done once).
-   Expect ~0.7s. Note: do this for the GPU time, not the launch count.
+3. ~~`matmul_transb_tiled64`: 2.77s at 10.6 TFLOP/s (27% of f32 peak).~~ DONE
+   (092f65d). `matmul_transb_tiled128`: same 256 threads, 8x8 micro-tile over a
+   128x128 block tile, so 16 shared loads per 64 fma instead of 8 per 16. 2.77s ->
+   **2.01s** of GPU time but **2.57s/step of wall** -- bigger tiles also cut the
+   launch tail, GPU idle inside the span 4.83s -> 2.20s. Bit-exact (same k order,
+   bounded tail). All 20 sites swapped. NOTE: at seq512 (M=512) the 128-tile grid
+   is only 48 blocks on 84 SMs and it is ~1.2s SLOWER per process; if a small-M
+   profile ever matters, dispatch on M.
+4. **`f32_to_bf16`: 1.44s / 59,511 launches.** THE LAST BIT-EXACT ITEM. Weights are
+   constant within a step but re-converted every pass. Converting once per step is
+   bit-identical (same rounding). Blocker: `d_frontier_proj_weight_bf16` is a
+   single shared scratch that every site overwrites and the layer loop rebinds, so
+   a mirror needs per-slot storage for all 24 layers (~0.73GB). Expect ~0.7s. Do it
+   for the GPU time, not the launch count.
 
 **After 1 and 2, GPU busy on the standalone step is 22.57s -> 18.94s (-16%)** and
 the kernel span 26.13s -> 23.77s. Idle inside the span GREW, 3.56s -> 4.83s: we
@@ -1354,9 +1364,29 @@ non-pass marks unchanged to 0.001s, so the saving is real and lives in the passe
 bench marginal is only for headline numbers, and then only when the change is
 large.**
 
-`attention_value_f32_tiled` / `attention_scores_f32_tiled` are at ~18-20 TFLOP/s
-f32 (~50% of peak) and `softmax` is at ~834 GB/s (bandwidth-bound). Going faster
-means bf16 tensor cores, which changes numerics and breaks the byte-identity gate.
+### NEXT (user-approved 2026-07-10): attention onto bf16 tensor cores
+
+After the four slices above, attention is **46% of the remaining 18.22s of GPU
+busy**: `attention_value_f32_tiled` 2.90s, `attention_scores_f32_tiled` 2.04s,
+`softmax` 1.90s, `attention_backward_colreduce_f32_tiled` 0.65s, `softmax_backward`
+0.43s, `attention_value_backward_probs_f32_tiled` 0.30s, `attention_score_mask_backward_f32` 0.15s.
+The f32 tiled kernels already run at ~18-20 TFLOP/s (~50% of f32 peak) and
+`softmax` at ~834 GB/s (bandwidth-bound) — there is nothing left without changing
+the arithmetic. Worth ~6s/step.
+
+Scope:
+- `attention_scores` and `attention_value` are per-head matmuls (QK^T is NT,
+  P@V is NN). `matmul_transb_mma_tiled` covers NT; the NN shape needs the
+  `matmul_transb_backward_a_tiled64` layout on wmma.
+- A flash-style fused scores+softmax kills the [rows, rows, heads] f32 probs
+  buffer (~200MB of round-trip at seq2048), but online softmax changes the
+  summation order, and non-RACE builds checksum that buffer.
+- **The six seq512 hashes will change by design.** The gate is a
+  candidate-vs-baseline regression gate, not a correctness-vs-f32 gate, so it must
+  be re-baselined. Correctness comes from the Python deep checker at tolerance,
+  exactly as `D24_FRONTIER_BF16` already does (it floors frontier tolerances to
+  rtol 5e-3 / atol 5e-2). Verify at seq768 first, like #18 did.
+- Head dim is 64 and `token_rows` 2048, both %16, so wmma applies directly.
 
 NEXT, ranked at seq2048 by measured cost:
 1. ~~**BUILD THE 2-STAGED ADAMW GOLDEN.**~~ DONE. `kloop_verify` stages 7/7b/8
