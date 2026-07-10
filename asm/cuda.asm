@@ -225,7 +225,16 @@ cuda_ctx_synchronize:
     CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
 
 cuda_mem_free:
+%ifdef CUDA_LEAK_FREE
+    ; MEASUREMENT ONLY (never ship): cuMemFree is a context-wide sync point.
+    ; nsys says it costs 18.0s of host time per seq2048 step over 1,782 calls,
+    ; 3.28s of it with the GPU idle. Leaking bounds what a caching allocator
+    ; could recover, and shows whether the working set even fits without frees.
+    xor eax, eax
+    ret
+%else
     CUDA_CALL cuMemFree_v2, err_cuMemFree, len_cuMemFree
+%endif
 
 cuda_module_unload:
     CUDA_CALL cuModuleUnload, err_cuModuleUnload, len_cuModuleUnload
