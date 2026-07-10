@@ -26,9 +26,9 @@ There are two step times in this document and they are not comparable.
 |---|---|---|---|
 | nanochat equivalent, this class of GPU | 1,048,576 | — | ~15,000 [unverified] |
 | us, seq512, fused K-loop marginal step | 16,384 | 44.13s | 371 |
-| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **65.34s** | **1,003** |
+| us, **seq2048 (full context)**, fused K-loop marginal step | 65,536 | **40.83s** | **1,605** |
 
-From ~49 tok/s at campaign start to 1,003: **20.5x**. Roughly **15x to go** — but
+From ~49 tok/s at campaign start to 1,605: **32.8x**. Roughly **9x to go** — but
 the 15,000 figure has exactly one source, an undated estimate in OPEN_TASKS with
 no derivation. Treat it as a target, not a measurement, until someone runs
 nanochat on this GPU.
@@ -96,7 +96,8 @@ in-runtime reduce, resident AdamW, resident Muon, and the on-device promote.
 | 875b239 | **seq2048** | A6000 | 102.98s | 636 | first full context |
 | 3cff1bc | **seq2048** | A6000 | 90.45s | 724 | tiled backward dProbs |
 | 62de263 | **seq2048** | A6000 | 73.52s | 891 | tiled backward dQ/dK/dV |
-| 9946403 | **seq2048** | A6000 | **65.34s** | **1,003** | AdamW: carry moments + drop the per-step 2.8GB emit |
+| 9946403 | **seq2048** | A6000 | 65.34s | 1,003 | AdamW: carry moments + drop the per-step 2.8GB emit |
+| 4651b13 | **seq2048** | A6000 | **40.83s** | **1,605** | AdamW: truncate/rewrite the multi-GB files on step 1 only |
 
 ## Standalone runtime step (forward -> backward -> in-runtime reduce)
 
@@ -125,7 +126,37 @@ understates it** — rank targets at seq2048.
 
 Measured, not bounded: `tools/maddog/profile_kloop_phases.sh` with `K=3`, reading
 step 2. (Step 1 carries optimizer-state init; step 3 carries the 13.9GB checkpoint
-writeback, so its `PA` is 64.7s.)
+writeback and the final-step gradient emit, so its `PA`/`PS` are much larger.)
+
+At `4651b13` (seq2048, K=3, step 2), per-step marks in seconds:
+
+| mark | what it covers | step 2 |
+|---|---|---|
+| `Pp`/`Pw`/`Pb` x32 | the 32 forward/backward passes | ~35.5 |
+| `Pm` | grad means: 3 scalar_mul + ~516MB DtoH + 4 mean-file writes | 1.59 |
+| `Pa` | 156-row anchor merge (emit skipped on non-final steps) | 3.06 |
+| `PF` | reduce tail / queued-kernel drain | 5.70 |
+| `PR` | four grad-mean preads (page cache) | 0.14 |
+| `PS` | AdamW chunk source loop | 0.97 |
+| `PI` | AdamW ftruncate/close/reopen | **0.00** |
+| `PU` | `adamw_update` itself | 0.03 |
+| `PA` | AdamW tail | 0.14 |
+| `PM` | resident Muon + on-device promote | 4.14 |
+| marginal step | | **40.83** |
+
+The 32 forward/backward passes are now **~87%** of the step. Everything else adds
+to ~5.3s. Optimizer amortization is spent as a lever; the remaining work is in the
+passes themselves.
+
+**`PI` was 10.52s per step before `4651b13`** and is now paid once, on step 1.
+`adamw_fused_entry` re-ran on every outer step and each entry `O_TRUNC`d the 5.5GB
+parameter source, the 2.8GB gradient, the 13.9GB checkpoint and three multi-GB
+stream outputs, then pwrote the whole parameter source back. Under `FUSE_KLOOP`
+step 1 truncates and seeds; later steps reuse the extents. `PS` fell from 6.76s to
+0.97s for the same reason (the 5.5GB parameter pwrite is step-1 only). Verified:
+`kloop_verify` still reports `KLOOP VERIFIED` and `KLOOP ADAMW VERIFIED`.
+
+### Superseded (pre-4651b13) split, kept for the record
 
 | phase | seq2048, per step | share |
 |---|---|---|
