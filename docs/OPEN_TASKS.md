@@ -1364,6 +1364,43 @@ non-pass marks unchanged to 0.001s, so the saving is real and lives in the passe
 bench marginal is only for headline numbers, and then only when the change is
 large.**
 
+### LANDED: attention_scores_mma (d36ab04)
+
+`attention_scores_f32_tiled` 2.04s / 518us per call -> `attention_scores_mma`
+**0.88s / 234us per call** at seq2048 (2.3x). GPU busy 18.22s -> **16.25s**; kernel
+span 20.42s -> **18.08s**. The extra Q/K bf16 conversions raised `f32_to_bf16`'s
+launch count 59,511 -> 64,378 while its total time stayed 1.43s -- free, as
+predicted. Zero errors in the run; only 2 base-mode `attention_scores_f32_tiled`
+calls remain.
+
+Evidence of correctness:
+- `tests/test_attention_scores_mma.asm`: the causal/window mask agrees **exactly**
+  with the f32 kernel (130,560 entries; an entry is -inf in one iff in the other),
+  and the finite entries sit at **0.208 of the frontier tolerance budget** (numpy
+  allclose, rtol 5e-3 / atol 5e-2), with max abs error 1.10e-2 against a predicted
+  bf16 input-rounding scale of 1.35e-2.
+- The default bounded gate is still bit-exact (68.989494): base mode falls through
+  to the f32 kernel.
+
+**NOT yet done, and I claimed otherwise once — correcting it here.** I have *not*
+compared the training CE before and after. `d24_train_ce_loss_mean.bin` is not a
+bare f32 array: it is `"D24CELOS"` magic (8B) + count (u64) + rows (u64) + the
+value at **byte 24**. Reading `float32[0]` returns the magic reinterpreted
+(180.19635), which is identical across every run and proves nothing. Read byte 24.
+
+**Pre-existing red, NOT caused by the attention work.** Any `D24_FRONTIER_BF16`
+build at `nanochat_4080_local_gpt2_seq768` fails `check_d24_runtime_plan_skeleton.py`
+with `prefix mismatch got=[..., 114, 236912812] ref=[..., 116, 262078636]`.
+Reproduced with the attention wiring stashed. Every seq2048/seq512 harness sets
+`D24_SKIP_REFERENCE_CHECKS=1`, so **the bf16 frontier path has had no Python
+reference gate for some time**; its correctness rests on the seq512
+candidate-vs-baseline regression gate plus the standalone kernel tests. Fix this
+before the next bf16 slice, or the tolerance story has no end-to-end check.
+
+Remaining in this slice: `attention_value` (2.72s, P@V is NN -- needs the
+`matmul_transb_backward_a_tiled64` layout on wmma) and `softmax` (1.84s,
+bandwidth-bound; only a flash-style fusion removes it).
+
 ### NEXT (user-approved 2026-07-10): attention onto bf16 tensor cores
 
 After the four slices above, attention is **46% of the remaining 18.22s of GPU
