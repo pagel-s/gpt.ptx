@@ -41,7 +41,24 @@
 > so no device memory is added. Bit-exact: `kloop_verify` reports both
 > `KLOOP VERIFIED` and `KLOOP ADAMW VERIFIED`.
 >
-> **The wall-clock benefit is UNMEASURED.** The seq2048 fused K>=2 run now OOMs on
+> **Measured, partially.** K=3 wall 204.75s (pre-gather) -> 185.88s / 175.94s (two
+> runs at e4e39c3) = **6.3-9.6s/step**, against ~8.9s/step of `cuMemcpyDtoH` API time
+> predicted from the trace. The 9.9s spread between the two runs is the known noise.
+> **No tok/s figure yet:** the unbiased steady step needs `(t5 - t3)/2` and K=5 still
+> OOMs.
+>
+> **Memory peak, three findings.** (1) `d_reduced_anchor` (2.9GB) and
+> `d_reduce_scratch` were freed only at `kloop_reenter`, i.e. across BOTH optimizer
+> phases; freeing them at the merge (ec0c1cb) let Muon's ~10.5GB resident allocation
+> succeed -- and the *next* step's anchor re-allocation failed instead, which
+> measures the shortfall at ~one anchor, ~2.9GB. (2) `d_adamw_grad` (2.8GB) was
+> pinned from step 1 to the final step. It and the anchor never need to coexist, so
+> they now alternate (e4e39c3). K=3 fits; K=5 still does not. (3) The 10.5GB
+> requester is `muon_fused_entry.res_size_done + 21`, resolved from the caller return
+> address the `CUDA_CALL` error path prints -- `nasm` emits local labels into the
+> symbol table, so `nm` / gdb `info symbol` names the exact line. Use that, always.
+>
+> Superseded note: The seq2048 fused K>=2 run now OOMs on
 > the A6000 -- and it OOMs on the *pre-gather* commit too, whose runtime object is
 > byte-identical to one that ran fine an hour earlier. The run holds ~38.5GB and then
 > requests 10.5GB on a 49GB card, so it sits at ~100% and fails nondeterministically.
