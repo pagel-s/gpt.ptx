@@ -1374,6 +1374,33 @@ The f32 tiled kernels already run at ~18-20 TFLOP/s (~50% of f32 peak) and
 `softmax` at ~834 GB/s (bandwidth-bound) — there is nothing left without changing
 the arithmetic. Worth ~6s/step.
 
+**De-risked by measurement (`tests/bench_attention_shape.asm`, 4080).** The worry
+was that attention's reduction is short (`head_dim = 128`, vs 1536/6144 for the
+layer matmuls), so wmma might not pay. It does. At the exact scores shape
+2048 x 128 x 2048:
+
+| kernel | ns | vs tiled128 |
+|---|---|---|
+| `matmul_transb_tiled64` | 114,970 | 0.70x |
+| `matmul_transb_tiled128` | 80,985 | 1.00x |
+| `matmul_transb_mma_tiled` (bf16) | **21,006** | **3.86x** |
+
+(For contrast, at the layer shape 2048x1536x1536: tiled128 668us, mma 132us = 5.0x.)
+
+Sanity check on the model: 81.0us/head x 12 heads x ~0.5 (causal tile skip) = 486us,
+and `attention_scores_f32_tiled` measures 518us/call. The model holds, so bf16
+should take scores 2.04s -> ~0.5s and value 2.90s -> ~0.7s (value's reduction is
+`rows` = 2048, long, so it should do at least as well). Call it ~3.7s/step.
+
+**The binding design constraint.** `matmul_transb_mma_tiled` already satisfies the
+scores contract (M,N % 16 == 0; K % 64 == 0; head_dim 128 and rows 2048 qualify),
+so it could run the matmul as-is -- but the scale and the causal/window mask cannot
+be a separate elementwise pass. The scores buffer is 2048x2048x4x12 = **201MB**;
+one read+write pass over it at ~700GB/s costs ~575us, more than the 252us matmul.
+**Scale, mask and tile-skip must be fused into the kernel's store.** So: copy
+`matmul_transb_mma_tiled`, add the `-inf` mask + scale at the store and the
+masked-tile skip at the top, exactly as `attention_scores_f32_tiled` does today.
+
 Scope:
 - `attention_scores` and `attention_value` are per-head matmuls (QK^T is NT,
   P@V is NN). `matmul_transb_mma_tiled` covers NT; the NN shape needs the
