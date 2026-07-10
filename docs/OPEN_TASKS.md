@@ -1222,70 +1222,65 @@ Ruled out by code reading (sound):
   `current_param_offset`, `current_first_offset` AND `current_second_offset` from
   ckpt_1.
 
-### THE BETAS ARE PER GROUP. Two of my own analyses died on this.
+### THE BETAS ARE PER GROUP. Two analyses died on this. Read this first.
 `adamw_update` (ptx/kernels.ptx ~L4855) IS textbook: `m <- b1*m + (1-b1)*g`,
-`v <- b2*v + (1-b2)*g^2`, stored raw (not bias-corrected). The checkpoint layout
-IS three regions at the chunk plan's d_state offsets (the writeback pwrites at
-`current_{param,first,second}_offset`). Both confirmed by reading the code.
+`v <- b2*v + (1-b2)*g^2`, stored raw. The checkpoint IS three regions at the chunk
+plan's d_state offsets. But **`b1`/`b2` come from
+`optimizer_schedule[step][chunk.group]`**, and `CHUNK_GROUP` (chunk plan field 12)
+is not 0 for every chunk. **Chunk 0 is group 1: `b2 = 0.995`, not 0.96.** With
+group 0's betas a healthy checkpoint looks mathematically impossible and you will
+"prove" bugs that do not exist. `tools/check_adamw_moment_invariant.py` reads the
+group; use it. Exact invariants, from `m = v = 0`:
+  after 1 step   `m^2/v == (1-b1)^2/(1-b2)`
+  after 2 steps  `|m| <= sqrt((b1(1-b1))^2/(b2(1-b2)) + (1-b1)^2/(1-b2)) * sqrt(v)`
 
-But **`b1`/`b2` come from `optimizer_schedule[step][chunk.group]`**, and the chunk
-plan's `CHUNK_GROUP` (field 12) is NOT 0 for every chunk:
+## DIAGNOSED: the K-loop's step-1 AdamW consumes the WRONG gradient (26.13x)
+Everything below is measured on chunk 0 element 0 of the bounded profile.
 
-| group | b1 | b2 | 1-step `m^2/v` must be |
+**Ground truth.** A clean fused K=1 run's assembled gradient file
+(`d24_adamw_reduced_parameter_grads_f32.bin` at chunk 0's `CHUNK_GRAD_OFFSET`)
+reads `0.04293037`, and its checkpoint's `m = 0.00858607` satisfies
+`m = (1-b1)*g` and the 1-step invariant `m^2/v = 8.000006` (required 8.0000067)
+to 7 figures. `tools/maddog/probe_ckpt1_order_dependence.sh` confirms this
+checkpoint is **order-independent** (a K=1 run gives the same result whether or
+not a K=2 run preceded it), so ckpt_1 is a sound reference.
+
+**The two checkpoints, reproduced from first principles** (b1=0.8, b2=0.995,
+g1_true=0.04293037, g2=1.121762):
+
+| model | predicted m2 | predicted v2 | observed |
 |---|---|---|---|
-| 0 | 0.80 | 0.960 | 1.000000 |
-| **1** (chunk 0) | 0.80 | **0.995** | **8.000007** |
-| 2 | 0.80 | 0.995 | 8.000007 |
-| 3, 5 | 0.80 | 0.950 | 0.800000 |
-| 4 | 0.96 | 0.950 | 0.032000 |
+| staged = correct 2 steps | 0.23122126 | 0.006300919 | 0.23122138 / 0.00630092 |
+| K-loop = **both steps used g2** | 0.40383432 | 0.012552041 | 0.40383452 / 0.012552043 |
 
-With group 0's betas, chunk 0 looks mathematically impossible (`v2 >= 0.6*m2^2`
-violated by 2.3-2.8x on BOTH paths) and two separate "impossibility" conclusions
-follow, both wrong. With group 1's betas the observed `m^2/v = 8.000009` matches
-`8.000007` and the 2-step bound `3.6257` comfortably contains the observed
-`3.6045`. **Both checkpoints are internally consistent. Nothing is wrong with the
-moments.** `tools/check_adamw_moment_invariant.py` now reads the per-chunk group.
+Seven significant figures each. So the K-loop's step-1 AdamW consumed
+**g = 1.121762 instead of 0.04293037**, a factor of **26.130**.
 
-### What the corrected algebra says: step 1's GRADIENT diverged
-Solving `m2 = b1(1-b1)g1 + (1-b1)g2`, `v2 = b2(1-b2)g1^2 + (1-b2)g2^2` for chunk 0
-with group 1's betas:
+**Why nothing caught it.** After one zero-init step, `m_hat = g` and
+`sqrt(v_hat) = |g|`, so the update is `lr*(sign(g) + wd*p)` -- **independent of
+|g|**. A wrong step-1 gradient magnitude therefore leaves step-1's PARAMETERS
+correct and poisons only the MOMENTS. Step 2's forward, its reduced gradient, its
+four means and its assembled gradient are all byte-identical (stages 5b, 6, 7b all
+green). Only the checkpoint diverges, and until 2026-07-09 nothing compared it.
 
-| path | implied g1 | implied g2 |
-|---|---|---|
-| K-loop | **1.121758** | 1.121766 |
-| staged | **0.042931** | 1.121762 |
+**What is NOT the cause** (each checked):
+- Not the mean gradient files: written at runtime L16184-16187, BEFORE
+  `kloop_skip_emit` is set at L16203, so they are fresh on every step.
+- Not the AdamW per-step emit gate (9946403): the `cuMemcpyDtoD` that fills
+  `d_adamw_grad` sits AFTER `.chunk_gradient_emit_done` (asm L960-967) and always
+  runs.
+- Not stale/contaminated ckpt_1: the order-dependence probe is negative.
+- Not the moments themselves: both checkpoints satisfy the exact invariants.
+- Not the optimizer update, the schedule row, or the resident-block selection.
 
-`g2` agrees to 6 significant figures across the two paths — exactly as stage 5b
-and stage 6 (identical means, identical reduced gradient) predict. **`g1` does
-not.** So the two runs' step-2 inputs agree and their step-1 inputs do not: the
-divergence is in **step 1's AdamW gradient**, upstream of the update and of the
-moments. Note the K-loop's `g1 ~= g2`, as if it consumed the same gradient twice.
-
-ckpt_1 comes from stage 2 (a fused K=1 run); the K-loop's step-1 state comes from
-stage 1 (a fused K=2 run). Those should be the same step-1 computation. Things
-that differ between the two builds: `FUSE_KLOOP_STEPS` (1 vs 2), hence the
-per-step gradient emit gate added in 9946403 fires differently at step 1; and
-`FUSE_RESIDENT_STEPS` (1 vs 2), hence `D24_ADAMW_RESIDENT_STEPS` and
-`MUON_RESIDENT_STEPS`. Start there.
-
-### The gap stage 5b did NOT cover
-Stage 5b compares the four mean gradient FILES. But AdamW consumes
-`d24_adamw_reduced_parameter_grads_f32.bin` -- the **assembled** gradient in
-AdamW's own chunk layout, built by *different code* on each path (K-loop:
-on-device `d_adamw_grad` via dtod; staged: host element loops + HtoD + pwrite).
-**No harness has ever compared it.** The means are only its sources.
-
-New stage 7b does exactly that. Run it: if the assembled gradients differ while
-the means agree, the bug is in `.chunk_source_loop`, not in the update -- and the
-per-step emit gate added in 9946403 touched precisely that loop, so it is the
-first thing to re-examine.
-
-Also: `staged_adamw_ckpt1.bin` is now snapshotted before stage 7, because
-`build_test_d24_adamw_optimizer.sh` promotes its output over `$ACKPT` with `mv`
-and destroys the step-1 state the forensics need.
-
-Until stage 8 is green, the moment-carry fix (9946403) is NOT verified end to end,
-and stage 8 is the only thing in the repo that can see it.
+**Where to look.** The K=1 and K=2 builds differ only in `FUSE_KLOOP_STEPS` and
+`FUSE_RESIDENT_STEPS`. At K=1 the single step IS the final step; at K=2 step 1 is
+not. Find what the runtime or AdamW does differently on a NON-FINAL step that
+changes the step-1 AdamW gradient by 26.13x. Note 26.13 is not 32 (the microstep
+count), so it is not a missing mean division. The cheapest next probe: dump the
+first four floats of `d_adamw_grad` (or of the four mean buffers) at each K-loop
+step -- e.g. behind `FUSE_PROFILE` -- and compare step 1 of a K=2 run against a
+K=1 run.
 
 NEXT, ranked at seq2048 by measured cost:
 1. **The rest of AdamW's per-step file I/O (~15s/step).** Gate the ~2.8GB
