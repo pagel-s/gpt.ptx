@@ -1860,6 +1860,7 @@ section .bss
     kloop_gather_dim resq 1
     kloop_gather_rows resq 1
     kloop_gather_src resq 1
+    kloop_gather_dst resq 1
     cu_func_attention_value_tiled resq 1
     cu_func_softmax resq 1
     cu_func_attention_value resq 1
@@ -18703,14 +18704,43 @@ kloop_gather_value_embedding_rows:
     inc qword [kloop_ve_tok]
     jmp .tok
 .tok_checked:
-    ; lazily allocate the device gather scratch + index buffer (once)
+    ; Pick the gather destination. The fused K-loop at seq2048 runs with < 12.6MB of
+    ; device headroom -- allocating a seed-sized scratch here made a later 10.5GB
+    ; optimizer allocation fail. Under FUSE_RACE d_value_stream_seed_table already
+    ; exists (allocated at startup, before every large buffer) and is exactly
+    ; D24_LAYER_COUNT * seed_size with the same per-layer layout, so gather straight
+    ; into it and allocate nothing. Builds without FUSE_RACE (kloop_verify) have no
+    ; such table and plenty of headroom, so they fall back to a scratch buffer.
+    xor rax, rax
+%ifdef FUSE_RACE
+    mov rax, [d_value_stream_seed_table]
+%endif
+    test rax, rax
+    jz .gather_need_scratch
+    mov rax, [kloop_ve_row]
+    imul rax, KLOOP_ADAMW_ROW_BYTES
+    lea r10, [kloop_adamw_plan_in + rax]
+%ifdef FUSE_RACE
+    mov rax, [r10 + KLOOP_ADAMW_LAYER * 8]
+    imul rax, layer3_value_stream_seed_in_size
+    add rax, [d_value_stream_seed_table]
+%endif
+    mov [kloop_gather_dst], rax
+    jmp .gather_dst_ready
+.gather_need_scratch:
     cmp qword [d_gather_scratch], 0
-    jne .gather_bufs_ready
+    jne .gather_scratch_ready
     lea rdi, [d_gather_scratch]
     mov rsi, layer3_value_stream_seed_in_size
     call cuda_mem_alloc
     cmp qword [d_gather_scratch], 0
     je fail
+.gather_scratch_ready:
+    mov rax, [d_gather_scratch]
+    mov [kloop_gather_dst], rax
+.gather_dst_ready:
+    cmp qword [d_gather_idx], 0
+    jne .gather_bufs_ready
     lea rdi, [d_gather_idx]
     mov rsi, D24_BOUNDED_TOKEN_ROWS * 4
     call cuda_mem_alloc
@@ -18732,7 +18762,7 @@ kloop_gather_value_embedding_rows:
     add rax, [r10 + KLOOP_ADAMW_PARAM_OFF * 8]
     mov [kloop_gather_src], rax         ; src base, passed by reference
 
-    lea rax, [d_gather_scratch]
+    lea rax, [kloop_gather_dst]
     mov [kernel_args + 0 * 8], rax
     lea rax, [kloop_gather_src]
     mov [kernel_args + 1 * 8], rax
@@ -18768,7 +18798,7 @@ kloop_gather_value_embedding_rows:
     mov rdi, [r10 + KLOOP_ADAMW_LAYER * 8]
     imul rdi, layer3_value_stream_seed_in_size
     add rdi, [value_stream_carried_seed_ptr]
-    mov rsi, [d_gather_scratch]
+    mov rsi, [kloop_gather_dst]
     mov rdx, layer3_value_stream_seed_in_size
     call cuda_memcpy_dtoh
 .row_done:
