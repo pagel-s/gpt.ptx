@@ -36,7 +36,23 @@
 > `attention_scores_mma`) precisely because the wall is host-launch-bound.
 >
 > ### #1 — resident bf16 weight mirror (removes the weight half of f32_to_bf16, bit-exact)
-> **SLICE 1 LANDED + VERIFIED (827acae): forward Q/K/V projection.** seq512
+> **SLICES 1 + 2 LANDED + VERIFIED: ALL forward weight conversions resident.**
+> Slice 1 (827acae) forward Q/K/V projection; slice 2 (2691bc3) attn-output + MLP
+> fc + MLP proj. Both SEQ512_VERIFIED byte-identical + seq768 deep checker
+> (train_ce 911.827393) + base mode exact. The mirror fits at seq2048 K=3 (no OOM;
+> adds ~1.36GB).
+>
+> **Measured win: not yet clean.** Standalone seq2048 A/B (run_seq2048, back-to-back)
+> was 29.19s (pre-mirror abeb43a) -> 28.19s (slice 2) = -1.0s, but that is a single
+> run each, within the ~+-1s whole-process noise. The FUSED nsys f32_to_bf16 count
+> dropped 92,257 -> 34,874/step, BUT that trace is CONFOUNDED: matmul_transb_mma_tiled
+> (which the mirror does not touch) also fell 31,552 -> 18,074/step, so the two runs
+> have different pass structure (different gradient/schedule state after regen). Do a
+> clean apples-to-apples: nsys the fused K=3 at the pre-mirror commit with the SAME
+> gradient files, then diff. Until then the wall-time win is attributed-but-unproven
+> (forward-weight conversions are ~34% of f32_to_bf16 per the phase attribution).
+>
+> Original slice-1 note: seq512
 > SEQ512_VERIFIED byte-identical + seq768 deep checker (train_ce 911.827393) + base
 > mode exact. Convert each (layer,qkv) weight to bf16 once per outer step into a
 > resident per-slot mirror, reuse across the ~32 passes; a generation stamp bumped at
