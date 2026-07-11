@@ -36,8 +36,12 @@ global cuda_ctx_synchronize
 global cuda_mem_free
 global cuda_module_unload
 global cuda_ctx_destroy
+global cuda_launch_count
+global cuda_report_launches
 
 section .data
+    cuda_msg_launches db "LAUNCHES "
+    cuda_msg_launches_len equ $ - cuda_msg_launches
     err_cuInit db "cuInit failed: ", 0
     len_cuInit equ $ - err_cuInit
     err_cuDeviceGet db "cuDeviceGet failed: ", 0
@@ -76,6 +80,7 @@ section .data
     len_call_args equ $ - err_call_args
 
 section .bss
+    cuda_launch_count resq 1
     cuda_fail_site resq 1
     cuda_fail_args resq 3
 
@@ -163,6 +168,7 @@ cuda_memcpy_dtod:
     CUDA_CALL cuMemcpyDtoD_v2, err_cuMemcpyDtoD, len_cuMemcpyDtoD
 
 cuda_launch_kernel:
+    inc qword [cuda_launch_count]
     ; cuLaunchKernel takes 11 arguments!
     ; SysV ABI passes first 6 in RDI, RSI, RDX, RCX, R8, R9
     ; Remaining 5 are passed on the stack.
@@ -220,6 +226,15 @@ cuda_launch_kernel:
     mov rdi, 1
     mov rax, SYS_EXIT
     syscall
+
+cuda_report_launches:
+    ; print "LAUNCHES <n>\n" -- host-side count of cuLaunchKernel calls this run
+    mov rdi, cuda_msg_launches
+    mov rsi, cuda_msg_launches_len
+    call sys_print
+    mov rdi, [cuda_launch_count]
+    call print_uint
+    ret
 
 cuda_ctx_synchronize:
     CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize

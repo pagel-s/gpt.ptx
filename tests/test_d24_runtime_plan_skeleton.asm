@@ -2,6 +2,7 @@
 %include "cuda.inc"
 
 extern sys_exit
+extern cuda_report_launches
 extern sys_open
 extern sys_read
 extern sys_pread
@@ -16669,6 +16670,7 @@ generation_cleanup:
     WRITE_OUTPUT summary_file, summary_buf, SUMMARY_BYTES
     call commit_dataloader_cursor
 
+    call cuda_report_launches
     mov rdi, msg_ok
     mov rsi, msg_ok_len
     call sys_print
