@@ -14207,54 +14207,11 @@ run_backward_block:
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_ln1_count], rax
     mov [frontier_proj_weight_count], rax
+    ; attn-out backward_b inputs stay f32; f32both converts both in-kernel
+    mov r13, [backward_forward_plan_offset]
     lea rax, [BW_ACT4]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
     lea rax, [d_backward_ln2]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_weight_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_weight_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
-    mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_weight_bf16]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_output_weight]
     mov [kernel_args + 2 * 8], rax
@@ -14272,7 +14229,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_backward_b]
+    mov rdi, [cu_func_matmul_transb_mma_backward_b_f32both]
     push 0
     lea rax, [kernel_args]
     push rax
