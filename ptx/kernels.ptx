@@ -10299,6 +10299,16 @@ $L_avm_kloop:
     @%p1 bra $L_avm_kdone;
     setp.gt.u32 %p1, %r21, %r9; // whole chunk is in the future for every query row
     @%p1 bra $L_avm_kdone;
+    // window-before skip: chunk entirely before the earliest query row's left window.
+    // block-uniform (t0,i0,window), so every thread branches alike -> no bar divergence.
+    // Skipped columns have probs==0 post-softmax, so the result is unchanged.
+    add.u32 %r10, %r21, 63;    // chunk_last = t0 + 63
+    setp.ge.u32 %p1, %r10, %r5; // chunk_last >= i0 -> overlaps/after query rows: compute
+    @%p1 bra $L_avm_do_stage;
+    sub.u32 %r11, %r5, %r10;   // i0 - chunk_last  (chunk fully before i0)
+    setp.gt.u32 %p1, %r11, %r4; // (i0 - chunk_last) > window_left -> before window: skip
+    @%p1 bra $L_avm_next_chunk;
+$L_avm_do_stage:
 
     mov.u32 %r22, 0;            // rr = 0..3
 $L_avm_stage:
@@ -10478,6 +10488,7 @@ $L_avm_kk:
     bra $L_avm_kk;
 $L_avm_kk_done:
     bar.sync 0;
+$L_avm_next_chunk:
     add.s32 %r21, %r21, 64;
     bra $L_avm_kloop;
 
