@@ -38,6 +38,29 @@ There are two step times in this document and they are not comparable.
 > shrank as the AdamW I/O work landed, so even the *relative* gains they show are
 > distorted. Re-measure with `KS="1 3 5"` before quoting any of them.
 
+## Local 4080 launch-folding (2026-07-11, maddog down — payoff pending re-measure)
+
+While maddog is down, the launch-reduction campaign ran on the local RTX 4080 using
+the **seq768 deep checker** (`D24_FRONTIER_BF16=1`) as a byte/tolerance gate and its
+`LAUNCHES` counter. All per-pass f32_to_bf16 activation/grad conversions in the
+frontier training path were folded into the matmuls in-kernel (`_f32a` / `_f32both`
+/ `attention_scores_mma_f32qk`):
+
+| slice | seq768 LAUNCHES |
+|---|---|
+| weight mirror (start of session) | 6751 |
+| forward proj/attn-out/fc/mlp-proj f32a | 6474 |
+| attention_scores f32qk | 6378 |
+| backward_a f32a (×4) | 6306 |
+| backward_b f32both: mlp-proj / mlp-fc / attn-out / Q·K·V macro | 6282 / 6258 / 6234 / **6162** |
+
+train_ce 911.827393 unchanged throughout; base bit-exact 68.989494 at every slice.
+**Caveat:** seq768 uses rows=2, so its launch count is optimizer-dominated and is a
+weak proxy for seq2048 — these folds each delete a *per-token* conversion that
+dominates at seq2048 (the 92k `f32_to_bf16`), so the real payoff is larger than the
+-589 shown here and is **not measurable until maddog returns**. See
+[[the-step-is-launch-bound]].
+
 ## The machine
 
 maddog is **heterogeneous**. `nvidia-smi`:
