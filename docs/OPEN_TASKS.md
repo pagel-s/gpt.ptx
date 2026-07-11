@@ -47,7 +47,20 @@
 > Backward slices verified locally at seq768 (maddog down); seq512 byte-identity for
 > the backward + the clean fused launch-count measurement are PENDING maddog.
 >
-> **NEXT LEVER: activation conversions (~half of f32_to_bf16, task #5).** The weights
+> **ACTIVATION CONVERSIONS — forward done (local campaign, maddog down).** Approach A
+> (in-kernel conversion) validated + verified: matmul_transb_mma_tiled_f32a loads the
+> activation as f32 and converts to bf16 in smem staging (RTNE idiom, byte-identical).
+> ALL forward matmul activation conversions eliminated (proj + attn-out + MLP fc/proj).
+> seq768 launch counter: 6,751 (weight mirror) -> 6,474. Remaining conversions:
+> attention_scores Q/K and the backward grads (task #5, same pattern). A local
+> cuLaunchKernel counter (cuda_report_launches) now measures every change at seq768; the
+> seq2048 count + wall-time wait for maddog.
+>
+> Dead-end recorded: ln1-dedup (reuse Q's ln1 bf16 for K/V) broke the backward
+> (transition-scalar grad max_error=140) with the forward CE unchanged -- do NOT
+> skip/reuse activations; in-kernel f32a reorders nothing and is correct.
+>
+> Superseded next-lever note: The weights
 > are done; the remaining conversions are activations (change every pass). Kill the
 > launch either by (A) an in-kernel-converting matmul (f32 activation -> bf16 in smem
 > staging; surgical, keeps f32 storage) or (B) bf16-native producing kernels ("store
