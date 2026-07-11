@@ -61,6 +61,20 @@ dominates at seq2048 (the 92k `f32_to_bf16`), so the real payoff is larger than 
 -589 shown here and is **not measurable until maddog returns**. See
 [[the-step-is-launch-bound]].
 
+**GEMM kernel efficiency (4080, `build_test_mma_matmul.sh`, M1024·K768·N3072·200it).**
+The core is near peak, so it is NOT a rewrite target:
+
+| kernel | TFLOP/s | vs ~97 peak (FP32-accum) |
+|---|---|---|
+| `matmul_transb_mma_tiled` (fwd) | 79.0 | ~81% |
+| `matmul_transb_mma_backward_b_tiled` | 78.6 | ~81% |
+| `matmul_transb_mma_backward_a_tiled` | 62.6 | ~65% |
+| `matmul_transb` (f32 SCALAR) | 2.6 | the 30× cliff |
+
+The remaining kernel headroom is the 30× gap where the runtime falls back to the f32
+scalar path — moving those to bf16 (where shape %16 / correctness allow) beats tuning
+the already-near-peak mma. See memory `gemm-is-near-peak-dont-rewrite`.
+
 ## The machine
 
 maddog is **heterogeneous**. `nvidia-smi`:
