@@ -1164,6 +1164,7 @@ section .data
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
     matmul_transb_mma_backward_a_kernel_name db "matmul_transb_mma_backward_a_tiled", 0
+    matmul_transb_mma_backward_a_f32a_kernel_name db "matmul_transb_mma_backward_a_tiled_f32a", 0
     matmul_transb_mma_backward_b_kernel_name db "matmul_transb_mma_backward_b_tiled", 0
     ce_grad_kernel_name db "softmax_cross_entropy_grad", 0
     ce_loss_rows_kernel_name db "ce_loss_rows", 0
@@ -1896,6 +1897,7 @@ section .bss
     cu_func_matmul_transb_backward_a_tiled64 resq 1
     cu_func_matmul_transb_backward_b_tiled64 resq 1
     cu_func_matmul_transb_mma_backward_a resq 1
+    cu_func_matmul_transb_mma_backward_a_f32a resq 1
     cu_func_matmul_transb_mma_backward_b resq 1
     cu_func_ce_grad resq 1
     cu_func_ce_loss_rows resq 1
@@ -2889,32 +2891,11 @@ extern adamw_kloop_d_state
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_weight_count], rax
-    lea rax, %1
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; %1 (grad) stays f32; backward_a_f32a converts it in-kernel
     ; resident bf16 weight mirror (backward Q/K/V): reuse the forward proj mirror slot
     ; (layer*3 + qkv), already converted this step -> conversion launch removed.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    lea rax, %1
     mov [kernel_args + 0 * 8], rax
     mov r12, [backward_forward_index]
     lea rbx, [r12 + r12*2]
@@ -2937,7 +2918,7 @@ extern adamw_kloop_d_state
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_backward_a]
+    mov rdi, [cu_func_matmul_transb_mma_backward_a_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -6084,6 +6065,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_mma_backward_a]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_mma_backward_a_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_mma_backward_a_f32a]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_mma_backward_a_f32a_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_mma_backward_b]
     mov rsi, [cu_module]
@@ -13349,33 +13334,12 @@ run_backward_block:
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [frontier_proj_weight_count], rax
-    lea rax, [d_backward_res2]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; dRes2 (grad) stays f32; backward_a_f32a converts it in-kernel
     ; resident bf16 weight mirror (backward mlp-proj): the forward already converted
     ; this exact weight into mlpproj_weight_mirror[layer] this step (same generation,
     ; before the optimizer runs), so reuse that slot and drop the conversion launch.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    lea rax, [d_backward_res2]
     mov [kernel_args + 0 * 8], rax
     mov r12, [backward_forward_index]
     lea rax, [mlpproj_weight_mirror + r12*8]
@@ -13397,7 +13361,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_backward_a]
+    mov rdi, [cu_func_matmul_transb_mma_backward_a_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -13709,32 +13673,11 @@ run_backward_block:
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_weight_count], rax
-    lea rax, [d_backward_mlp_activation]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; d_backward_mlp_activation (grad) stays f32; backward_a_f32a converts it in-kernel
     ; resident bf16 weight mirror (backward mlp-fc): reuse the forward mirror slot for
     ; this layer (same weight, converted this step) -> conversion launch removed.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 0 * 8], rax
     mov r12, [backward_forward_index]
     lea rax, [fc_weight_mirror + r12*8]
@@ -13756,7 +13699,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_backward_a]
+    mov rdi, [cu_func_matmul_transb_mma_backward_a_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -14244,32 +14187,11 @@ run_backward_block:
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [frontier_proj_weight_count], rax
-    lea rax, [d_backward_ln2]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; d_backward_ln2 (grad) stays f32; backward_a_f32a converts it in-kernel
     ; resident bf16 weight mirror (backward attn-out): reuse the forward mirror slot for
     ; this layer (same weight, converted this step) -> conversion launch removed.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    lea rax, [d_backward_ln2]
     mov [kernel_args + 0 * 8], rax
     mov r12, [backward_forward_index]
     lea rax, [attnout_weight_mirror + r12*8]
@@ -14290,7 +14212,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_backward_a]
+    mov rdi, [cu_func_matmul_transb_mma_backward_a_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
