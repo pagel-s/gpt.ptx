@@ -1152,6 +1152,7 @@ section .data
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
     weight_mirror_gen dq 1
     attention_scores_mma_kernel_name db "attention_scores_mma", 0
+    attention_scores_mma_f32qk_kernel_name db "attention_scores_mma_f32qk", 0
     gather_rows_f32_kernel_name db "gather_rows_f32", 0
     matmul_transb_bf16_kernel_name db "matmul_transb_bf16", 0
     matmul_transb_mma_kernel_name db "matmul_transb_mma", 0
@@ -1857,6 +1858,7 @@ section .bss
     cu_func_attention_scores resq 1
     cu_func_attention_scores_tiled resq 1
     cu_func_attention_scores_mma resq 1
+    cu_func_attention_scores_mma_f32qk resq 1
     cu_func_gather_rows_f32 resq 1
     d_gather_scratch resq 1
     d_gather_idx resq 1
@@ -3493,86 +3495,16 @@ extern adamw_kloop_d_state
     ; tiled kernel below, keeping its bit-exact XOR gate intact.
     cmp qword [forward_projection_frontier_mode], 0
     je %%score_f32
-    cmp qword [d_frontier_score_q_bf16], 0
-    jne %%score_bufs_ready
-    lea rdi, [d_frontier_score_q_bf16]
-    mov rsi, FRONTIER_BF16_QK_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_frontier_score_q_bf16], 0
-    je fail
-    lea rdi, [d_frontier_score_k_bf16]
-    mov rsi, FRONTIER_BF16_QK_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_frontier_score_k_bf16], 0
-    je fail
-%%score_bufs_ready:
+    ; Q/K stay f32; attention_scores_mma_f32qk converts both in-kernel
+
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
-    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
-    imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
-    mov [frontier_score_qk_count], rax
-
-    ; Q -> bf16
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
     lea rax, [d_ptrs + r10]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_score_q_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_score_qk_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_score_qk_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
-
-    ; K -> bf16 (cuda_launch_kernel clobbers the cached plan registers)
-    mov r12, [forward_loop_index]
-    mov r13, r12
-    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
     lea rax, [d_ptrs + r11]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_score_k_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_score_qk_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_score_qk_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
-
-    mov r12, [forward_loop_index]
-    mov r13, r12
-    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
-    lea rax, [d_frontier_score_q_bf16]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_score_k_bf16]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_attention_scores]
     mov [kernel_args + 2 * 8], rax
@@ -3590,7 +3522,7 @@ extern adamw_kloop_d_state
     mov [kernel_args + 7 * 8], rax
 
     ; mma kernel: grid = (64-col tiles, 64-row tiles, heads), block = 128
-    mov rdi, [cu_func_attention_scores_mma]
+    mov rdi, [cu_func_attention_scores_mma_f32qk]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     add rsi, 63
     shr rsi, 6
@@ -6104,6 +6036,10 @@ _start:
     lea rdi, [cu_func_attention_scores_mma]
     mov rsi, [cu_module]
     lea rdx, [attention_scores_mma_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_scores_mma_f32qk]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_mma_f32qk_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_gather_rows_f32]
     mov rsi, [cu_module]
