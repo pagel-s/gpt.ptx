@@ -36,11 +36,24 @@
 > `attention_scores_mma`) precisely because the wall is host-launch-bound.
 >
 > ### #1 — resident bf16 weight mirror (removes the weight half of f32_to_bf16, bit-exact)
-> **SLICES 1 + 2 LANDED + VERIFIED: ALL forward weight conversions resident.**
-> Slice 1 (827acae) forward Q/K/V projection; slice 2 (2691bc3) attn-output + MLP
-> fc + MLP proj. Both SEQ512_VERIFIED byte-identical + seq768 deep checker
-> (train_ce 911.827393) + base mode exact. The mirror fits at seq2048 K=3 (no OOM;
-> adds ~1.36GB).
+> **WEIGHT MIRROR COMPLETE (forward + backward, all families).**
+> Slice 1 (827acae) forward Q/K/V proj; slice 2 (2691bc3) forward attn-out + MLP
+> fc/proj; slice 3 (backward, 2 commits) backward mlp-proj/fc/attn-out + Q/K/V all
+> REUSE the forward mirror slots (same weight, same generation, before the optimizer)
+> so backward adds zero memory. Every weight->bf16 conversion is now once per step,
+> reused across all passes -- removes the WEIGHT half of the 92k/step f32_to_bf16
+> (~46k). Forward slices are SEQ512_VERIFIED byte-identical; the whole mirror passes
+> seq768 deep checker (train_ce 911.827393) + base exact (68.989494); fits seq2048 K=3.
+> Backward slices verified locally at seq768 (maddog down); seq512 byte-identity for
+> the backward + the clean fused launch-count measurement are PENDING maddog.
+>
+> **NEXT LEVER: activation conversions (~half of f32_to_bf16, task #5).** The weights
+> are done; the remaining conversions are activations (change every pass). Kill the
+> launch either by (A) an in-kernel-converting matmul (f32 activation -> bf16 in smem
+> staging; surgical, keeps f32 storage) or (B) bf16-native producing kernels ("store
+> bf16 by default"). Recommend (A) first.
+>
+> Superseded slices-1+2 note:
 >
 > **Measured win: not yet clean.** Standalone seq2048 A/B (run_seq2048, back-to-back)
 > was 29.19s (pre-mirror abeb43a) -> 28.19s (slice 2) = -1.0s, but that is a single
