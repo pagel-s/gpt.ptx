@@ -14022,6 +14022,34 @@ run_backward_block:
     mov [kernel_args + 6 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
     mov [kernel_args + 7 * 8], rax
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je .frontier_bwval_f32
+    ; bf16 recompute: probs stay f32; attention_value_mma converts probs+V in-kernel.
+    ; grid = (hd/64, rows/64, heads), block 128. Matches the bf16 forward value so the
+    ; recomputed attention output is consistent with the (bf16) forward output.
+    mov rdi, [cu_func_attention_value_mma]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp .frontier_bwval_done
+.frontier_bwval_f32:
+%endif
     mov rdi, [cu_func_attention_value_tiled]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
     add rsi, 63
@@ -14041,6 +14069,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+.frontier_bwval_done:
+%endif
 %ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [BW_ACT4]
