@@ -75,6 +75,16 @@ The remaining kernel headroom is the 30× gap where the runtime falls back to th
 scalar path — moving those to bf16 (where shape %16 / correctness allow) beats tuning
 the already-near-peak mma. See memory `gemm-is-near-peak-dont-rewrite`.
 
+**Phase-3 win at the metal: `attention_value_mma` (bf16 wmma probs@V) landed
+2026-07-11.** The value aggregation (`attention_value_f32_tiled`, 13.87 GPU-s/K=3 at
+seq2048 — the top un-converted GPU-time kernel) now runs as hand-written bf16 wmma
+(`.row.row`, in-kernel f32→bf16 convert, window-before chunk skip) on the
+`D24_FRONTIER_BF16` forward + backward-recompute value sites. seq768 tolerance
+(train_ce 911.827332) + base bit-exact 68.989494. **1:1 kernel swap → no launch
+change; this is a GPU-time win, magnitude pending maddog** (WSL2 nsys unreliable;
+expect the scores-like 2.3–3.9× kernel speedup). Only `softmax` remains f32 in the
+attention block. See memory `bf16-attention-slice-plan`.
+
 ## The machine
 
 maddog is **heterogeneous**. `nvidia-smi`:
