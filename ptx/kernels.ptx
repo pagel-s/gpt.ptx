@@ -10194,6 +10194,339 @@ $L_ast_masked_tile:
 // fma(+0.0, v, acc) leaves a nonzero acc untouched. The one value this cannot
 // reproduce is a -0.0 accumulator, which needs every in-window V element of a
 // column to be exactly -0.0.
+// 15b-mma. tensor-core (wmma HMMA) bf16 attention value: Out[i][d] = sum_t Probs[i][t] * V[t][d].
+// Mirrors attention_scores_mma_f32qk (64x64 tile, 128 threads, 2x2 warps, f32->bf16
+// in-kernel conversion) but the contraction is over kv t (0..TokenRows) not head_dim,
+// so B (=V) is loaded .row (mma .row.row, no K^T transpose) with an asymmetric kk step
+// (A advances +32B along its kv columns, B advances +2304B along its kv rows). Probs are
+// already masked (0) post-softmax, so no scale/mask -- just a future-break on t0>i_hi.
+// CONTRACT: TokenRows % 64 == 0 (kv columns of a computed tile are always in range;
+// enforced by the caller's D24_FRONTIER_BF16 %64 guard). head_dim % 64 == 0 (tile).
+.visible .entry attention_value_mma(
+    .param .u64 Probs,
+    .param .u64 V,
+    .param .u64 Out,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 N,
+    .param .u32 WindowLeft
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<74>;
+    .reg .b32 %q<24>;
+    .reg .b64 %rd<20>;
+    .reg .f32 %f<40>;
+    // As[64][72] bf16 (9216B) then Bs[64][72] bf16 (9216B); after the k-loop the
+    // same 18432B holds the f32[64][64] output tile (16384B).
+    .shared .align 16 .b8 avm_buf[18432];
+
+    ld.param.u64 %rd1, [Probs];
+    ld.param.u64 %rd2, [V];
+    ld.param.u64 %rd3, [Out];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [WindowLeft];
+
+    mov.u32 %r5, %ctaid.y;
+    shl.b32 %r5, %r5, 6;        // i0 (query rows)
+    mov.u32 %r6, %ctaid.x;
+    shl.b32 %r6, %r6, 6;        // d0 (head-dim cols)
+    mov.u32 %r7, %ctaid.z;      // head
+
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_avm_ret;
+    setp.ge.u32 %p1, %r6, %r3;
+    @%p1 bra $L_avm_ret;
+
+    mov.u32 %r12, %tid.x;       // 0..127
+    shr.u32 %r13, %r12, 5;      // warp 0..3
+    shr.u32 %r14, %r13, 1;
+    shl.b32 %r14, %r14, 5;      // wm = (warp >> 1) * 32  (query M offset)
+    and.b32 %r15, %r13, 1;
+    shl.b32 %r15, %r15, 5;      // wn = (warp & 1) * 32    (head-dim N offset)
+    shr.u32 %r16, %r12, 3;      // lr = tid >> 3 (0..15)
+    and.b32 %r17, %r12, 7;      // lc = tid & 7
+    shl.b32 %r18, %r17, 4;      // lc * 16 bytes
+
+    mul.lo.u32 %r19, %r2, %r3;  // V/Out row stride = HeadCount * HeadDim
+    mul.lo.u32 %r20, %r7, %r3;  // V/Out head base  = head * HeadDim
+    mul.lo.u32 %r62, %r7, %r1;
+    mul.lo.u32 %r62, %r62, %r1; // Probs head base   = head * rows * rows
+
+    sub.u32 %r8, %r1, 1;
+    add.u32 %r9, %r5, 63;
+    min.u32 %r9, %r9, %r8;      // i_hi = min(i0+63, rows-1)
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mov.f32 %f4, 0f00000000;
+    mov.f32 %f5, 0f00000000;
+    mov.f32 %f6, 0f00000000;
+    mov.f32 %f7, 0f00000000;
+    mov.f32 %f8, 0f00000000;
+    mov.f32 %f9, 0f00000000;
+    mov.f32 %f10, 0f00000000;
+    mov.f32 %f11, 0f00000000;
+    mov.f32 %f12, 0f00000000;
+    mov.f32 %f13, 0f00000000;
+    mov.f32 %f14, 0f00000000;
+    mov.f32 %f15, 0f00000000;
+    mov.f32 %f16, 0f00000000;
+    mov.f32 %f17, 0f00000000;
+    mov.f32 %f18, 0f00000000;
+    mov.f32 %f19, 0f00000000;
+    mov.f32 %f20, 0f00000000;
+    mov.f32 %f21, 0f00000000;
+    mov.f32 %f22, 0f00000000;
+    mov.f32 %f23, 0f00000000;
+    mov.f32 %f24, 0f00000000;
+    mov.f32 %f25, 0f00000000;
+    mov.f32 %f26, 0f00000000;
+    mov.f32 %f27, 0f00000000;
+    mov.f32 %f28, 0f00000000;
+    mov.f32 %f29, 0f00000000;
+    mov.f32 %f30, 0f00000000;
+    mov.f32 %f31, 0f00000000;
+    mov.f32 %f32, 0f00000000;
+
+    mov.u32 %r21, 0;            // t0 (kv chunk start)
+$L_avm_kloop:
+    setp.ge.s32 %p1, %r21, %r1;
+    @%p1 bra $L_avm_kdone;
+    setp.gt.u32 %p1, %r21, %r9; // whole chunk is in the future for every query row
+    @%p1 bra $L_avm_kdone;
+
+    mov.u32 %r22, 0;            // rr = 0..3
+$L_avm_stage:
+    setp.ge.s32 %p1, %r22, 4;
+    @%p1 bra $L_avm_staged;
+    shl.b32 %r23, %r22, 4;
+    add.s32 %r23, %r23, %r16;   // r = lr + rr*16 (0..63)
+    mul.lo.s32 %r24, %r23, 144;
+    add.s32 %r24, %r24, %r18;   // shared dst = r*144 + lc*16
+    shl.b32 %r25, %r17, 3;      // lc * 8
+
+    // ---- A = Probs[am][t]: am = i0 + r (query row), cols t0 + lc*8 (kv)
+    add.s32 %r26, %r5, %r23;
+    setp.lt.s32 %p3, %r26, %r1;
+    mov.u32 %q1, 0; mov.u32 %q2, 0; mov.u32 %q3, 0; mov.u32 %q4, 0;
+    @!%p3 bra $L_avm_a_store;
+    mul.lo.s32 %r27, %r26, %r1; // am * rows
+    add.s32 %r27, %r27, %r62;   // + head*rows*rows
+    add.s32 %r27, %r27, %r21;   // + t0
+    add.s32 %r27, %r27, %r25;   // + lc*8
+    mul.wide.s32 %rd4, %r27, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.v4.u32 {%r64, %r65, %r66, %r67}, [%rd5];
+    ld.global.v4.u32 {%r68, %r69, %r70, %r71}, [%rd5+16];
+    shr.u32 %r72, %r64, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r64, %r64, 32767;
+    add.u32 %r64, %r64, %r72;
+    shr.u32 %r64, %r64, 16;
+    shr.u32 %r72, %r65, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r65, %r65, 32767;
+    add.u32 %r65, %r65, %r72;
+    shr.u32 %r65, %r65, 16;
+    shr.u32 %r72, %r66, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r66, %r66, 32767;
+    add.u32 %r66, %r66, %r72;
+    shr.u32 %r66, %r66, 16;
+    shr.u32 %r72, %r67, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r67, %r67, 32767;
+    add.u32 %r67, %r67, %r72;
+    shr.u32 %r67, %r67, 16;
+    shr.u32 %r72, %r68, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r68, %r68, 32767;
+    add.u32 %r68, %r68, %r72;
+    shr.u32 %r68, %r68, 16;
+    shr.u32 %r72, %r69, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r69, %r69, 32767;
+    add.u32 %r69, %r69, %r72;
+    shr.u32 %r69, %r69, 16;
+    shr.u32 %r72, %r70, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r70, %r70, 32767;
+    add.u32 %r70, %r70, %r72;
+    shr.u32 %r70, %r70, 16;
+    shr.u32 %r72, %r71, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r71, %r71, 32767;
+    add.u32 %r71, %r71, %r72;
+    shr.u32 %r71, %r71, 16;
+    shl.b32 %r72, %r65, 16;
+    or.b32 %q1, %r64, %r72;
+    shl.b32 %r72, %r67, 16;
+    or.b32 %q2, %r66, %r72;
+    shl.b32 %r72, %r69, 16;
+    or.b32 %q3, %r68, %r72;
+    shl.b32 %r72, %r71, 16;
+    or.b32 %q4, %r70, %r72;
+$L_avm_a_store:
+    mov.u32 %r28, avm_buf;
+    add.s32 %r28, %r28, %r24;
+    st.shared.v4.u32 [%r28], {%q1, %q2, %q3, %q4};
+
+    // ---- B = V[t][d]: t = t0 + r (kv row), cols d0 + lc*8 (head-dim)
+    add.s32 %r29, %r21, %r23;
+    setp.lt.s32 %p3, %r29, %r1;
+    mov.u32 %q1, 0; mov.u32 %q2, 0; mov.u32 %q3, 0; mov.u32 %q4, 0;
+    @!%p3 bra $L_avm_b_store;
+    mul.lo.s32 %r30, %r29, %r19; // t * (HeadCount*HeadDim)
+    add.s32 %r30, %r30, %r20;    // + head*HeadDim
+    add.s32 %r30, %r30, %r6;     // + d0
+    add.s32 %r30, %r30, %r25;    // + lc*8
+    mul.wide.s32 %rd6, %r30, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    ld.global.v4.u32 {%r64, %r65, %r66, %r67}, [%rd7];
+    ld.global.v4.u32 {%r68, %r69, %r70, %r71}, [%rd7+16];
+    shr.u32 %r72, %r64, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r64, %r64, 32767;
+    add.u32 %r64, %r64, %r72;
+    shr.u32 %r64, %r64, 16;
+    shr.u32 %r72, %r65, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r65, %r65, 32767;
+    add.u32 %r65, %r65, %r72;
+    shr.u32 %r65, %r65, 16;
+    shr.u32 %r72, %r66, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r66, %r66, 32767;
+    add.u32 %r66, %r66, %r72;
+    shr.u32 %r66, %r66, 16;
+    shr.u32 %r72, %r67, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r67, %r67, 32767;
+    add.u32 %r67, %r67, %r72;
+    shr.u32 %r67, %r67, 16;
+    shr.u32 %r72, %r68, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r68, %r68, 32767;
+    add.u32 %r68, %r68, %r72;
+    shr.u32 %r68, %r68, 16;
+    shr.u32 %r72, %r69, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r69, %r69, 32767;
+    add.u32 %r69, %r69, %r72;
+    shr.u32 %r69, %r69, 16;
+    shr.u32 %r72, %r70, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r70, %r70, 32767;
+    add.u32 %r70, %r70, %r72;
+    shr.u32 %r70, %r70, 16;
+    shr.u32 %r72, %r71, 16;
+    and.b32 %r72, %r72, 1;
+    add.u32 %r71, %r71, 32767;
+    add.u32 %r71, %r71, %r72;
+    shr.u32 %r71, %r71, 16;
+    shl.b32 %r72, %r65, 16;
+    or.b32 %q1, %r64, %r72;
+    shl.b32 %r72, %r67, 16;
+    or.b32 %q2, %r66, %r72;
+    shl.b32 %r72, %r69, 16;
+    or.b32 %q3, %r68, %r72;
+    shl.b32 %r72, %r71, 16;
+    or.b32 %q4, %r70, %r72;
+$L_avm_b_store:
+    mov.u32 %r31, avm_buf;
+    add.s32 %r31, %r31, 9216;
+    add.s32 %r31, %r31, %r24;
+    st.shared.v4.u32 [%r31], {%q1, %q2, %q3, %q4};
+    add.s32 %r22, %r22, 1;
+    bra $L_avm_stage;
+$L_avm_staged:
+    bar.sync 0;
+
+    mov.u32 %r32, avm_buf;
+    mul.lo.s32 %r33, %r14, 144;
+    add.s32 %r33, %r33, %r32;   // a0 base = As + wm*144
+    add.s32 %r34, %r33, 2304;   // a1 base (+16 query rows)
+    mov.u32 %r35, avm_buf;
+    add.s32 %r35, %r35, 9216;   // Bs base
+    shl.b32 %r36, %r15, 1;      // wn * 2 bytes (head-dim N offset)
+    add.s32 %r36, %r36, %r35;   // b0 base = Bs + wn*2
+    add.s32 %r37, %r36, 32;     // b1 base (+16 head-dim cols)
+    mov.u32 %r38, 0;            // kk = 0..3
+$L_avm_kk:
+    setp.ge.s32 %p1, %r38, 4;
+    @%p1 bra $L_avm_kk_done;
+    mul.lo.s32 %r39, %r38, 32;      // A k-offset (along kv columns)
+    mul.lo.s32 %r40, %r38, 2304;    // B k-offset (along kv rows)
+    add.s32 %r41, %r33, %r39;
+    add.s32 %r42, %r34, %r39;
+    add.s32 %r43, %r36, %r40;
+    add.s32 %r44, %r37, %r40;
+    wmma.load.a.sync.aligned.row.m16n16k16.shared.bf16 {%q5, %q6, %q7, %q8}, [%r41], 72;
+    wmma.load.a.sync.aligned.row.m16n16k16.shared.bf16 {%q9, %q10, %q11, %q12}, [%r42], 72;
+    wmma.load.b.sync.aligned.row.m16n16k16.shared.bf16 {%q13, %q14, %q15, %q16}, [%r43], 72;
+    wmma.load.b.sync.aligned.row.m16n16k16.shared.bf16 {%q17, %q18, %q19, %q20}, [%r44], 72;
+    wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8}, {%q5,%q6,%q7,%q8}, {%q13,%q14,%q15,%q16}, {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8};
+    wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f9,%f10,%f11,%f12,%f13,%f14,%f15,%f16}, {%q5,%q6,%q7,%q8}, {%q17,%q18,%q19,%q20}, {%f9,%f10,%f11,%f12,%f13,%f14,%f15,%f16};
+    wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f17,%f18,%f19,%f20,%f21,%f22,%f23,%f24}, {%q9,%q10,%q11,%q12}, {%q13,%q14,%q15,%q16}, {%f17,%f18,%f19,%f20,%f21,%f22,%f23,%f24};
+    wmma.mma.sync.aligned.row.row.m16n16k16.f32.bf16.bf16.f32 {%f25,%f26,%f27,%f28,%f29,%f30,%f31,%f32}, {%q9,%q10,%q11,%q12}, {%q17,%q18,%q19,%q20}, {%f25,%f26,%f27,%f28,%f29,%f30,%f31,%f32};
+    add.s32 %r38, %r38, 1;
+    bra $L_avm_kk;
+$L_avm_kk_done:
+    bar.sync 0;
+    add.s32 %r21, %r21, 64;
+    bra $L_avm_kloop;
+
+$L_avm_kdone:
+    // ---- land the 64x64 f32 tile in shared (row stride 64), reusing As|Bs
+    mov.u32 %r43, avm_buf;
+    mul.lo.s32 %r44, %r14, 256;     // wm * 64 floats * 4B
+    add.s32 %r44, %r44, %r43;
+    shl.b32 %r45, %r15, 2;          // wn * 4B
+    add.s32 %r44, %r44, %r45;       // &tile[wm][wn]
+    wmma.store.d.sync.aligned.row.m16n16k16.shared.f32 [%r44], {%f1,%f2,%f3,%f4,%f5,%f6,%f7,%f8}, 64;
+    add.s32 %r46, %r44, 64;
+    wmma.store.d.sync.aligned.row.m16n16k16.shared.f32 [%r46], {%f9,%f10,%f11,%f12,%f13,%f14,%f15,%f16}, 64;
+    add.s32 %r46, %r44, 4096;
+    wmma.store.d.sync.aligned.row.m16n16k16.shared.f32 [%r46], {%f17,%f18,%f19,%f20,%f21,%f22,%f23,%f24}, 64;
+    add.s32 %r46, %r46, 64;
+    wmma.store.d.sync.aligned.row.m16n16k16.shared.f32 [%r46], {%f25,%f26,%f27,%f28,%f29,%f30,%f31,%f32}, 64;
+    bar.sync 0;
+
+    // 128 threads write the 64x64 tile -> Out[i][head][d]; no scale, no mask.
+    mov.u32 %r48, %tid.x;
+$L_avm_out:
+    setp.ge.u32 %p1, %r48, 4096;
+    @%p1 bra $L_avm_ret;
+    shr.u32 %r49, %r48, 6;          // r (query)
+    and.b32 %r50, %r48, 63;         // c (head-dim)
+    add.u32 %r51, %r5, %r49;        // i
+    add.u32 %r52, %r6, %r50;        // d
+    setp.ge.u32 %p4, %r51, %r1;
+    @%p4 bra $L_avm_out_next;
+    setp.ge.u32 %p4, %r52, %r3;
+    @%p4 bra $L_avm_out_next;
+    mov.u32 %r54, avm_buf;
+    shl.b32 %r55, %r48, 2;
+    add.u32 %r54, %r54, %r55;
+    ld.shared.f32 %f34, [%r54];
+    mad.lo.u32 %r56, %r51, %r19, %r20;
+    add.u32 %r56, %r56, %r52;
+    mul.wide.u32 %rd8, %r56, 4;
+    add.s64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f34;
+$L_avm_out_next:
+    add.u32 %r48, %r48, 128;
+    bra $L_avm_out;
+
+$L_avm_ret:
+    ret;
+}
+
 .visible .entry attention_value_f32_tiled(
     .param .u64 Probs,
     .param .u64 V,

@@ -884,6 +884,9 @@ extern sys_print
 %if (D24_BOUNDED_TOKEN_ROWS % 16) != 0
 %error "D24_FRONTIER_BF16 requires token rows a multiple of 16 (wmma tile)"
 %endif
+%if (D24_BOUNDED_TOKEN_ROWS % 64) != 0
+%error "D24_FRONTIER_BF16 attention_value_mma requires token rows a multiple of 64 (kv contraction tile)"
+%endif
 %if (D24_HIDDEN_DIM % 16) != 0
 %error "D24_FRONTIER_BF16 requires model dim a multiple of 16 (wmma tile)"
 %endif
@@ -1131,6 +1134,7 @@ section .data
     attention_scores_kernel_name db "attention_scores_f32", 0
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled", 0
+    attention_value_mma_kernel_name db "attention_value_mma", 0
     softmax_kernel_name db "softmax", 0
     attention_value_kernel_name db "attention_value_f32", 0
     kv_cache_append_kernel_name db "kv_cache_append_f32", 0
@@ -1869,6 +1873,7 @@ section .bss
     kloop_gather_src resq 1
     kloop_gather_dst resq 1
     cu_func_attention_value_tiled resq 1
+    cu_func_attention_value_mma resq 1
     cu_func_softmax resq 1
     cu_func_attention_value resq 1
     cu_func_kv_cache_append resq 1
@@ -3620,6 +3625,33 @@ extern adamw_kloop_d_state
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
     mov [kernel_args + 7 * 8], rax
 
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je %%value_f32
+    ; mma kernel: Probs stay f32; attention_value_mma converts probs+V in-kernel.
+    ; grid = (64-wide head-dim chunks, 64-row tiles, heads), block = 128
+    mov rdi, [cu_func_attention_value_mma]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp %%value_done
+%%value_f32:
+%endif
     ; tiled kernel: grid = (64-wide head-dim chunks, 16-row tiles, heads), block = 256
     mov rdi, [cu_func_attention_value_tiled]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
@@ -3640,6 +3672,9 @@ extern adamw_kloop_d_state
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+%%value_done:
+%endif
 
 %ifndef FUSE_RACE
     mov r12, [forward_loop_index]
@@ -5898,6 +5933,10 @@ _start:
     lea rdi, [cu_func_attention_value_tiled]
     mov rsi, [cu_module]
     lea rdx, [attention_value_tiled_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_value_mma]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_mma_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_kv_cache_append]
     mov rsi, [cu_module]
