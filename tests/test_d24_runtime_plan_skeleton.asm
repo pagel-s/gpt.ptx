@@ -4120,38 +4120,14 @@ extern adamw_kloop_d_state
     mov [attnout_weight_mirror_gen + r12*8], rax
 %%attnout_wmirror_fresh:
     ; round the attention activation (d_ptrs+ATTN_OUTPUT_SLOT) to bf16
-    mov r12, [forward_loop_index]
-    mov r13, r12
-    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
-    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
-    lea rax, [d_ptrs + r10]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; attnout activation stays f32; matmul_transb_mma_tiled_f32a converts it in-kernel
     ; matmul_transb_mma(attn_bf16, weight_bf16, out) M=token_rows K=N=row_stride
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_PROJECTION_SLOT * 8]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
+    lea rax, [d_ptrs + r11]
     mov [kernel_args + 0 * 8], rax
     mov r12, [proj_wmirror_slot]
     lea rax, [attnout_weight_mirror + r12*8]
@@ -4172,7 +4148,7 @@ extern adamw_kloop_d_state
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_tiled]
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -4501,37 +4477,13 @@ extern adamw_kloop_d_state
     mov rax, [weight_mirror_gen]
     mov [fc_weight_mirror_gen + r12*8], rax
 %%fc_wmirror_fresh:
-    mov r12, [forward_loop_index]
-    mov r13, r12
-    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
-    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
-    lea rax, [d_ptrs + r10]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; fc activation stays f32; matmul_transb_mma_tiled_f32a converts it in-kernel
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
+    lea rax, [d_ptrs + r11]
     mov [kernel_args + 0 * 8], rax
     mov r12, [proj_wmirror_slot]
     lea rax, [fc_weight_mirror + r12*8]
@@ -4553,7 +4505,7 @@ extern adamw_kloop_d_state
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_tiled]
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -4763,37 +4715,13 @@ extern adamw_kloop_d_state
     mov rax, [weight_mirror_gen]
     mov [mlpproj_weight_mirror_gen + r12*8], rax
 %%mlpproj_wmirror_fresh:
-    mov r12, [forward_loop_index]
-    mov r13, r12
-    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
-    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
-    lea rax, [d_ptrs + r10]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; mlpproj activation stays f32; matmul_transb_mma_tiled_f32a converts it in-kernel
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
+    lea rax, [d_ptrs + r11]
     mov [kernel_args + 0 * 8], rax
     mov r12, [proj_wmirror_slot]
     lea rax, [mlpproj_weight_mirror + r12*8]
@@ -4815,7 +4743,7 @@ extern adamw_kloop_d_state
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_tiled]
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
