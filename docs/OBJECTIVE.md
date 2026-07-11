@@ -76,10 +76,23 @@ to target quality on nanochat's hardware class; compare wall-clock to its
 (everything before is a proxy). Once convergence is measurable, architecture /
 optimizer changes become legal levers to cut step count on top of the per-step win.
 
-## Named blocker
+## Current vehicle: the local RTX 4080 (16GB) — optimise it as hard as possible
 
-The final comparison needs **8×H100** (nanochat's benchmark hardware). maddog is a
-single A6000/Ada dev *proxy* and is currently down. Phases 1–3 are developable now
-(prove correctness + relative wins on the proxy); Phase 4 is gated on hardware we do
-not yet have. Optimize **portably** meanwhile — structural wins that carry to the
-target, never device-tuning.
+Right now the **only** available machine is the local WSL2 RTX 4080 (16GB). maddog
+(the A6000 proxy) is down, possibly for weeks; 8×H100 (the verdict hardware) we do
+not have. So **the active mode is: maximise what we can do on the 4080.**
+
+What the 4080 CAN do — the full Phase-1 launch-reduction campaign:
+- **seq768** (depth-12, `D24_FRONTIER_BF16=1`) — fits on 16GB, exercises the exact
+  bf16 fwd+bwd path; the deep checker verifies correctness at tolerance.
+- **bounded** (depth-24, 2 rows) — bit-exact base gate (`68.989494`).
+- **`cuda_report_launches`** — prints `LAUNCHES <n>`; measures every change's
+  launch-count effect locally, no nsys (unreliable on WSL2).
+
+What waits for other hardware: seq2048 memory/`(t5−t3)/2` tok/s (maddog), and the
+final wall-clock verdict vs nanochat (8×H100).
+
+**Rule while on the 4080: optimise PORTABLY.** Every win must be structural — fewer
+launches, less host stalling, less data movement, resident state, byte/tolerance
+verified — so it carries straight to the A6000 and H100. No device-tuning to the
+4080; it is a workbench, not the target.
