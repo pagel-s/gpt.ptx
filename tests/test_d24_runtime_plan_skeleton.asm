@@ -1156,6 +1156,7 @@ section .data
     matmul_transb_bf16_kernel_name db "matmul_transb_bf16", 0
     matmul_transb_mma_kernel_name db "matmul_transb_mma", 0
     matmul_transb_mma_tiled_kernel_name db "matmul_transb_mma_tiled", 0
+    matmul_transb_mma_tiled_f32a_kernel_name db "matmul_transb_mma_tiled_f32a", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
@@ -1886,6 +1887,7 @@ section .bss
     cu_func_matmul_transb_bf16 resq 1
     cu_func_matmul_transb_mma resq 1
     cu_func_matmul_transb_mma_tiled resq 1
+    cu_func_matmul_transb_mma_tiled_f32a resq 1
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a resq 1
     cu_func_matmul_transb_backward_b resq 1
@@ -3265,40 +3267,15 @@ extern adamw_kloop_d_state
     mov rax, [weight_mirror_gen]
     mov [proj_weight_mirror_gen + rbx*8], rax
 %%proj_wmirror_fresh:
-    ; round ln1 (d_ptrs+LN1_SLOT) to bf16
-    mov r12, [forward_loop_index]
-    mov r13, r12
-    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
-    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN1_SLOT * 8]
-    lea rax, [d_ptrs + r11]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_proj_ln1_bf16]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [frontier_proj_ln1_count]
-    mov [kernel_args + 2 * 8], rax
-    mov rsi, [frontier_proj_ln1_count]
-    add rsi, 255
-    shr rsi, 8
-    mov rdi, [cu_func_f32_to_bf16]
-    mov rdx, 1
-    mov rcx, 1
-    mov r8, 256
-    mov r9, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    ; ln1 stays f32; matmul_transb_mma_tiled_f32a converts it to bf16 in-kernel
     ; matmul_transb_mma(ln1_bf16 [M,K] , weight_bf16 [N,K] , out [M,N])
     ; M=token_rows, K=N=row_stride
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r14, [layer_forward_plan_in + r13 + %3 * 8]
-    lea rax, [d_frontier_proj_ln1_bf16]
+    mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN1_SLOT * 8]
+    lea rax, [d_ptrs + r11]
     mov [kernel_args + 0 * 8], rax
     mov rbx, [proj_wmirror_slot]
     lea rax, [proj_weight_mirror + rbx*8]
@@ -3319,7 +3296,7 @@ extern adamw_kloop_d_state
     mov rcx, 1
     mov r8, 128
     mov r9, 1
-    mov rdi, [cu_func_matmul_transb_mma_tiled]
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32a]
     push 0
     lea rax, [kernel_args]
     push rax
@@ -6215,6 +6192,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_mma_tiled]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_mma_tiled_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_mma_tiled_f32a]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_mma_tiled_f32a_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_f32_to_bf16]
     mov rsi, [cu_module]
