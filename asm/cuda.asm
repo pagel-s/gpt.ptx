@@ -16,6 +16,12 @@ extern cuCtxSynchronize
 extern cuMemFree_v2
 extern cuModuleUnload
 extern cuCtxDestroy_v2
+extern cuStreamCreate
+extern cuStreamBeginCapture_v2
+extern cuStreamEndCapture
+extern cuGraphInstantiateWithFlags
+extern cuGraphLaunch
+extern cuStreamSynchronize
 
 extern sys_print
 extern print_uint
@@ -40,6 +46,12 @@ global cuda_launch_count
 global cuda_report_launches
 global cuda_sync_count
 global cuda_report_syncs
+global cuda_stream_create
+global cuda_stream_begin_capture
+global cuda_stream_end_capture
+global cuda_graph_instantiate
+global cuda_graph_launch
+global cuda_stream_synchronize
 
 section .data
     cuda_msg_launches db "LAUNCHES "
@@ -78,6 +90,8 @@ section .data
     len_cuModuleUnload equ $ - err_cuModuleUnload
     err_cuCtxDestroy db "cuCtxDestroy failed: ", 0
     len_cuCtxDestroy equ $ - err_cuCtxDestroy
+    err_cuGraph db "cuda graph/stream op failed: ", 0
+    len_cuGraph equ $ - err_cuGraph
     err_call_site db "  caller return addr: ", 0
     len_call_site equ $ - err_call_site
     err_call_args db "  args rdi/rsi/rdx: ", 0
@@ -280,3 +294,29 @@ cuda_module_unload:
 
 cuda_ctx_destroy:
     CUDA_CALL cuCtxDestroy_v2, err_cuCtxDestroy, len_cuCtxDestroy
+
+; --- CUDA graph / stream-capture driver API (the launch-bound fix: record a launch
+; --- sequence once, replay it per step with a single host call). All CUresult-returning.
+; cuda_stream_create(CUstream *phStream=rdi, uint flags=rsi)
+cuda_stream_create:
+    CUDA_CALL cuStreamCreate, err_cuGraph, len_cuGraph
+
+; cuda_stream_begin_capture(CUstream hStream=rdi, CUstreamCaptureMode mode=rsi)
+cuda_stream_begin_capture:
+    CUDA_CALL cuStreamBeginCapture_v2, err_cuGraph, len_cuGraph
+
+; cuda_stream_end_capture(CUstream hStream=rdi, CUgraph *phGraph=rsi)
+cuda_stream_end_capture:
+    CUDA_CALL cuStreamEndCapture, err_cuGraph, len_cuGraph
+
+; cuda_graph_instantiate(CUgraphExec *phExec=rdi, CUgraph hGraph=rsi, uint64 flags=rdx)
+cuda_graph_instantiate:
+    CUDA_CALL cuGraphInstantiateWithFlags, err_cuGraph, len_cuGraph
+
+; cuda_graph_launch(CUgraphExec hExec=rdi, CUstream hStream=rsi)
+cuda_graph_launch:
+    CUDA_CALL cuGraphLaunch, err_cuGraph, len_cuGraph
+
+; cuda_stream_synchronize(CUstream hStream=rdi)
+cuda_stream_synchronize:
+    CUDA_CALL cuStreamSynchronize, err_cuGraph, len_cuGraph
