@@ -299,7 +299,7 @@ nasm_retry() {
 
 echo "Building ${BENCHMARK_PREFIX} runtime plan skeleton..."
 nasm_retry build/sys.o asm/sys.asm
-nasm_retry build/cuda.o asm/cuda.asm
+nasm_retry build/cuda.o asm/cuda.asm ${CUDA_ASM_DEFINES:-}
 nasm_retry "${RUNTIME_OBJ}" \
   -DBENCHMARK_PREFIX="${BENCHMARK_PREFIX}" \
   -DD24_LAYER_COUNT="${D24_LAYER_COUNT}" \

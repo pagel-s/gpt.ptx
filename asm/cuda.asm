@@ -252,6 +252,15 @@ cuda_report_syncs:
 
 cuda_ctx_synchronize:
     inc qword [cuda_sync_count]
+%ifdef D24_SKIP_KERNEL_SYNC
+    ; EXPERIMENT: every launch/copy goes on the null stream, which serializes them,
+    ; and cuMemcpyDtoH is a blocking call -- so an explicit cuCtxSynchronize between
+    ; kernels is redundant for correctness. Skip it to measure the sync overhead that
+    ; dominates the launch-bound step. (Execution errors then surface late, at the
+    ; next blocking copy; fine for a measurement build, gate off for debugging.)
+    xor eax, eax
+    ret
+%endif
     CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
 
 cuda_mem_free:
