@@ -3280,6 +3280,21 @@ $L_res_add_ret:
     ret;
 }
 
+// bench-only: dst[0] += 1.0f (single thread, block(1,1,1)). Proves a captured graph
+// REPLAYS each node with its args -- after R replays of a G-node graph, dst[0] == G*R.
+.visible .entry graph_probe_inc(
+    .param .u64 dst
+)
+{
+    .reg .b64 %rd<3>;
+    .reg .f32 %f<3>;
+    ld.param.u64 %rd1, [dst];
+    ld.global.f32 %f1, [%rd1];
+    add.f32 %f1, %f1, 0f3f800000;   // + 1.0
+    st.global.f32 [%rd1], %f1;
+    ret;
+}
+
 // 10. token + positional embeddings
 .visible .entry embedding(
     .param .u64 w_tok,

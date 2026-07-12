@@ -27,7 +27,11 @@ build_and_time() {
   FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$K \
     MUON_RESIDENT_STEPS=1 bash build/build_test_d24_muon_gate_optimizer.sh >/dev/null
   nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
-  nasm -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o
+  # CUDA_ASM_DEFINES lets the perf run opt into -DD24_SKIP_KERNEL_SYNC (drops the
+  # ~1-sync-per-launch overhead; proven bit-exact at base+seq768 locally). Default OFF:
+  # this bench has D24_SKIP_REFERENCE_CHECKS=1, so only enable it AFTER the maddog
+  # seq512 byte-identity harness confirms the fused path is byte-identical without syncs.
+  nasm -Iasm/ -f elf64 asm/cuda.asm ${CUDA_ASM_DEFINES:-} -o build/cuda.o
   ld build/sys.o build/cuda.o \
     build/test_d24_runtime_plan_skeleton_fusemuon.o \
     build/test_d24_adamw_optimizer.o build/test_d24_muon_gate_optimizer.o \
