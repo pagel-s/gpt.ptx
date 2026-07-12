@@ -38,10 +38,14 @@ global cuda_module_unload
 global cuda_ctx_destroy
 global cuda_launch_count
 global cuda_report_launches
+global cuda_sync_count
+global cuda_report_syncs
 
 section .data
     cuda_msg_launches db "LAUNCHES "
     cuda_msg_launches_len equ $ - cuda_msg_launches
+    cuda_msg_syncs db "SYNCS "
+    cuda_msg_syncs_len equ $ - cuda_msg_syncs
     err_cuInit db "cuInit failed: ", 0
     len_cuInit equ $ - err_cuInit
     err_cuDeviceGet db "cuDeviceGet failed: ", 0
@@ -81,6 +85,7 @@ section .data
 
 section .bss
     cuda_launch_count resq 1
+    cuda_sync_count resq 1
     cuda_fail_site resq 1
     cuda_fail_args resq 3
 
@@ -236,7 +241,17 @@ cuda_report_launches:
     call print_uint
     ret
 
+cuda_report_syncs:
+    ; print "SYNCS <n>\n" -- host-side count of cuCtxSynchronize calls this run
+    mov rdi, cuda_msg_syncs
+    mov rsi, cuda_msg_syncs_len
+    call sys_print
+    mov rdi, [cuda_sync_count]
+    call print_uint
+    ret
+
 cuda_ctx_synchronize:
+    inc qword [cuda_sync_count]
     CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
 
 cuda_mem_free:

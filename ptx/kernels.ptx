@@ -3274,6 +3274,12 @@ $L_res_add_ret:
     ret;
 }
 
+// bench-only: zero-work kernel to isolate per-launch host overhead (no args, no work).
+.visible .entry launch_noop()
+{
+    ret;
+}
+
 // 10. token + positional embeddings
 .visible .entry embedding(
     .param .u64 w_tok,

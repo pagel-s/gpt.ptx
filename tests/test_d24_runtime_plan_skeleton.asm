@@ -3,6 +3,7 @@
 
 extern sys_exit
 extern cuda_report_launches
+extern cuda_report_syncs
 extern sys_open
 extern sys_read
 extern sys_pread
@@ -16337,6 +16338,7 @@ generation_cleanup:
     call commit_dataloader_cursor
 
     call cuda_report_launches
+    call cuda_report_syncs
     mov rdi, msg_ok
     mov rsi, msg_ok_len
     call sys_print
