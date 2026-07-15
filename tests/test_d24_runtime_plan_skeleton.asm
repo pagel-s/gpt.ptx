@@ -1163,6 +1163,7 @@ section .data
     matmul_transb_mma_kernel_name db "matmul_transb_mma", 0
     matmul_transb_mma_tiled_kernel_name db "matmul_transb_mma_tiled", 0
     matmul_transb_mma_tiled_f32a_kernel_name db "matmul_transb_mma_tiled_f32a", 0
+    matmul_transb_mma_tiled_f32both_kernel_name db "matmul_transb_mma_tiled_f32both", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
@@ -1898,6 +1899,7 @@ section .bss
     cu_func_matmul_transb_mma resq 1
     cu_func_matmul_transb_mma_tiled resq 1
     cu_func_matmul_transb_mma_tiled_f32a resq 1
+    cu_func_matmul_transb_mma_tiled_f32both resq 1
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a resq 1
     cu_func_matmul_transb_backward_b resq 1
@@ -6034,6 +6036,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_mma_tiled_f32a]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_mma_tiled_f32a_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_mma_tiled_f32both]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_mma_tiled_f32both_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_f32_to_bf16]
     mov rsi, [cu_module]
@@ -13527,6 +13533,35 @@ run_backward_block:
     mov [kernel_args + 4 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je .recompute_f32b_0
+    ; bf16-frontier: recompute the projection with f32->bf16 in-kernel (matches the
+    ; bf16 forward, runs on tensor cores). grid = (ceil(N/64), ceil(M/64)), block 128.
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32both]
+    mov rsi, [kernel_args + 5 * 8]
+    mov rsi, [rsi]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [kernel_args + 3 * 8]
+    mov rdx, [rdx]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp .recompute_f32b_0_done
+.recompute_f32b_0:
+%endif
     mov rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
     add rsi, 7
@@ -13546,6 +13581,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+.recompute_f32b_0_done:
+%endif
 
     ; Convert d(MLP activation) to d(FC pre-activation) in place.
     mov r13, [backward_forward_plan_offset]
@@ -13935,6 +13973,35 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je .recompute_f32b_1
+    ; bf16-frontier: recompute the projection with f32->bf16 in-kernel (matches the
+    ; bf16 forward, runs on tensor cores). grid = (ceil(N/64), ceil(M/64)), block 128.
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32both]
+    mov rsi, [kernel_args + 5 * 8]
+    mov rsi, [rsi]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [kernel_args + 3 * 8]
+    mov rdx, [rdx]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp .recompute_f32b_1_done
+.recompute_f32b_1:
+%endif
     mov rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
     add rsi, 7
@@ -13954,6 +14021,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+.recompute_f32b_1_done:
+%endif
 
     mov r13, [backward_forward_plan_offset]
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
@@ -14548,6 +14618,35 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je .recompute_f32b_2
+    ; bf16-frontier: recompute the projection with f32->bf16 in-kernel (matches the
+    ; bf16 forward, runs on tensor cores). grid = (ceil(N/64), ceil(M/64)), block 128.
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32both]
+    mov rsi, [kernel_args + 5 * 8]
+    mov rsi, [rsi]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [kernel_args + 3 * 8]
+    mov rdx, [rdx]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp .recompute_f32b_2_done
+.recompute_f32b_2:
+%endif
     mov rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
     add rsi, 7
@@ -14567,6 +14666,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+.recompute_f32b_2_done:
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
@@ -14580,6 +14682,35 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je .recompute_f32b_3
+    ; bf16-frontier: recompute the projection with f32->bf16 in-kernel (matches the
+    ; bf16 forward, runs on tensor cores). grid = (ceil(N/64), ceil(M/64)), block 128.
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32both]
+    mov rsi, [kernel_args + 5 * 8]
+    mov rsi, [rsi]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [kernel_args + 3 * 8]
+    mov rdx, [rdx]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp .recompute_f32b_3_done
+.recompute_f32b_3:
+%endif
     mov rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
     add rsi, 7
@@ -14599,6 +14730,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+.recompute_f32b_3_done:
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [BW_ACT2]
@@ -14802,6 +14936,35 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je .recompute_f32b_4
+    ; bf16-frontier: recompute the projection with f32->bf16 in-kernel (matches the
+    ; bf16 forward, runs on tensor cores). grid = (ceil(N/64), ceil(M/64)), block 128.
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32both]
+    mov rsi, [kernel_args + 5 * 8]
+    mov rsi, [rsi]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [kernel_args + 3 * 8]
+    mov rdx, [rdx]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp .recompute_f32b_4_done
+.recompute_f32b_4:
+%endif
     mov rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
     add rsi, 7
@@ -14821,6 +14984,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+.recompute_f32b_4_done:
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
@@ -14834,6 +15000,35 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
     mov [kernel_args + 4 * 8], rax
     mov [kernel_args + 5 * 8], rax
+%if D24_FRONTIER_BF16
+    cmp qword [forward_projection_frontier_mode], 0
+    je .recompute_f32b_5
+    ; bf16-frontier: recompute the projection with f32->bf16 in-kernel (matches the
+    ; bf16 forward, runs on tensor cores). grid = (ceil(N/64), ceil(M/64)), block 128.
+    mov rdi, [cu_func_matmul_transb_mma_tiled_f32both]
+    mov rsi, [kernel_args + 5 * 8]
+    mov rsi, [rsi]
+    add rsi, 63
+    shr rsi, 6
+    mov rdx, [kernel_args + 3 * 8]
+    mov rdx, [rdx]
+    add rdx, 63
+    shr rdx, 6
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    jmp .recompute_f32b_5_done
+.recompute_f32b_5:
+%endif
     mov rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
     add rsi, 7
@@ -14853,6 +15048,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%if D24_FRONTIER_BF16
+.recompute_f32b_5_done:
+%endif
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [BW_ACT2]
