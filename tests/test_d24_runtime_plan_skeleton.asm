@@ -1137,7 +1137,6 @@ section .data
     attention_value_tiled_kernel_name db "attention_value_f32_tiled", 0
     attention_value_mma_kernel_name db "attention_value_mma", 0
     softmax_kernel_name db "softmax", 0
-    softmax_nomax_kernel_name db "softmax_nomax", 0
     attention_value_kernel_name db "attention_value_f32", 0
     kv_cache_append_kernel_name db "kv_cache_append_f32", 0
     kv_cache_decode_kernel_name db "kv_cache_decode_attention_f32", 0
@@ -1878,7 +1877,6 @@ section .bss
     cu_func_attention_value_tiled resq 1
     cu_func_attention_value_mma resq 1
     cu_func_softmax resq 1
-    cu_func_softmax_nomax resq 1
     cu_func_attention_value resq 1
     cu_func_kv_cache_append resq 1
     cu_func_kv_cache_decode resq 1
@@ -3557,17 +3555,7 @@ extern adamw_kloop_d_state
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
 
-%if D24_FRONTIER_BF16
-    cmp qword [forward_projection_frontier_mode], 0
-    je %%softmax_maxpass
-    mov rdi, [cu_func_softmax_nomax]
-    jmp %%softmax_ksel
-%%softmax_maxpass:
-%endif
     mov rdi, [cu_func_softmax]
-%if D24_FRONTIER_BF16
-%%softmax_ksel:
-%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -5940,10 +5928,6 @@ _start:
     lea rdi, [cu_func_softmax]
     mov rsi, [cu_module]
     lea rdx, [softmax_kernel_name]
-    call cuda_module_get_function
-    lea rdi, [cu_func_softmax_nomax]
-    mov rsi, [cu_module]
-    lea rdx, [softmax_nomax_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value]
     mov rsi, [cu_module]
