@@ -976,6 +976,36 @@ extern print_uint
     mov [kernel_args + 4 * 8], rax
     REDUCE_LAUNCH_1D cu_func_scale_accum
 %endmacro
+; microstep-0's deferred (highest-ordinal) contribution for one slice: compute
+; scratch = grad*scale/divisor (same math the device anchor used), then dtoh it to
+; the HOST anchor at reduce_dst_offset. No 2.72GB device anchor -> it never coexists
+; with Muon's ~10.5GB resident state during the seq2048 K-loop (the OOM cause). The
+; 156-row merge stages each row back through this same 36MB scratch. Caller sets
+; reduce_grad_ptr, reduce_dst_offset, reduce_value_count, reduce_scale_bits, reduce_divisor.
+%macro ANCHOR_STAGE_TO_HOST 0
+    mov rdi, [d_reduce_scratch]
+    xor rsi, rsi
+    mov rdx, [reduce_value_count]
+    shl rdx, 2
+    call cuda_mem_set_d8
+    lea rax, [d_reduce_scratch]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 4 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_scale_accum
+    mov rdi, [h_reduced_anchor]
+    add rdi, [reduce_dst_offset]
+    mov rsi, [d_reduce_scratch]
+    mov rdx, [reduce_value_count]
+    shl rdx, 2
+    call cuda_memcpy_dtoh
+%endmacro
 %endif
 
 ; Shared bf16 scratch is sized for the LARGEST frontier GEMM operand: the MLP
@@ -2088,7 +2118,8 @@ section .bss
     cu_func_accum resq 1
     cu_func_scale_accum resq 1
     d_reduced resq 1            ; main accumulator (ordinals 0..N-2), full grad size
-    d_reduced_anchor resq 1     ; deferred highest-ordinal (anchor) contribution
+    d_reduced_anchor resq 1     ; (legacy device anchor slot; unused, host-staged now)
+    h_reduced_anchor resq 1     ; HOST-staged anchor (microstep-0 deferred contribution)
     d_reduce_scratch resq 1     ; scaled-slice scratch (>= largest param row bytes)
     reduce_total_bytes resq 1   ; full reduced-grad byte span (max off+bytecount)
     reduce_fd resq 1
@@ -2819,25 +2850,26 @@ extern adamw_kloop_d_state
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1: fold this slice into the on-device reduced gradient with the
     ; SAME kernels/scale/divisor as the file reducer. The highest-ordinal
-    ; contribution (produced first, at train_microstep 0) is deferred into
-    ; d_reduced_anchor and merged LAST so accumulation order matches the
-    ; reducer's ordinal order for bit-identical output.
+    ; contribution (produced first, at train_microstep 0) is deferred into the
+    ; HOST-staged anchor and merged LAST so accumulation order matches the
+    ; reducer's ordinal order for bit-identical output (no 2.72GB device anchor).
     cmp qword [d_reduced], 0
     je %%reduce_skip
     mov rax, [%1]
     mov [reduce_grad_ptr], rax
-    mov rax, [d_reduced]
-    cmp qword [train_microstep], 0
-    jne %%reduce_base_ready
-    mov rax, [d_reduced_anchor]
-%%reduce_base_ready:
-    mov [reduce_dst_base], rax
     mov r10, r15
     imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
     mov [reduce_dst_offset], rax
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
     mov [reduce_value_count], rax
+    cmp qword [train_microstep], 0
+    jne %%reduce_to_device
+    ANCHOR_STAGE_TO_HOST
+    jmp %%reduce_skip
+%%reduce_to_device:
+    mov rax, [d_reduced]
+    mov [reduce_dst_base], rax
     REDUCE_ACCUMULATE_SLICE
 %%reduce_skip:
 %endif
@@ -12822,21 +12854,28 @@ generation_reforward:
     call cuda_mem_alloc
     cmp qword [d_reduced], 0
     je fail
-    lea rdi, [d_reduced_anchor]
+    ; host-staged anchor: microstep-0's deferred contribution lives in HOST memory,
+    ; never a 2.72GB device buffer that coexists with Muon's ~10.5GB resident state
+    ; (that coexistence OOM'd the seq2048 K-loop). mmap'd ONCE; rewritten each step.
+    cmp qword [h_reduced_anchor], 0
+    jne .reduce_h_anchor_ready
+    xor rdi, rdi
     mov rsi, [reduce_total_bytes]
-    call cuda_mem_alloc
-    cmp qword [d_reduced_anchor], 0
-    je fail
+    mov rdx, PROT_READ | PROT_WRITE
+    mov rcx, MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9, r9
+    call sys_mmap
+    test rax, rax
+    js fail
+    mov [h_reduced_anchor], rax
+.reduce_h_anchor_ready:
     lea rdi, [d_reduce_scratch]
     mov rsi, FRONTIER_STREAM_MAX_BYTES
     call cuda_mem_alloc
     cmp qword [d_reduce_scratch], 0
     je fail
     mov rdi, [d_reduced]
-    xor rsi, rsi
-    mov rdx, [reduce_total_bytes]
-    call cuda_mem_set_d8
-    mov rdi, [d_reduced_anchor]
     xor rsi, rsi
     mov rdx, [reduce_total_bytes]
     call cuda_mem_set_d8
@@ -16333,12 +16372,19 @@ backward_block_complete:
     mov [reduce_dst_offset], rax
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
     mov [reduce_value_count], rax
-    ; d_reduced[off..] += d_reduced_anchor[off..] / 1  (/1.0 is exact -> single add)
+    ; d_reduced[off..] += h_reduced_anchor[off..] / 1. The anchor lives on the HOST;
+    ; stage this row back through the 36MB scratch, then the same accum folds it in
+    ; LAST (/1.0 is exact -> single add). Byte-identical to the old device anchor.
+    mov rdi, [d_reduce_scratch]
+    mov rsi, [h_reduced_anchor]
+    add rsi, [reduce_dst_offset]
+    mov rdx, [reduce_value_count]
+    shl rdx, 2
+    call cuda_memcpy_htod
     mov rax, [d_reduced]
     add rax, [reduce_dst_offset]
     mov [reduce_dst_ptr], rax
-    mov rax, [d_reduced_anchor]
-    add rax, [reduce_dst_offset]
+    mov rax, [d_reduce_scratch]
     mov [reduce_grad_ptr], rax
     mov qword [reduce_divisor], 1
     lea rax, [reduce_dst_ptr]
@@ -16391,15 +16437,12 @@ backward_block_complete:
 %ifdef FUSE_KLOOP
 .kloop_emit_closed:
 %endif
-    ; The anchor is dead the moment the merge loop above folded it into d_reduced,
-    ; and the stream scratch is dead with it. They used to live until kloop_reenter,
-    ; i.e. across BOTH optimizer phases -- so muon_fused_entry's ~10.5GB resident
-    ; state allocation happened with 2.9GB + 36MB of corpses still held. The seq2048
-    ; fused run sits at ~100% of the A6000's 49,140MiB, so that is the difference
-    ; between running and CUDA_ERROR_OUT_OF_MEMORY. Only d_reduced itself is still
-    ; needed: AdamW assembles its gradient from it and Muon consumes it as
-    ; fuse_grad_devptr. The next step's reduce setup re-allocates and re-zeroes both.
-    FREE_DEVICE_PTR d_reduced_anchor
+    ; The scratch is dead the moment the merge loop above folded the host anchor into
+    ; d_reduced. The anchor is now HOST memory (no device buffer to free), so unlike
+    ; before there is no 2.72GB corpse held across BOTH optimizer phases while
+    ; muon_fused_entry allocates its ~10.5GB resident state -- that coexistence was
+    ; the seq2048 CUDA_ERROR_OUT_OF_MEMORY. Only d_reduced itself is still needed:
+    ; AdamW assembles its gradient from it and Muon consumes it as fuse_grad_devptr.
     FREE_DEVICE_PTR d_reduce_scratch
 %ifdef FUSE_MUON
     ; Phase 3 S3 Slice 2: instead of freeing d_reduced + tearing down, keep the
