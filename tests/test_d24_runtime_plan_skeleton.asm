@@ -14,6 +14,7 @@ extern sys_lseek
 extern sys_mmap
 extern sys_munmap
 extern sys_print
+extern print_uint
 
 ; Benchmark prefix is a build-time model selection (-DBENCHMARK_PREFIX=...);
 ; schedule/seed input paths are derived from it instead of rewriting this source.
@@ -1654,6 +1655,11 @@ section .data
     reduce_scale_accum_kernel_name db "scale_accum_f32", 0
 %endif
     train_ce_mean_output_file db "tests/benchmark_schedule/d24_train_ce_loss_mean.bin", 0
+%ifdef FUSE_KLOOP_LOSS_TRACE
+    kloop_loss_msg db "KLOOP_STEP_CE_x1e6 "
+    kloop_loss_msg_len equ $ - kloop_loss_msg
+    kloop_loss_scale dd 1000000.0
+%endif
     lean_marker_file db "tests/benchmark_schedule/d24_lean_mode.marker", 0
     backward_x0_mean_output_file db "tests/benchmark_schedule/d24_frontier_backward_x0_mean_f32.bin", 0
     transition_scalars_mean_output_file db "tests/benchmark_schedule/d24_frontier_backward_all_transition_scalars_mean_f32.bin", 0
@@ -16181,6 +16187,16 @@ backward_block_complete:
     mov [ce_loss_record + 16], rax
     mov dword [ce_loss_record + 28], 0
     WRITE_OUTPUT_KEEP train_ce_mean_output_file, ce_loss_record, CE_LOSS_RECORD_BYTES
+%ifdef FUSE_KLOOP_LOSS_TRACE
+    ; per-step training-loss trace (print-only; gated out of every verified build)
+    lea rdi, [kloop_loss_msg]
+    mov rsi, kloop_loss_msg_len
+    call sys_print
+    movss xmm0, [ce_loss_record + 24]
+    mulss xmm0, [kloop_loss_scale]
+    cvttss2si rdi, xmm0
+    call print_uint
+%endif
     ; AdamW-side mean gradients over all microsteps
     cmp qword [train_microstep_count], 1
     je .adamw_mean_done

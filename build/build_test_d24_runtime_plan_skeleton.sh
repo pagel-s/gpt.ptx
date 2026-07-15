@@ -56,6 +56,10 @@ PY
     # diagnostic: dump step-2 head-end host params at the loop re-entry
     FUSE_DEFINES+=("-DFUSE_KLOOP_DUMP")
   fi
+  if [ "${FUSE_KLOOP_LOSS_TRACE:-0}" = "1" ]; then
+    # print per-step train CE (x1e6) to stdout; convergence trace only
+    FUSE_DEFINES+=("-DFUSE_KLOOP_LOSS_TRACE")
+  fi
   BF16_SUFFIX="${BF16_SUFFIX}_kloop"
 fi
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
