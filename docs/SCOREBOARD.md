@@ -143,9 +143,15 @@ a full-second-moment slot the resident optimizer never touches.
 **Combined: both optimizer d_states packed = -10.3 GiB resident (Muon -5.25 + AdamW -5.06),
 both byte-verified.** seq2048 is now well off the 48GB ceiling.
 
-**Remaining deep-audit item:**
-- **Param duplication (~2.53 GiB):** matrix params live in BOTH Muon `d_state` and the
-  runtime `d_frontier_source` (promote dtod-syncs them). Removable with in-place update.
+- **Muon param DEDUP (LANDED, commit 54663f0):** matrix params were in BOTH Muon `d_state`
+  and the runtime `d_frontier_source` (promote-synced). In the FUSE_KLOOP path, Muon's param
+  slot now points straight at `d_frontier_source` (in-place cautious update), so `d_state` is
+  momentum+factsec only (**−2.53 GiB more**), the promote copy is gone, and there's no dup.
+  **Muon checkpoint byte-identical** (K=1 fused, sha edef2e45).
+
+**Total seq2048 memory reclaimed this session: ~15.6 GiB** (anchor host-stage −2.72, Muon
+pack −5.25, AdamW pack −5.06, param dedup −2.53). Muon d_state 10.5 -> ~2.53 GiB; AdamW
+d_state 12.94 -> 7.88 GiB. seq2048 K=5 fits with large headroom.
 
 ## Phase 4 (the verdict / convergence) — directional state, 2026-07-15
 
