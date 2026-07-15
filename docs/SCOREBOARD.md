@@ -133,10 +133,17 @@ a full-second-moment slot the resident optimizer never touches.
   no OOM) — unblocks the unbiased `(t5-t3)/2` throughput number.
 - Earlier same-day: host-staged the reduce anchor (-2.72 GiB device, byte-verified).
 
-**Deep-audit findings (same artifact, ready to apply the template):**
-- **AdamW `d_state` has the identical gap:** span 12.94 GiB, content 7.875 GiB, **5.06 GiB
-  gap** (reserved gradient slot). Allocated resident in the fused kloop (`adamw_kloop_d_state`,
-  test_d24_adamw_optimizer.asm ~L1408). Same pack fix => ~5 GiB more headroom.
+- **AdamW `d_state` PACKED (LANDED, commit 1dffb3e):** same artifact, 12.94 -> 7.88 GiB
+  (reclaimed 5.06 GiB). Its gaps are INTERNAL (grad offset == param offset -> interleaved
+  reserved slots), so a block shift won't work; packed via a generic per-chunk compaction
+  (`ADAMW_PACK_OFF`: each region's packed offset = bytes of all chunk regions below it).
+  **AdamW checkpoint byte-identical** (K=1 fused, baseline==packed, sha d72dbfb0). File
+  writeback + ftruncate keep the checkpoint offsets.
+
+**Combined: both optimizer d_states packed = -10.3 GiB resident (Muon -5.25 + AdamW -5.06),
+both byte-verified.** seq2048 is now well off the 48GB ceiling.
+
+**Remaining deep-audit item:**
 - **Param duplication (~2.53 GiB):** matrix params live in BOTH Muon `d_state` and the
   runtime `d_frontier_source` (promote dtod-syncs them). Removable with in-place update.
 
