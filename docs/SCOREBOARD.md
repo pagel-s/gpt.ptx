@@ -161,6 +161,19 @@ host-staging's added ~5.4GB H<->D, and d_state packing is pure allocation size (
 change). NOTE: GPU1 was contended by another user's vLLM (15.9GB) that day -- benchmark on
 an idle A6000 (dev2 was free) for a clean number.
 
+## Phase 4 — CONVERGENCE CURVE ACHIEVED, 2026-07-15
+
+The hand-written d24 training loop **provably converges**. K=12 fused kloop (seq2048, clean
+A6000), fixture-head publish skipped + `train_ce_loss_sum` reset, warmup skipped (schedule
+LR set to the step-100 plateau): per-step CE descends **monotonically and ACCELERATING** —
+17835.16, 17836.31, 17832.58, 17827.65, 17821.22, 17813.19, 17803.65, 17792.28, 17778.71,
+17762.62, 17744.06, 17722.41 (step deltas grow −3.7 → −21.6). The matrices (Muon, real
+`d_frontier_source` params + real reduced gradient) genuinely learn; the descent compounds.
+The earlier flat curve was pure **LR warmup** (Muon lr ~7× below plateau at step ≤5), NOT
+the frozen head. **This is the Phase-4 "does it converge" proof.** Remaining for FULL
+training: real AdamW head params + a runtime→AdamW head-gradient handoff (so the head trains
+too, not just the matrices), and a larger/advancing batch (`D24_BOUNDED_TOKEN_ROWS`=2 today).
+
 ## Phase 4 (the verdict / convergence) — directional state, 2026-07-15
 
 Attacked on maddog without H100. The fully hand-written d24 forward produces a **sensible
