@@ -18532,7 +18532,9 @@ commit_dataloader_cursor:
 kloop_reenter:
     ; the optimizer just rewrote the weights, so every resident bf16 weight mirror
     ; slice is stale; bump the generation so the next pass reconverts each layer once
+%ifndef FUSE_KLOOP_SKIP_MIRROR_BUMP
     inc qword [weight_mirror_gen]
+%endif
     ; free this pass's reduction scratch (the next forward pass re-allocs it);
     ; the Muon phase already consumed d_reduced as its gradient source.
     FREE_DEVICE_PTR d_reduced

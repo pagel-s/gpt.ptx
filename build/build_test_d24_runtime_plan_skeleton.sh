@@ -65,6 +65,11 @@ PY
     # gathering from the resident AdamW state (isolates the re-entry divergence)
     FUSE_DEFINES+=("-DFUSE_KLOOP_SKIP_VE_GATHER")
   fi
+  if [ "${FUSE_KLOOP_SKIP_MIRROR_BUMP:-0}" = "1" ]; then
+    # diagnostic: don't invalidate the bf16 weight mirrors at re-entry (reuse the
+    # prior step's converted mirrors; correct only when weights are unchanged)
+    FUSE_DEFINES+=("-DFUSE_KLOOP_SKIP_MIRROR_BUMP")
+  fi
   BF16_SUFFIX="${BF16_SUFFIX}_kloop"
 fi
 D24_RUNTIME_PLAN_REUSE_BUILD="${D24_RUNTIME_PLAN_REUSE_BUILD:-0}"
