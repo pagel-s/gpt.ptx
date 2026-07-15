@@ -85,6 +85,32 @@ change; this is a GPU-time win, magnitude pending maddog** (WSL2 nsys unreliable
 expect the scores-like 2.3–3.9× kernel speedup). Only `softmax` remains f32 in the
 attention block. See memory `bf16-attention-slice-plan`.
 
+## MADDOG MEASUREMENTS 2026-07-12 (native Linux nsys — supersedes the launch-bound story)
+
+Re-measured on maddog after the whole 4080 session. **The launch-bound / sync thesis
+was largely a WSL2 mirage** (see memory `the-step-is-launch-bound` correction):
+- cuLaunchKernel: **0.56s / 151k calls** — launches are cheap. Cutting launch count
+  moved the wall ~0%.
+- cuCtxSynchronize: cheap; **sync-skip is only 3.6%** on maddog (not the 10% WSL2 showed).
+- Standalone step (fwd→bwd→reduce) is **GPU-bound** (18s GPU busy / 28.6s).
+- Steady marginal step (K=2, init excluded) is balanced: ~19s fwd+bwd microsteps,
+  ~9.8s reduce/anchor/grad-means, 4.15s Muon+promote, 3.57s gradient pwrite, 0.03s
+  adamw update, **0s ftruncate (that was one-time init, not per-step)**.
+
+**seq2048 standalone step (device 1, A6000), real wins measured:**
+
+| build | step | tok/s |
+|---|---|---|
+| pre-folding baseline (2691bc3) | 29.07s | 2254 |
+| + folding + value_mma (HEAD) | 28.62s | 2290 |
+| + sync-skip (D24_SKIP_KERNEL_SYNC) | 27.61s | 2373 |
+| **+ backward-recompute matmuls bf16 (f32both)** | **26.20s** | **2501** |
+
+The f32both recompute conversion (killing the last hot f32 kernel, `matmul_transb_tiled128`
+2.32s) was the biggest single win: **-2.4s / +9% tok/s**, byte/tolerance-verified. The
+folding campaign and sync-removal were within noise on native hardware. Lesson:
+**profile on the target, attack GPU-bound f32 kernels, not launch count.**
+
 ## The machine
 
 maddog is **heterogeneous**. `nvidia-smi`:
