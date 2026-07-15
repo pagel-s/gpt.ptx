@@ -111,6 +111,24 @@ The f32both recompute conversion (killing the last hot f32 kernel, `matmul_trans
 folding campaign and sync-removal were within noise on native hardware. Lesson:
 **profile on the target, attack GPU-bound f32 kernels, not launch count.**
 
+**2026-07-15 — reduce fusion (`scale_accum_f32`).** The per-slice gradient reduce ran
+`scalar_mul` (scratch = grad*scale) then `accum_add_div_f32` (dst += scratch/divisor):
+5N mem ops + a scratch round-trip + 2 launches/slice. `scale_accum_f32` does
+`dst += (grad*scale)/divisor` in one pass (3N, no scratch, 1 launch), byte-identical
+(same mul->div->add order). **seq512 six-artifact byte-identity VERIFIED on maddog**
+(baseline vs candidate all six sha256 match). Wall delta at seq512 within noise (the
+reduce is a small fraction there; scales at seq2048 per the O(seq^2) rule).
+
+## Phase 4 (the verdict / convergence) — directional state, 2026-07-15
+
+Attacked on maddog without H100. The fully hand-written d24 forward produces a **sensible
+real training loss** (seq2048 step0 = 8.9 nats/token) and the multi-step training LOOP is
+wired (`kloop_reenter` re-reads promoted params). But a **clean d24 convergence curve is
+blocked**: seq2048 OOMs at K=2 (memory ceiling = task #2); the seq512 kloop hits a
+seq-specific re-entry fail-path. So convergence proof on the target context is gated on
+task #2. Throughput axis: **1,449 tok/s (one A6000) = 77% of nanochat's ~1,875/H100 on
+~6x weaker silicon.** Details in memory `phase4-convergence-state.md`.
+
 ## The machine
 
 maddog is **heterogeneous**. `nvidia-smi`:
