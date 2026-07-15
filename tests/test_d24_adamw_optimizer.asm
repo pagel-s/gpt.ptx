@@ -172,6 +172,39 @@ extern sys_print
 %define ADAMW_SEED_ZERO_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_seed_zero_f32.bin"
 %endif
 
+;  in: rax = a checkpoint (chunk) offset; out: rax = its packed offset =
+;  sum of every chunk region (param/first/second) whose offset < target.
+%macro ADAMW_PACK_OFF 0
+    mov [pack_target], rax
+    xor rax, rax
+    xor r9, r9
+%%pl:
+    cmp r9, ADAMW_CHUNK_ROWS
+    jge %%pd
+    mov r8, r9
+    imul r8, ADAMW_CHUNK_ROW_BYTES
+    mov r10, [adamw_chunk_plan_in + r8 + CHUNK_VALUE_COUNT * 8]
+    shl r10, 2
+    mov rcx, [adamw_chunk_plan_in + r8 + CHUNK_PARAM_OFFSET * 8]
+    cmp rcx, [pack_target]
+    jae %%p1
+    add rax, r10
+%%p1:
+    mov rcx, [adamw_chunk_plan_in + r8 + CHUNK_FIRST_OFFSET * 8]
+    cmp rcx, [pack_target]
+    jae %%p2
+    add rax, r10
+%%p2:
+    mov rcx, [adamw_chunk_plan_in + r8 + CHUNK_SECOND_OFFSET * 8]
+    cmp rcx, [pack_target]
+    jae %%p3
+    add rax, r10
+%%p3:
+    inc r9
+    jmp %%pl
+%%pd:
+%endmacro
+
 section .data
     msg_ok db "D24 AdamW bounded optimizer pass completed", 10
     msg_ok_len equ $ - msg_ok
@@ -283,6 +316,16 @@ section .bss
     current_grad_offset resq 1
     current_first_offset resq 1
     current_second_offset resq 1
+    ; packed resident d_state: the on-disk checkpoint layout reserves a gradient slot
+    ; (grad offset == param offset) so param/first blocks carry ~5GB of interleaved gaps
+    ; the resident optimizer never touches. Pack d_state to contiguous used regions;
+    ; each chunk region's packed offset = bytes of all regions below it (generic, gap-
+    ; agnostic). The checkpoint FILE writeback keeps the original chunk offsets.
+    current_packed_param_offset resq 1
+    current_packed_first_offset resq 1
+    current_packed_second_offset resq 1
+    adamw_packed_state_size resq 1
+    pack_target resq 1
     contribution_idx resq 1
     fail_code resq 1
     max_parameter_end resq 1
@@ -1404,8 +1447,13 @@ _start:
     cmp qword [kloop_step], 1
     jne .resident_init_done
 %endif
+    ; PACKED resident d_state: reclaim the reserved gradient/gap regions the checkpoint
+    ; layout carries (~5GB). packed size = all chunk regions below the file span end.
+    mov rax, [max_checkpoint_end]
+    ADAMW_PACK_OFF
+    mov [adamw_packed_state_size], rax
     lea rdi, [d_state]
-    mov rsi, [max_checkpoint_end]
+    mov rsi, [adamw_packed_state_size]
     call cuda_mem_alloc
 %ifdef FUSE_KLOOP
     mov rax, [d_state]
@@ -1448,17 +1496,17 @@ _start:
     cmp rax, [current_sample_bytes]
     jne fail
     mov rdi, [d_state]
-    add rdi, [current_param_offset]
+    add rdi, [current_packed_param_offset]
     lea rsi, [h_param]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
     mov rdi, [d_state]
-    add rdi, [current_first_offset]
+    add rdi, [current_packed_first_offset]
     lea rsi, [seed_zero_in]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
     mov rdi, [d_state]
-    add rdi, [current_second_offset]
+    add rdi, [current_packed_second_offset]
     lea rsi, [seed_zero_in]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
@@ -1517,7 +1565,7 @@ _start:
     jne .dbg_upd_skip
     lea rdi, [dbg_grad_probe]
     mov rsi, [d_state]
-    add rsi, [current_first_offset]
+    add rsi, [current_packed_first_offset]
     mov rdx, 4
     call cuda_memcpy_dtoh
     lea rdi, [dbg_m_label]
@@ -1552,19 +1600,19 @@ _start:
 %endif
     ; adamw_update in place on the resident slices
     mov rax, [d_state]
-    add rax, [current_param_offset]
+    add rax, [current_packed_param_offset]
     mov [slice_ptrs + 0], rax
     lea rax, [slice_ptrs + 0]
     mov [kernel_args + 0], rax
     lea rax, [d_ptrs + 8]
     mov [kernel_args + 8], rax
     mov rax, [d_state]
-    add rax, [current_first_offset]
+    add rax, [current_packed_first_offset]
     mov [slice_ptrs + 8], rax
     lea rax, [slice_ptrs + 8]
     mov [kernel_args + 16], rax
     mov rax, [d_state]
-    add rax, [current_second_offset]
+    add rax, [current_packed_second_offset]
     mov [slice_ptrs + 16], rax
     lea rax, [slice_ptrs + 16]
     mov [kernel_args + 24], rax
@@ -1682,7 +1730,7 @@ _start:
     call resident_extract
     lea rdi, [h_param]
     mov rsi, [d_state]
-    add rsi, [current_param_offset]
+    add rsi, [current_packed_param_offset]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_dtoh
     mov rdi, [param_out_fd]
@@ -1701,7 +1749,7 @@ _start:
     jne fail
     lea rdi, [h_grad]
     mov rsi, [d_state]
-    add rsi, [current_first_offset]
+    add rsi, [current_packed_first_offset]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_dtoh
     mov rdi, [first_out_fd]
@@ -1720,7 +1768,7 @@ _start:
     jne fail
     lea rdi, [h_grad]
     mov rsi, [d_state]
-    add rsi, [current_second_offset]
+    add rsi, [current_packed_second_offset]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_dtoh
     mov rdi, [second_out_fd]
@@ -1798,6 +1846,16 @@ resident_extract:
     cmp rax, SCHEDULE_GROUPS
     jae fail
     mov [current_group], rax
+    ; packed device offsets for d_state indexing (file offsets stay on current_*_offset)
+    mov rax, [current_param_offset]
+    ADAMW_PACK_OFF
+    mov [current_packed_param_offset], rax
+    mov rax, [current_first_offset]
+    ADAMW_PACK_OFF
+    mov [current_packed_first_offset], rax
+    mov rax, [current_second_offset]
+    ADAMW_PACK_OFF
+    mov [current_packed_second_offset], rax
     ret
 %endif
 
