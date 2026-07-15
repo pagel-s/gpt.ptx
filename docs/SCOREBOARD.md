@@ -119,6 +119,27 @@ folding campaign and sync-removal were within noise on native hardware. Lesson:
 (baseline vs candidate all six sha256 match). Wall delta at seq512 within noise (the
 reduce is a small fraction there; scales at seq2048 per the O(seq^2) rule).
 
+## seq2048 memory cleaning — 2026-07-15 (task #2 DONE)
+
+The fused seq2048 step sat at the A6000 ceiling; K>=2 OOM'd nondeterministically. Root
+cause was **checkpoint-layout gaps in the resident optimizer buffers**: `d_state` was
+allocated to span the on-disk checkpoint FILE layout, which reserves a gradient slot and
+a full-second-moment slot the resident optimizer never touches.
+
+- **Muon `d_state` PACKED (LANDED, commit 4aad55a):** 10.50 -> 5.25 GiB (reclaimed 5.44
+  GiB of empty gaps). momentum/second shifted down by constants for DEVICE indexing; the
+  checkpoint FILE writeback keeps the original offsets. **Muon checkpoint byte-identical**
+  (K=1 fused, baseline==packed, sha edef2e45); **seq2048 K=5 now COMPLETES** (wall 261s,
+  no OOM) — unblocks the unbiased `(t5-t3)/2` throughput number.
+- Earlier same-day: host-staged the reduce anchor (-2.72 GiB device, byte-verified).
+
+**Deep-audit findings (same artifact, ready to apply the template):**
+- **AdamW `d_state` has the identical gap:** span 12.94 GiB, content 7.875 GiB, **5.06 GiB
+  gap** (reserved gradient slot). Allocated resident in the fused kloop (`adamw_kloop_d_state`,
+  test_d24_adamw_optimizer.asm ~L1408). Same pack fix => ~5 GiB more headroom.
+- **Param duplication (~2.53 GiB):** matrix params live in BOTH Muon `d_state` and the
+  runtime `d_frontier_source` (promote dtod-syncs them). Removable with in-place update.
+
 ## Phase 4 (the verdict / convergence) — directional state, 2026-07-15
 
 Attacked on maddog without H100. The fully hand-written d24 forward produces a **sensible
