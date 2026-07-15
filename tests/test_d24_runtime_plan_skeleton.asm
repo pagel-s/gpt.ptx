@@ -18614,6 +18614,10 @@ kloop_reenter:
     mov qword [train_microstep], 0
     mov qword [microbatch_active_row], MICRO_SMOKE_ROW
     mov qword [backward_persisted_parameter_rows], 0
+    ; the per-step CE mean accumulates into train_ce_loss_sum over the step's microsteps;
+    ; it is only bss-zeroed for step 0, so a fresh outer step must reset it (else the
+    ; reported per-step CE is the running total -> K x inflation, e.g. 2x at step 1)
+    mov dword [train_ce_loss_sum], 0
     mov byte [accum_summary_saved], 0
     ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
