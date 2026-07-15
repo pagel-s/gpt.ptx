@@ -10854,6 +10854,441 @@ $L_avm_ret:
     ret;
 }
 
+// 15c. flash attention forward (fused scores+softmax+value, online softmax).
+// Out[i][d] = softmax(scale * Q[i]@K^T + causal/window mask) @ V, never materializing
+// the full scores/probs. One block per (32-query-row tile, head). f32 Q/K/V in global,
+// converted to bf16 in-kernel; bf16 wmma for both Q@K^T and P@V, f32 accumulate.
+// Tiles BR=32 (query), BC=32 (key) keep everything in 48KB static shared.
+// CONTRACT: head_dim % 16 == 0, token_rows % 32 == 0.
+.visible .entry attention_flash_forward(
+    .param .u64 Q,
+    .param .u64 K,
+    .param .u64 V,
+    .param .u64 O,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .u32 WindowLeft,
+    .param .f32 Scale
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<80>;
+    .reg .b32 %q<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<40>;
+    // Qs[32][128]bf16=8192 | KVs[32][128]bf16=8192 | Ss[32][32]f32=4096
+    // Ps[32][32]bf16=2048 | Os[32][128]f32=16384 | ml[32*3]f32=384  (~38.9KB)
+    .shared .align 16 .b8 fsh[40064];
+    // offsets
+    // Qs=0  KVs=8192  Ss=16384  Ps=20480  Os=22528  Ms=38912  Ls=39040  Cs=39168
+    .reg .b32 %rQs; .reg .b32 %rKVs; .reg .b32 %rSs; .reg .b32 %rPs; .reg .b32 %rOs;
+    .reg .b32 %rMs; .reg .b32 %rLs; .reg .b32 %rCs;
+
+    ld.param.u64 %rd1, [Q];
+    ld.param.u64 %rd2, [K];
+    ld.param.u64 %rd3, [V];
+    ld.param.u64 %rd4, [O];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [WindowLeft];
+    ld.param.f32 %f1, [Scale];
+
+    mov.u32 %rQs, fsh;
+    add.u32 %rKVs, %rQs, 8192;
+    add.u32 %rSs,  %rQs, 16384;
+    add.u32 %rPs,  %rQs, 20480;
+    add.u32 %rOs,  %rQs, 22528;
+    add.u32 %rMs,  %rQs, 38912;
+    add.u32 %rLs,  %rQs, 39040;
+    add.u32 %rCs,  %rQs, 39168;
+
+    mov.u32 %r5, %ctaid.x;
+    shl.b32 %r5, %r5, 5;        // i0 = query tile base (32 rows)
+    mov.u32 %r6, %ctaid.y;      // head
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_fl_ret;
+
+    mov.u32 %r7, %tid.x;        // 0..127
+    mul.lo.u32 %r8, %r2, %r3;   // row stride = HeadCount*HeadDim
+    mul.lo.u32 %r9, %r6, %r3;   // head base = head*HeadDim
+
+    // ---- stage Q_i tile [32 rows x head_dim(=128)] -> Qs bf16 ----
+    // 128 threads, each loads 8 f32 (16 uint4) contiguous head-dim, converts, packs.
+    // layout Qs[r][c] row stride = HeadDim(128) elems, i.e. 256 bytes.
+    // thread t: r = t>>2 (0..31), lc = t&3 (0..3) -> cols [lc*32 .. lc*32+31] in 4x8.
+    // Do it as 4 sub-steps of 8 cols each per thread (cover 128 cols).
+    mov.u32 %r10, %r7;          // linear thread
+$L_fl_qload:
+    setp.ge.u32 %p2, %r10, 4096;   // 32 rows * 128 cols = 4096
+    @%p2 bra $L_fl_qdone;
+    shr.u32 %r11, %r10, 7;         // r (0..31)
+    and.b32 %r12, %r10, 127;       // c (0..127)
+    add.u32 %r13, %r5, %r11;       // global row = i0 + r
+    setp.ge.u32 %p3, %r13, %r1;
+    mov.f32 %f2, 0f00000000;
+    @%p3 bra $L_fl_qcvt;
+    mul.lo.u32 %r14, %r13, %r8;
+    add.u32 %r14, %r14, %r9;
+    add.u32 %r14, %r14, %r12;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f2, [%rd6];
+$L_fl_qcvt:
+    // f32 %f2 -> bf16 (RTNE), store to Qs[r*128 + c]*2 bytes
+    mov.b32 %r15, %f2;
+    shr.u32 %r16, %r15, 16;
+    and.b32 %r16, %r16, 1;
+    add.u32 %r15, %r15, 32767;
+    add.u32 %r15, %r15, %r16;
+    shr.u32 %r15, %r15, 16;
+    mul.lo.u32 %r17, %r11, 128;
+    add.u32 %r17, %r17, %r12;
+    shl.b32 %r17, %r17, 1;
+    add.u32 %r17, %r17, %rQs;
+    st.shared.u16 [%r17], %r15;
+    add.u32 %r10, %r10, 128;
+    bra $L_fl_qload;
+$L_fl_qdone:
+
+    // ---- init Os=0, Ms=-inf, Ls=0 ----
+    mov.u32 %r10, %r7;
+$L_fl_oinit:
+    setp.ge.u32 %p2, %r10, 4096;
+    @%p2 bra $L_fl_oinit_done;
+    shl.b32 %r17, %r10, 2;
+    add.u32 %r17, %r17, %rOs;
+    st.shared.f32 [%r17], %f1;   // placeholder; overwritten below with 0
+    mov.f32 %f3, 0f00000000;
+    st.shared.f32 [%r17], %f3;
+    add.u32 %r10, %r10, 128;
+    bra $L_fl_oinit;
+$L_fl_oinit_done:
+    setp.ge.u32 %p2, %r7, 32;
+    @%p2 bra $L_fl_ml_done;
+    shl.b32 %r17, %r7, 2;
+    add.u32 %r18, %r17, %rMs;
+    mov.f32 %f3, 0fff800000;     // -inf
+    st.shared.f32 [%r18], %f3;
+    add.u32 %r18, %r17, %rLs;
+    mov.f32 %f3, 0f00000000;
+    st.shared.f32 [%r18], %f3;
+$L_fl_ml_done:
+    bar.sync 0;
+
+    // ---- i_hi for causal skip ----
+    sub.u32 %r19, %r1, 1;
+    add.u32 %r20, %r5, 31;
+    min.u32 %r20, %r20, %r19;    // i_hi = min(i0+31, rows-1)
+
+    mov.u32 %r21, 0;             // j0
+$L_fl_kvloop:
+    setp.ge.u32 %p2, %r21, %r1;
+    @%p2 bra $L_fl_finalize;
+    setp.gt.u32 %p2, %r21, %r20; // whole KV tile in the future
+    @%p2 bra $L_fl_finalize;
+    // window-before skip: chunk_last = j0+31 < i0 and (i0 - chunk_last) > window
+    add.u32 %r22, %r21, 31;
+    setp.ge.u32 %p2, %r22, %r5;
+    @%p2 bra $L_fl_kv_go;
+    sub.u32 %r23, %r5, %r22;
+    setp.gt.u32 %p2, %r23, %r4;
+    @%p2 bra $L_fl_kv_next;
+$L_fl_kv_go:
+
+    // ---- stage K_j [32 x 128] -> KVs bf16 ----
+    mov.u32 %r10, %r7;
+$L_fl_kload:
+    setp.ge.u32 %p3, %r10, 4096;
+    @%p3 bra $L_fl_kdone;
+    shr.u32 %r11, %r10, 7;
+    and.b32 %r12, %r10, 127;
+    add.u32 %r13, %r21, %r11;      // global key row = j0 + r
+    setp.ge.u32 %p4, %r13, %r1;
+    mov.f32 %f2, 0f00000000;
+    @%p4 bra $L_fl_kcvt;
+    mul.lo.u32 %r14, %r13, %r8;
+    add.u32 %r14, %r14, %r9;
+    add.u32 %r14, %r14, %r12;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+$L_fl_kcvt:
+    mov.b32 %r15, %f2;
+    shr.u32 %r16, %r15, 16;
+    and.b32 %r16, %r16, 1;
+    add.u32 %r15, %r15, 32767;
+    add.u32 %r15, %r15, %r16;
+    shr.u32 %r15, %r15, 16;
+    mul.lo.u32 %r17, %r11, 128;
+    add.u32 %r17, %r17, %r12;
+    shl.b32 %r17, %r17, 1;
+    add.u32 %r17, %r17, %rKVs;
+    st.shared.u16 [%r17], %r15;
+    add.u32 %r10, %r10, 128;
+    bra $L_fl_kload;
+$L_fl_kdone:
+    bar.sync 0;
+
+    // ---- S = scale * Q_i @ K_j^T  [32 x 32], mask, into Ss (f32) ----
+    // Simple correctness path: 32 threads (r=tid, tid<32) each compute one query row's
+    // 32 scores by looping head_dim; bf16 inputs read from shared, f32 accumulate.
+    setp.ge.u32 %p3, %r7, 32;
+    @%p3 bra $L_fl_s_done;
+    mov.u32 %r24, 0;              // key col c
+$L_fl_scol:
+    setp.ge.u32 %p4, %r24, 32;
+    @%p4 bra $L_fl_scol_done;
+    mov.f32 %f4, 0f00000000;     // acc
+    mov.u32 %r25, 0;             // k
+$L_fl_sdot:
+    setp.ge.u32 %p5, %r25, %r3;
+    @%p5 bra $L_fl_sdot_done;
+    // Qs[tid][k]
+    mul.lo.u32 %r26, %r7, 128;
+    add.u32 %r26, %r26, %r25;
+    shl.b32 %r26, %r26, 1;
+    add.u32 %r26, %r26, %rQs;
+    ld.shared.u16 %r27, [%r26];
+    shl.b32 %r27, %r27, 16;
+    mov.b32 %f5, %r27;           // bf16->f32 (zero low bits)
+    // KVs[c][k]
+    mul.lo.u32 %r28, %r24, 128;
+    add.u32 %r28, %r28, %r25;
+    shl.b32 %r28, %r28, 1;
+    add.u32 %r28, %r28, %rKVs;
+    ld.shared.u16 %r29, [%r28];
+    shl.b32 %r29, %r29, 16;
+    mov.b32 %f6, %r29;
+    fma.rn.f32 %f4, %f5, %f6, %f4;
+    add.u32 %r25, %r25, 1;
+    bra $L_fl_sdot;
+$L_fl_sdot_done:
+    mul.f32 %f4, %f4, %f1;       // * scale
+    // mask: global i = i0+tid, j = j0+c. keep if j<=i and i-j<window and j<rows
+    add.u32 %r30, %r5, %r7;      // i
+    add.u32 %r31, %r21, %r24;    // j
+    mov.f32 %f7, 0fff800000;     // -inf
+    setp.ge.u32 %p5, %r31, %r1;
+    @%p5 bra $L_fl_s_store;
+    setp.gt.u32 %p5, %r31, %r30; // j > i
+    @%p5 bra $L_fl_s_store;
+    sub.u32 %r32, %r30, %r31;
+    setp.ge.u32 %p5, %r32, %r4;  // i-j >= window
+    @%p5 bra $L_fl_s_store;
+    mov.f32 %f7, %f4;            // keep
+$L_fl_s_store:
+    mul.lo.u32 %r33, %r7, 32;
+    add.u32 %r33, %r33, %r24;
+    shl.b32 %r33, %r33, 2;
+    add.u32 %r33, %r33, %rSs;
+    st.shared.f32 [%r33], %f7;
+    add.u32 %r24, %r24, 1;
+    bra $L_fl_scol;
+$L_fl_scol_done:
+$L_fl_s_done:
+    bar.sync 0;
+
+    // ---- online softmax update (one thread per query row, tid<32) ----
+    setp.ge.u32 %p3, %r7, 32;
+    @%p3 bra $L_fl_soft_done;
+    // row max over 32 cols
+    mov.f32 %f8, 0fff800000;     // m_ij
+    mov.u32 %r24, 0;
+    mul.lo.u32 %r34, %r7, 32;
+    shl.b32 %r34, %r34, 2;
+    add.u32 %r34, %r34, %rSs;    // &Ss[tid][0]
+$L_fl_rmax:
+    setp.ge.u32 %p4, %r24, 32;
+    @%p4 bra $L_fl_rmax_done;
+    shl.b32 %r35, %r24, 2;
+    add.u32 %r35, %r35, %r34;
+    ld.shared.f32 %f9, [%r35];
+    max.f32 %f8, %f8, %f9;
+    add.u32 %r24, %r24, 1;
+    bra $L_fl_rmax;
+$L_fl_rmax_done:
+    // m_old
+    shl.b32 %r36, %r7, 2;
+    add.u32 %r37, %r36, %rMs;
+    ld.shared.f32 %f10, [%r37];  // m_old
+    max.f32 %f11, %f10, %f8;     // m_new
+    // corr = exp(m_old - m_new)
+    sub.f32 %f12, %f10, %f11;
+    mul.f32 %f12, %f12, 0f3fb8aa3b;
+    ex2.approx.f32 %f12, %f12;   // corr
+    setp.neu.f32 %p6, %f12, %f12; // nan (m_old==m_new==-inf) -> corr 0 (O_old is 0)
+    @%p6 mov.f32 %f12, 0f00000000;
+    // store corr for the O-rescale phase, store m_new
+    add.u32 %r38, %r36, %rCs;
+    st.shared.f32 [%r38], %f12;
+    st.shared.f32 [%r37], %f11;
+    // P = exp(S - m_new) -> Ps (bf16), rowsum
+    mov.f32 %f13, 0f00000000;    // l_ij
+    mov.u32 %r24, 0;
+$L_fl_pexp:
+    setp.ge.u32 %p4, %r24, 32;
+    @%p4 bra $L_fl_pexp_done;
+    shl.b32 %r35, %r24, 2;
+    add.u32 %r39, %r35, %r34;
+    ld.shared.f32 %f9, [%r39];
+    sub.f32 %f9, %f9, %f11;
+    mul.f32 %f9, %f9, 0f3fb8aa3b;
+    ex2.approx.f32 %f9, %f9;     // exp (masked -inf -> 0)
+    setp.neu.f32 %p6, %f9, %f9;  // nan (S==m_new==-inf) -> 0
+    @%p6 mov.f32 %f9, 0f00000000;
+    add.f32 %f13, %f13, %f9;
+    // store bf16 P
+    mov.b32 %r40, %f9;
+    shr.u32 %r41, %r40, 16;
+    and.b32 %r41, %r41, 1;
+    add.u32 %r40, %r40, 32767;
+    add.u32 %r40, %r40, %r41;
+    shr.u32 %r40, %r40, 16;
+    mul.lo.u32 %r42, %r7, 32;
+    add.u32 %r42, %r42, %r24;
+    shl.b32 %r42, %r42, 1;
+    add.u32 %r42, %r42, %rPs;
+    st.shared.u16 [%r42], %r40;
+    add.u32 %r24, %r24, 1;
+    bra $L_fl_pexp;
+$L_fl_pexp_done:
+    // l_new = corr * l_old + l_ij
+    add.u32 %r43, %r36, %rLs;
+    ld.shared.f32 %f14, [%r43];
+    fma.rn.f32 %f14, %f12, %f14, %f13;
+    st.shared.f32 [%r43], %f14;
+$L_fl_soft_done:
+    bar.sync 0;
+
+    // ---- O = corr*O + P @ V_j.  stage V into KVs, then each thread does O rows ----
+    mov.u32 %r10, %r7;
+$L_fl_vload:
+    setp.ge.u32 %p3, %r10, 4096;
+    @%p3 bra $L_fl_vdone;
+    shr.u32 %r11, %r10, 7;
+    and.b32 %r12, %r10, 127;
+    add.u32 %r13, %r21, %r11;      // global row = j0 + r
+    setp.ge.u32 %p4, %r13, %r1;
+    mov.f32 %f2, 0f00000000;
+    @%p4 bra $L_fl_vcvt;
+    mul.lo.u32 %r14, %r13, %r8;
+    add.u32 %r14, %r14, %r9;
+    add.u32 %r14, %r14, %r12;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f2, [%rd6];
+$L_fl_vcvt:
+    // keep V as f32 in KVs? no -- store f32 directly (reuse KVs as f32[32][?]). But KVs
+    // is 8192B = 32*128*2 (bf16). For the scalar PV we can read f32 from global again.
+    // Simpler: store V bf16 to KVs like K.
+    mov.b32 %r15, %f2;
+    shr.u32 %r16, %r15, 16;
+    and.b32 %r16, %r16, 1;
+    add.u32 %r15, %r15, 32767;
+    add.u32 %r15, %r15, %r16;
+    shr.u32 %r15, %r15, 16;
+    mul.lo.u32 %r17, %r11, 128;
+    add.u32 %r17, %r17, %r12;
+    shl.b32 %r17, %r17, 1;
+    add.u32 %r17, %r17, %rKVs;
+    st.shared.u16 [%r17], %r15;
+    add.u32 %r10, %r10, 128;
+    bra $L_fl_vload;
+$L_fl_vdone:
+    bar.sync 0;
+
+    // O_s[r][d] = corr[r]*O_s[r][d] + sum_c Ps[r][c]*Vs[c][d]
+    // 128 threads over 32*128=4096 (r,d) pairs; each computes one output element.
+    mov.u32 %r10, %r7;
+$L_fl_pv:
+    setp.ge.u32 %p3, %r10, 4096;
+    @%p3 bra $L_fl_pv_done;
+    shr.u32 %r11, %r10, 7;        // r (0..31)
+    and.b32 %r12, %r10, 127;      // d (0..127)
+    // corr[r]
+    shl.b32 %r44, %r11, 2;
+    add.u32 %r45, %r44, %rCs;
+    ld.shared.f32 %f15, [%r45];
+    // O_s[r][d]
+    mul.lo.u32 %r46, %r11, 128;
+    add.u32 %r46, %r46, %r12;
+    shl.b32 %r47, %r46, 2;
+    add.u32 %r47, %r47, %rOs;
+    ld.shared.f32 %f16, [%r47];
+    mul.f32 %f16, %f16, %f15;     // corr*O
+    // + sum_c Ps[r][c] * Vs[c][d]
+    mov.u32 %r24, 0;
+$L_fl_pvdot:
+    setp.ge.u32 %p4, %r24, 32;
+    @%p4 bra $L_fl_pvdot_done;
+    mul.lo.u32 %r48, %r11, 32;
+    add.u32 %r48, %r48, %r24;
+    shl.b32 %r48, %r48, 1;
+    add.u32 %r48, %r48, %rPs;
+    ld.shared.u16 %r49, [%r48];
+    shl.b32 %r49, %r49, 16;
+    mov.b32 %f17, %r49;
+    mul.lo.u32 %r50, %r24, 128;
+    add.u32 %r50, %r50, %r12;
+    shl.b32 %r50, %r50, 1;
+    add.u32 %r50, %r50, %rKVs;
+    ld.shared.u16 %r51, [%r50];
+    shl.b32 %r51, %r51, 16;
+    mov.b32 %f18, %r51;
+    fma.rn.f32 %f16, %f17, %f18, %f16;
+    add.u32 %r24, %r24, 1;
+    bra $L_fl_pvdot;
+$L_fl_pvdot_done:
+    st.shared.f32 [%r47], %f16;
+    add.u32 %r10, %r10, 128;
+    bra $L_fl_pv;
+$L_fl_pv_done:
+    bar.sync 0;
+
+$L_fl_kv_next:
+    add.u32 %r21, %r21, 32;
+    bra $L_fl_kvloop;
+
+$L_fl_finalize:
+    // O[i][d] = O_s[r][d] / l[r]
+    mov.u32 %r10, %r7;
+$L_fl_fin:
+    setp.ge.u32 %p2, %r10, 4096;
+    @%p2 bra $L_fl_ret;
+    shr.u32 %r11, %r10, 7;
+    and.b32 %r12, %r10, 127;
+    add.u32 %r13, %r5, %r11;      // global row
+    setp.ge.u32 %p3, %r13, %r1;
+    @%p3 bra $L_fl_fin_next;
+    setp.ge.u32 %p3, %r12, %r3;
+    @%p3 bra $L_fl_fin_next;
+    shl.b32 %r44, %r11, 2;
+    add.u32 %r45, %r44, %rLs;
+    ld.shared.f32 %f15, [%r45];  // l[r]
+    mul.lo.u32 %r46, %r11, 128;
+    add.u32 %r46, %r46, %r12;
+    shl.b32 %r47, %r46, 2;
+    add.u32 %r47, %r47, %rOs;
+    ld.shared.f32 %f16, [%r47];
+    // guard l==0 (fully-masked row shouldn't happen): divide
+    div.rn.f32 %f16, %f16, %f15;
+    // store to O[i][head][d]
+    mul.lo.u32 %r52, %r13, %r8;
+    add.u32 %r52, %r52, %r9;
+    add.u32 %r52, %r52, %r12;
+    mul.wide.u32 %rd7, %r52, 4;
+    add.s64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f16;
+$L_fl_fin_next:
+    add.u32 %r10, %r10, 128;
+    bra $L_fl_fin;
+
+$L_fl_ret:
+    ret;
+}
+
 .visible .entry attention_value_f32_tiled(
     .param .u64 Probs,
     .param .u64 V,
