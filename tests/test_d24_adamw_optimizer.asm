@@ -1664,9 +1664,15 @@ _start:
     ; lambdas) from d_state into the runtime's seed buffers so the next forward
     ; trains on them. d_state is still resident here (freed only on the final step).
     mov qword [kloop_seed_row], 0
-%ifdef FUSE_KLOOP_SKIP_SEED_PUBLISH
-    ; diagnostic: don't overwrite the runtime's forward seeds with the AdamW state,
-    ; so the next step's forward keeps the (unchanged, at LR=0) incbin seeds
+%ifndef FUSE_KLOOP_PUBLISH_FIXTURE_HEAD
+    ; The bounded kloop AdamW loads a 0.75 FIXTURE for the seed-kind params
+    ; (wte kind 0 / lm_head kind 1), NOT the real weights (d24_adamw_parameter_source
+    ; is 0.75 everywhere vs the real -0.01.. init). Publishing them overwrites the
+    ; forward's real-init head with 0.75 -> garbage logits -> 166 nats/token and a
+    ; diverged kloop. Skip by default: the forward keeps its real-init head
+    ; (lm_head_seed_in) and the matrices (Muon, real d_frontier_source params) train
+    ; normally -> the loss descends. Define FUSE_KLOOP_PUBLISH_FIXTURE_HEAD only once
+    ; the AdamW carries REAL head params + real head gradients.
     jmp .kloop_seed_done
 %endif
 .kloop_seed_loop:
