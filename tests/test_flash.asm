@@ -111,9 +111,13 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [flash_name]
     call cuda_module_get_function
-    ; grid = (ceil(ROWS/32), HEADS, 1), block 128
+    ; opt into >48KB dynamic shared, then grid = (ceil(ROWS/64), HEADS, 1), block 128
     mov rdi, [cu_func]
-    mov rsi, (ROWS + 31) / 32
+    mov rsi, 8
+    mov rdx, 92160
+    call cuda_func_set_attribute
+    mov rdi, [cu_func]
+    mov rsi, (ROWS + 63) / 64
     mov rdx, HEADS
     mov rcx, 1
     mov r8, 128
@@ -122,7 +126,7 @@ _start:
     lea rax, [kernel_args]
     push rax
     push 0
-    push 0
+    push 92160
     push 1
     call cuda_launch_kernel
     add rsp, 40

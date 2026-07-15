@@ -22,6 +22,7 @@ extern cuStreamEndCapture
 extern cuGraphInstantiateWithFlags
 extern cuGraphLaunch
 extern cuStreamSynchronize
+extern cuFuncSetAttribute
 
 extern sys_print
 extern print_uint
@@ -52,6 +53,7 @@ global cuda_stream_end_capture
 global cuda_graph_instantiate
 global cuda_graph_launch
 global cuda_stream_synchronize
+global cuda_func_set_attribute
 
 section .data
     cuda_msg_launches db "LAUNCHES "
@@ -320,3 +322,7 @@ cuda_graph_launch:
 ; cuda_stream_synchronize(CUstream hStream=rdi)
 cuda_stream_synchronize:
     CUDA_CALL cuStreamSynchronize, err_cuGraph, len_cuGraph
+
+; cuda_func_set_attribute(CUfunction f=rdi, CUfunction_attribute a=rsi, int v=rdx)
+cuda_func_set_attribute:
+    CUDA_CALL cuFuncSetAttribute, err_cuGraph, len_cuGraph

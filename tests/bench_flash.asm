@@ -11,6 +11,7 @@ extern cuda_module_get_function
 extern cuda_mem_alloc
 extern cuda_mem_set_d8
 extern cuda_launch_kernel
+extern cuda_func_set_attribute
 extern cuda_ctx_synchronize
 extern sys_exit
 extern sys_clock_gettime
@@ -145,7 +146,11 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [flash_name]
     call cuda_module_get_function
-    mov r14, (ROWS + 31) / 32
+    mov rdi, [cu_func]
+    mov rsi, 8
+    mov rdx, 92160
+    call cuda_func_set_attribute
+    mov r14, (ROWS + 63) / 64
     mov r15, HEADS
     mov r13, 128
     call bench_current
@@ -254,7 +259,7 @@ bench_current:                  ; gz=1 by=1
     lea rax, [kernel_args]
     push rax
     push 0
-    push 0
+    push 92160
     push 1
     call cuda_launch_kernel
     add rsp, 40
