@@ -1664,6 +1664,11 @@ _start:
     ; lambdas) from d_state into the runtime's seed buffers so the next forward
     ; trains on them. d_state is still resident here (freed only on the final step).
     mov qword [kloop_seed_row], 0
+%ifdef FUSE_KLOOP_SKIP_SEED_PUBLISH
+    ; diagnostic: don't overwrite the runtime's forward seeds with the AdamW state,
+    ; so the next step's forward keeps the (unchanged, at LR=0) incbin seeds
+    jmp .kloop_seed_done
+%endif
 .kloop_seed_loop:
     mov r13, [kloop_seed_row]      ; reload each iter — the dtoh call clobbers r13/r14
     cmp r13, ADAMW_ROWS
@@ -1692,8 +1697,13 @@ _start:
 .kloop_seed_x0:
     lea rdi, [x0_lambda_seed_in]
 .kloop_seed_copy:
+    ; publish this kind's updated param to the runtime seed. d_state is PACKED, so
+    ; translate the plan (checkpoint) offset to the packed device offset first (the
+    ; param is contiguous in packed space, so one dtoh of the whole count is correct).
+    mov rax, [adamw_plan_in + r14 + PLAN_PARAM_OFFSET * 8]
+    ADAMW_PACK_OFF
     mov rsi, [d_state]
-    add rsi, [adamw_plan_in + r14 + PLAN_PARAM_OFFSET * 8]
+    add rsi, rax
     mov rdx, [adamw_plan_in + r14 + PLAN_PARAMETER_COUNT * 8]
     shl rdx, 2
     call cuda_memcpy_dtoh

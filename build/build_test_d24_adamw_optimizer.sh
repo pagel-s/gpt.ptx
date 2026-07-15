@@ -35,6 +35,7 @@ if [ "${FUSE_ADAMW_CHAIN_BUILD}" = "1" ]; then
     # writeback only on the final step.
     COMBINED_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_STEPS=${FUSE_KLOOP_STEPS:-1}")
     if [ "${FUSE_PROFILE:-0}" = "1" ]; then COMBINED_DEFINES+=("-DFUSE_PROFILE"); fi
+    if [ "${FUSE_KLOOP_SKIP_SEED_PUBLISH:-0}" = "1" ]; then COMBINED_DEFINES+=("-DFUSE_KLOOP_SKIP_SEED_PUBLISH"); fi
   fi
 fi
 if [ "${D24_ADAMW_RESIDENT_STEPS}" -gt 1 ] 2>/dev/null; then
