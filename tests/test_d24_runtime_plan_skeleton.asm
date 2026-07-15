@@ -6535,8 +6535,10 @@ generation_reforward:
     ; pipeline uses, sourcing the device state instead of the checkpoint file).
     cmp qword [kloop_step], 1
     jle .kloop_ve_skip
+%ifndef FUSE_KLOOP_SKIP_VE_GATHER
     call kloop_gather_value_embedding_rows
     jmp .value_stream_rows_ready
+%endif
 .kloop_ve_skip:
 %endif
     cmp byte [ve_active], 0
