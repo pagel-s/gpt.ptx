@@ -958,27 +958,22 @@ extern sys_print
 ; devptr), reduce_dst_offset (byte offset), reduce_value_count, and the per-pass
 ; reduce_scale_bits / reduce_divisor. Clobbers many regs and kernel_args.
 %macro REDUCE_ACCUMULATE_SLICE 0
-    lea rax, [reduce_grad_ptr]
-    mov [kernel_args + 0 * 8], rax
-    lea rax, [d_reduce_scratch]
-    mov [kernel_args + 1 * 8], rax
-    lea rax, [reduce_scale_bits]
-    mov [kernel_args + 2 * 8], rax
-    lea rax, [reduce_value_count]
-    mov [kernel_args + 3 * 8], rax
-    REDUCE_LAUNCH_1D cu_func_scalar_mul
+    ; fused: dst[off..] += (grad * scale) / divisor in one pass (was scalar_mul->scratch
+    ; then accum_add_div; byte-identical, half the launches + no scratch round-trip).
     mov rax, [reduce_dst_base]
     add rax, [reduce_dst_offset]
     mov [reduce_dst_ptr], rax
     lea rax, [reduce_dst_ptr]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_reduce_scratch]
+    lea rax, [reduce_grad_ptr]
     mov [kernel_args + 1 * 8], rax
-    lea rax, [reduce_divisor]
+    lea rax, [reduce_scale_bits]
     mov [kernel_args + 2 * 8], rax
-    lea rax, [reduce_value_count]
+    lea rax, [reduce_divisor]
     mov [kernel_args + 3 * 8], rax
-    REDUCE_LAUNCH_1D cu_func_accum
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 4 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_scale_accum
 %endmacro
 %endif
 
@@ -1656,6 +1651,7 @@ section .data
     frontier_reduced_grad_emit_path db "tests/benchmark_schedule/d24_frontier_reduced_parameter_grads_f32.bin", 0
     reduce_scalar_mul_kernel_name db "scalar_mul", 0
     reduce_accum_kernel_name db "accum_add_div_f32", 0
+    reduce_scale_accum_kernel_name db "scale_accum_f32", 0
 %endif
     train_ce_mean_output_file db "tests/benchmark_schedule/d24_train_ce_loss_mean.bin", 0
     lean_marker_file db "tests/benchmark_schedule/d24_lean_mode.marker", 0
@@ -2084,6 +2080,7 @@ section .bss
     ; Phase 3 S1 in-runtime gradient reduction state (resident across passes)
     cu_func_scalar_mul resq 1
     cu_func_accum resq 1
+    cu_func_scale_accum resq 1
     d_reduced resq 1            ; main accumulator (ordinals 0..N-2), full grad size
     d_reduced_anchor resq 1     ; deferred highest-ordinal (anchor) contribution
     d_reduce_scratch resq 1     ; scaled-slice scratch (>= largest param row bytes)
@@ -5899,6 +5896,10 @@ _start:
     lea rdi, [cu_func_accum]
     mov rsi, [cu_module]
     lea rdx, [reduce_accum_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_scale_accum]
+    mov rsi, [cu_module]
+    lea rdx, [reduce_scale_accum_kernel_name]
     call cuda_module_get_function
 %endif
     lea rdi, [cu_func_value_residual]
