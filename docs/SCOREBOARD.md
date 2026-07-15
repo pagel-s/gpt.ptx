@@ -153,6 +153,14 @@ both byte-verified.** seq2048 is now well off the 48GB ceiling.
 pack −5.25, AdamW pack −5.06, param dedup −2.53). Muon d_state 10.5 -> ~2.53 GiB; AdamW
 d_state 12.94 -> 7.88 GiB. seq2048 K=5 fits with large headroom.
 
+**Benchmark point 2026-07-15 (post-memory-work, clean A6000 dev2, K=3):** steady step
+~46s (38.4 / 54.4s across the two steady steps; spread is an AdamW-phase stall), = the
+prior **45.2s = 1,449 tok/s within noise**. So the ~15.6 GiB reclaim is **speed-neutral**:
+the dedup's removed promote copy + reduce-fusion launch cut roughly offset the anchor
+host-staging's added ~5.4GB H<->D, and d_state packing is pure allocation size (no compute
+change). NOTE: GPU1 was contended by another user's vLLM (15.9GB) that day -- benchmark on
+an idle A6000 (dev2 was free) for a clean number.
+
 ## Phase 4 (the verdict / convergence) — directional state, 2026-07-15
 
 Attacked on maddog without H100. The fully hand-written d24 forward produces a **sensible
