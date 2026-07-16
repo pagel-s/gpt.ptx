@@ -1008,7 +1008,15 @@ ACTIVATION_SCOPE = {
 DTYPE = {
     "f32": 0,
     "i32": 1,
+    "bf16": 2,
 }
+DTYPE_SIZE = {"f32": 4, "i32": 4, "bf16": 2}
+
+# D24_BF16_ACT: activation-workspace slots stored bf16 (halved). Env-gated so the default
+# plan is byte-identical. Grows as bf16 slices land (Slice 1: mlp_act).
+BF16_ACT_SLOTS = set()
+if os.environ.get("D24_BF16_ACT") == "1":
+    BF16_ACT_SLOTS = {"mlp_act"}
 
 ACTIVATION_KIND = {
     "tokens": 0,
@@ -2510,7 +2518,7 @@ def activation_workspace_plan(config, topology_meta, schedule_i64):
 
     def add(kind, scope, layer_idx, count, dtype, dim0, dim1=1, dim2=1):
         row_idx = len(rows)
-        dtype_size = 4
+        dtype_size = DTYPE_SIZE[dtype]
         rows.append(
             [
                 ACTIVATION_KIND[kind],
@@ -2575,7 +2583,8 @@ def activation_workspace_plan(config, topology_meta, schedule_i64):
         ("dx_total", batch_model, batch_rows, dim, 1),
     ]
     for name, count, dim0, dim1, dim2 in reusable_specs:
-        add(name, "reusable", -1, count, "f32", dim0, dim1, dim2)
+        dt = "bf16" if name in BF16_ACT_SLOTS else "f32"
+        add(name, "reusable", -1, count, dt, dim0, dim1, dim2)
 
     plan = np.array(rows, dtype=np.int64)
     if plan.shape[1] != len(ACTIVATION_WORKSPACE_PLAN_FIELDS):
@@ -2586,7 +2595,8 @@ def activation_workspace_plan(config, topology_meta, schedule_i64):
         raise ValueError("activation workspace plan contains duplicate slots")
     if np.any(plan[:, 4] <= 0):
         raise ValueError("activation workspace plan contains non-positive counts")
-    if np.any(plan[:, 5] != plan[:, 4] * 4):
+    expected_bytes = plan[:, 4] * np.where(plan[:, 6] == DTYPE["bf16"], 2, 4)
+    if np.any(plan[:, 5] != expected_bytes):
         raise ValueError("activation workspace byte counts do not match dtype size")
     return plan
 

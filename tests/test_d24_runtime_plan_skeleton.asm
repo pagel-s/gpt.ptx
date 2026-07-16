@@ -4559,6 +4559,9 @@ extern adamw_kloop_d_state
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
 %ifndef FUSE_RACE
+%ifndef D24_BF16_ACT
+    ; D24_BF16_ACT halves this buffer (bf16) -> the f32-sized probe DtoH would overflow it,
+    ; so skip the diagnostic checksum (byte-identity gate doesn't apply in the bf16 regime).
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r11]
     mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_BYTE_COUNT * 8]
@@ -4574,6 +4577,7 @@ extern adamw_kloop_d_state
     jmp %%activation_checksum_loop
 %%activation_checksum_done:
     RECORD_FORWARD_MLP_CHECKSUM 2, frontier_mlp_activation_disabled_output_file, frontier_mlp_activation_enabled_output_file, MLP_PROBE_BYTES
+%endif
 %endif
 
     cmp qword [forward_recompute_mode], 0
@@ -5654,7 +5658,18 @@ _start:
     mov rax, [activation_workspace_plan_in + r10 + ACT_ELEMENT_COUNT * 8]
     cmp rax, 0
     jle fail
+%ifdef D24_BF16_ACT
+    ; bf16 activation slots store element*2 bytes; f32/i32 slots element*4.
+    cmp qword [activation_workspace_plan_in + r10 + ACT_DTYPE_ID * 8], 2
+    jne .ws_bytes_f32
+    shl rax, 1
+    jmp .ws_bytes_ready
+.ws_bytes_f32:
     shl rax, 2
+.ws_bytes_ready:
+%else
+    shl rax, 2
+%endif
     cmp rax, [activation_workspace_plan_in + r10 + ACT_BYTE_COUNT * 8]
     jne fail
 
