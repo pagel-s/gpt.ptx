@@ -1835,7 +1835,7 @@ section .bss
     accum_summary_saved resb 1
     train_ce_loss_sum resd 1
     accum_summary_backup resq SUMMARY_VALUES
-    adamw_x0_grad_accum resd RMS_PROBE_VALUES
+    adamw_x0_grad_accum resq 1   ; mmap'd (rows-scaled, .bss 2GB diet for larger token_rows)
     adamw_transition_scalar_accum resd BACKWARD_TRANSITION_SCALAR_VALUES
     adamw_value_stream_accum_ptr resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
     adamw_lm_head_grad_accum_ptr resq 1   ; mmap'd (201MB fixed)
@@ -2153,7 +2153,7 @@ section .bss
 %define PROBE_OUT_VALUES MLP_PROBE_VALUES
 %endif
     probe_out resd PROBE_OUT_VALUES
-    microbatch_frontier_seed_host resd RMS_PROBE_VALUES
+    microbatch_frontier_seed_host resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
     microbatch_host resb MICRO_SLICE_BYTES
     embedding_pos_zero resd D24_POS_VALUES
     summary_buf resq SUMMARY_VALUES
@@ -5556,6 +5556,8 @@ _start:
     ; like bss) so wide token-row profiles stay under the R_X86_64_32S limit.
     MMAP_HOST_BUF value_stream_carried_seed_ptr, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
     MMAP_HOST_BUF adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES * 4)
+    MMAP_HOST_BUF adamw_x0_grad_accum, (RMS_PROBE_VALUES * 4)
+    MMAP_HOST_BUF microbatch_frontier_seed_host, (RMS_PROBE_VALUES * 4)
     MMAP_HOST_BUF adamw_lm_head_grad_accum_ptr, (LM_HEAD_SAMPLE_VALUES * 4)
     MMAP_HOST_BUF lm_head_logit_out_ptr, (LM_HEAD_LOGIT_VALUES * 4)
     MMAP_HOST_BUF lm_head_grad_out_ptr, (LM_HEAD_SAMPLE_VALUES * 4)
@@ -6723,11 +6725,11 @@ generation_reforward:
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_dtoh
     lea rsi, [probe_out]
-    lea rdi, [microbatch_frontier_seed_host]
+    mov rdi, [microbatch_frontier_seed_host]
     mov rcx, RMS_PROBE_VALUES
     rep movsd
 %if D24_FRONTIER_SEED_FROM_MICROBATCH
-    WRITE_OUTPUT microbatch_frontier_seed_output_file, microbatch_frontier_seed_host, RMS_PROBE_BYTES
+    WRITE_OUTPUT_PTR microbatch_frontier_seed_output_file, microbatch_frontier_seed_host, RMS_PROBE_BYTES
 %endif
     ; generation/accumulation replays skip the probe/reference passes and go
     ; straight back to the frontier forward with the fresh embedding seed
@@ -12060,7 +12062,7 @@ generation_reforward:
     jne .frontier_chained_input_ready
     mov rdi, rbx
 %if D24_FRONTIER_SEED_FROM_MICROBATCH
-    lea rsi, [microbatch_frontier_seed_host]
+    mov rsi, [microbatch_frontier_seed_host]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_htod
 %else
@@ -16114,7 +16116,7 @@ backward_block_complete:
     WRITE_OUTPUT frontier_backward_all_transition_scalars_output_file, backward_transition_scalar_host, BACKWARD_TRANSITION_SCALAR_BYTES
     cmp qword [train_microstep_count], 1
     je .adamw_grads_accumulated
-    lea rdi, [adamw_x0_grad_accum]
+    mov rdi, [adamw_x0_grad_accum]
     lea rsi, [probe_out]
     mov rcx, RMS_PROBE_VALUES
     call adamw_grad_accumulate
@@ -16285,7 +16287,7 @@ backward_block_complete:
     movss [reduce_scale_bits], xmm0
 %endif
     movaps xmm1, xmm0
-    lea rdi, [adamw_x0_grad_accum]
+    mov rdi, [adamw_x0_grad_accum]
     mov rcx, RMS_PROBE_VALUES
     call adamw_grad_scale
 %ifndef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
@@ -16360,7 +16362,7 @@ backward_block_complete:
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_scale
 %endif
-    WRITE_OUTPUT_KEEP backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
+    WRITE_OUTPUT_KEEP_PTR backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
     WRITE_OUTPUT_KEEP transition_scalars_mean_output_file, adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_BYTES
     WRITE_OUTPUT_KEEP_PTR value_stream_samples_mean_output_file, adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     WRITE_OUTPUT_KEEP_PTR lm_head_grad_mean_output_file, adamw_lm_head_grad_accum_ptr, LM_HEAD_SAMPLE_BYTES
@@ -18691,7 +18693,7 @@ kloop_reenter:
     ; reported per-step CE is the running total -> K x inflation, e.g. 2x at step 1)
     mov dword [train_ce_loss_sum], 0
     mov byte [accum_summary_saved], 0
-    ZERO_ADAMW_ACCUM adamw_x0_grad_accum, RMS_PROBE_VALUES
+    ZERO_ADAMW_ACCUM_PTR adamw_x0_grad_accum, RMS_PROBE_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
 %ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     cmp qword [d_transition_scalar_accum], 0
