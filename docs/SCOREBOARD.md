@@ -161,6 +161,24 @@ host-staging's added ~5.4GB H<->D, and d_state packing is pure allocation size (
 change). NOTE: GPU1 was contended by another user's vLLM (15.9GB) that day -- benchmark on
 an idle A6000 (dev2 was free) for a clean number.
 
+## Phase 4 — REAL HEAD TRAINING lands, loss drops 14x, 2026-07-15
+
+`FUSE_KLOOP_REAL_HEAD` (commit 80292a8, gated OFF by default) makes the lm_head/wte actually
+TRAIN: it seeds the AdamW `d_state.head` from the real init (`lm_head_seed_in`, both head
+kinds) instead of the 0.75 fixture, and re-enables the publish so the trained head flows
+back to the forward. Result (K=8, real schedule, clean A6000): per-step CE **17835 -> 1253
+(14x drop)**, monotone — head + matrices both training. (Earlier the fixture-publish gave
+166-nats garbage; this proves the head-seed mapping is correct.) The head gradient is still
+a static incbin snapshot (fresh-per-step needs the live d_lm_head_grad_accum wire =
+S3-merge-for-head), but **real, effective head training is proven**.
+
+Faithful-training points (2026-07-15): **#3** real warmup schedule is the default (done);
+**#4** `bounded_token_rows` env-overridable `D24_BOUNDED_TOKEN_ROWS_OVERRIDE` (done, 4096
+regen passes checks); **#1** the kloop already does full-corpus (32-window) accumulation per
+step -- fresh data needs a bigger materialized corpus (not a loop bug); **#2b** real head
+training (done, above). Remaining for the full verdict: fresh-per-step head grad wire, bigger
+corpus, and the train-to-target run on 8xH100-class HW.
+
 ## Phase 4 — CONVERGENCE CURVE ACHIEVED, 2026-07-15
 
 The hand-written d24 training loop **provably converges**. K=12 fused kloop (seq2048, clean
