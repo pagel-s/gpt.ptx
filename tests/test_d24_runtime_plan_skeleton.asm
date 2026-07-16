@@ -1158,6 +1158,8 @@ section .data
     dbg_row_label_len equ $ - dbg_row_label
     dbg_pr_label db "FAILTRACE persisted_rows="
     dbg_pr_label_len equ $ - dbg_pr_label
+    dbg_site_label db "FAILTRACE site="
+    dbg_site_label_len equ $ - dbg_site_label
 %endif
     kernel_name db "vec_copy", 0
     value_gate_kernel_name db "value_gate_tile_probe", 0
@@ -1826,6 +1828,7 @@ section .bss
     val_ce_sum resd 1
     microbatch_active_row resq 1
     train_microstep resq 1
+    dbg_fail_site resq 1     ; FUSE_KLOOP_FAIL_TRACE phase marker
     backward_grad_micro_buf resb 160
     train_microstep_count resq 1
     accum_replay resb 1
@@ -2819,6 +2822,9 @@ extern adamw_kloop_d_state
 
 %macro PERSIST_BACKWARD_PARAMETER 2
     xor r15, r15
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    mov qword [dbg_fail_site], 3
+%endif
 %%find:
     cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
     jge fail
@@ -6382,6 +6388,9 @@ _start:
 .real_workspace_alloc_done:
 
 generation_reforward:
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    mov qword [dbg_fail_site], 1
+%endif
 %ifdef FUSE_PROFILE
     mov dil, 'p'                        ; pass start
     call kloop_prof_mark
@@ -6518,6 +6527,9 @@ generation_reforward:
     cmp rax, MICRO_SLICE_BYTES
     jne fail
 .microbatch_slice_ready:
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    mov qword [dbg_fail_site], 2
+%endif
     ; the token/target readbacks below reuse microbatch_host as scratch, so
     ; the bounded window is kept in a dedicated buffer (generation slides it;
     ; the value-embedding gather indexes the table with it) and emitted for
@@ -16376,6 +16388,9 @@ backward_block_complete:
 %endif
     xor r15, r15
 .reduce_write_loop:
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    mov qword [dbg_fail_site], 4
+%endif
     cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
     jge .reduce_write_done
     mov r10, r15
@@ -16642,6 +16657,11 @@ fail:
     mov rsi, dbg_pr_label_len
     call sys_print
     mov rdi, [backward_persisted_parameter_rows]
+    call print_uint
+    lea rdi, [dbg_site_label]
+    mov rsi, dbg_site_label_len
+    call sys_print
+    mov rdi, [dbg_fail_site]
     call print_uint
 %endif
     mov rdi, 1
