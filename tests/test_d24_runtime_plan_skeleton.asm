@@ -6567,6 +6567,9 @@ generation_reforward:
     je .value_stream_rows_ready
     call gather_value_embedding_rows
 .value_stream_rows_ready:
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    mov qword [dbg_fail_site], 5
+%endif
     mov rdi, [d_microbatch_slice]
     lea rsi, [microbatch_host]
     mov rdx, MICRO_SLICE_BYTES
@@ -7424,6 +7427,9 @@ generation_reforward:
     inc rcx
     jmp .embedding_attention_value_sample_xor_loop
 .embedding_attention_value_sample_xor_done:
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    mov qword [dbg_fail_site], 6
+%endif
 %endif
     mov r10, [all_layer_forward_plan_in + FORWARD_PLAN_PROBS_WORKSPACE_SLOT * 8]
     mov r11, [all_layer_forward_plan_in + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
@@ -7492,6 +7498,9 @@ generation_reforward:
     xor rcx, rcx
     xor rbx, rbx
 .probe_verify_loop:
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    mov qword [dbg_fail_site], 7
+%endif
     cmp rcx, PROBE_VALUES
     jge .probe_verify_done
     mov eax, [probe_out + rcx * 4]
