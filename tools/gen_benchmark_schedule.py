@@ -1332,6 +1332,7 @@ def schedule_config_by_name(name):
             # a larger batch without editing this table; default = the config's value
             # (byte-identical). Must stay a multiple of 64 (kernel tiling) and <= the
             # full device batch (device_batch_size * seq_len).
+            changes = {}
             override = os.environ.get("D24_BOUNDED_TOKEN_ROWS_OVERRIDE")
             if override:
                 rows = int(override)
@@ -1340,7 +1341,21 @@ def schedule_config_by_name(name):
                         f"D24_BOUNDED_TOKEN_ROWS_OVERRIDE={rows} must be a positive "
                         "multiple of 64"
                     )
-                return replace(config, bounded_token_rows=rows)
+                changes["bounded_token_rows"] = rows
+            # microbatch decomposition knob: device_batch_size sets how many sequences
+            # a microstep processes. grad_accum_steps auto-recomputes from total_batch,
+            # so device_batch_size=1 => grad_accum 64 => 512 microsteps of one full
+            # 2048-tok sequence each = a FULL SWEEP of the global batch at low per-step
+            # memory (the forward processes one sequence at a time, capped at seq_len).
+            # Total batch (device*accum*world*seq) is unchanged, so the LR schedule holds.
+            dbs = os.environ.get("D24_DEVICE_BATCH_SIZE_OVERRIDE")
+            if dbs:
+                n = int(dbs)
+                if n <= 0:
+                    raise ValueError(f"D24_DEVICE_BATCH_SIZE_OVERRIDE={n} must be positive")
+                changes["device_batch_size"] = n
+            if changes:
+                return replace(config, **changes)
             return config
     known = ", ".join(config.name for config in SCHEDULE_CASES)
     raise KeyError(f"unknown schedule profile {name!r}; known profiles: {known}")
