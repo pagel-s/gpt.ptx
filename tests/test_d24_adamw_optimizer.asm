@@ -382,11 +382,6 @@ extern print_uint
 ; its own runtime buffer, lm_head (kind 1) to the incbin seed.
 extern lm_head_seed_in
 extern kloop_wte_seed_ptr
-%ifdef FUSE_KLOOP_REAL_HEAD
-; the runtime's live per-step mean head gradient (fresh each outer step), so the head
-; trains on the CURRENT gradient instead of a static build-time incbin snapshot.
-extern adamw_lm_head_grad_accum_ptr
-%endif
 extern resid_lambda_seed_in
 extern x0_lambda_seed_in
 ; the runtime's per-window value-embed gather reads the kind-9 tables straight
@@ -955,22 +950,13 @@ _start:
     lea rdi, [h_grad]
     mov rcx, [current_sample_count]
     rep movsd
-%ifdef FUSE_KLOOP_REAL_HEAD
-    ; #2b fresh: source the runtime's LIVE per-step mean head gradient (this step's
-    ; real backward), not the static incbin -> truly fresh-per-step head training.
-    mov r10, [adamw_lm_head_grad_accum_ptr]
-%endif
     xor r14, r14
 .chunk_lm_head_gradient_loop:
     cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
     jge .chunk_lm_head_gradient_done
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
     add rdx, r14
-%ifdef FUSE_KLOOP_REAL_HEAD
-    mov eax, [r10 + rdx * 4]
-%else
     mov eax, [lm_head_grad_in + rdx * 4]
-%endif
     mov rdx, r11
     add rdx, r14
     mov [h_grad + rdx * 4], eax
