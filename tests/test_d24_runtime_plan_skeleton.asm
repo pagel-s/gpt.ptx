@@ -1825,6 +1825,9 @@ section .bss
     adamw_x0_grad_accum resd RMS_PROBE_VALUES
     adamw_transition_scalar_accum resd BACKWARD_TRANSITION_SCALAR_VALUES
     adamw_value_stream_accum_ptr resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
+    ; #2b fresh-per-step head gradient: exposed so the fused AdamW reads the runtime's
+    ; live per-step mean head gradient (this buffer) instead of a static build-time incbin.
+    global adamw_lm_head_grad_accum_ptr
     adamw_lm_head_grad_accum_ptr resq 1   ; mmap'd (201MB fixed)
     gen_top_k resq 1
     gen_temperature resd 1
