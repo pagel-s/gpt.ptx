@@ -20,6 +20,24 @@ contiguous AdamW-grad alloc (net-negative; confirms the "cuMemFree is not waste 
 fragment" memory note).
 
 
+## bf16 activation STORAGE (memory win) — Slice 1a-full LANDED, 2026-07-16 (commit ca61316)
+The activation-workspace plan now carries a per-row dtype. Under `D24_BF16_ACT=1` the
+`mlp_act` slot is emitted bf16 (element*2 bytes) — `805MB -> 402MB` at the full micro-token
+config (dtype flips 0->2 in the plan; default flag-off plan byte-identical). Two runtime
+fixes made it real: the pseudo-offset workspace-alloc guard assumed `element*4` (tripped on
+bf16, early-exit) — now gated to size bf16 rows at `element*2`; and the non-RACE MLP
+activation checksum probe is skipped under the flag (an f32-sized DtoH would overflow the
+halved buffer). The real `cuMemAlloc` already used `byte_count` directly.
+VERIFIED locally: flag-off base gate byte-exact (`runtime_train_ce_loss_mean=68.989494`);
+flag-on runs clean with the 402MB buffer (EXIT 0) and `d24_train_ce_loss_mean=68.93782806`
+— identical to Slice 1a's compute-bf16 value, within tolerance. The mechanism
+(`BF16_ACT_SLOTS` in gen_benchmark_schedule.py) makes future slices a one-line plan add;
+the remaining kernel work per slice is producer-writes-bf16 + consumer-reads-bf16. NOTE:
+`mlp_act` is sized by micro_token_count (32768), so the 402MB saving is large at the full
+config but only ~25MB at the seq2048-bounded ceiling — the real ceiling relief is the
+attention scores/probs slots (~1.15GB, Slice 4), the next target.
+
+
 # Scoreboard
 
 Throughput of the handwritten PTX/assembly d24 trainer, against the target:
