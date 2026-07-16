@@ -168,9 +168,12 @@ TRAIN: it seeds the AdamW `d_state.head` from the real init (`lm_head_seed_in`, 
 kinds) instead of the 0.75 fixture, and re-enables the publish so the trained head flows
 back to the forward. Result (K=8, real schedule, clean A6000): per-step CE **17835 -> 1253
 (14x drop)**, monotone — head + matrices both training. (Earlier the fixture-publish gave
-166-nats garbage; this proves the head-seed mapping is correct.) The head gradient is still
-a static incbin snapshot (fresh-per-step needs the live d_lm_head_grad_accum wire =
-S3-merge-for-head), but **real, effective head training is proven**.
+166-nats garbage; this proves the head-seed mapping is correct.) **The head gradient is ALSO already fresh-per-step**: `reload_fresh_grad` (adamw
+:1974) `sys_pread`s the runtime's fresh `d24_lm_head_weight_grad_mean_f32.bin` into
+`lm_head_grad_in` every outer step, so the 14x drop used real head params + publish +
+**fresh-per-step real gradients** — the complete real head training, not a static snapshot.
+(A device-buffer variant of the same data was tried and reverted as redundant: identical
+trace confirmed both routes carry the same live mean.)
 
 Faithful-training points (2026-07-15): **#3** real warmup schedule is the default (done);
 **#4** `bounded_token_rows` env-overridable `D24_BOUNDED_TOKEN_ROWS_OVERRIDE` (done, 4096
