@@ -2328,6 +2328,25 @@ extern adamw_kloop_d_state
 %endif
 %endmacro
 
+; Free an array of %2 device-pointer slots (skipping nulls), nulling each. r12 survives
+; cuda_mem_free (same as .real_free_loop). Used to release the forward-only bf16 weight
+; mirrors before the optimizer handoff so their ~1.35GB is available for larger batches.
+%macro FREE_PTR_SLICE 2
+    xor r12, r12
+%%loop:
+    cmp r12, %2
+    jge %%done
+    mov rdi, [%1 + r12 * 8]
+    test rdi, rdi
+    jz %%next
+    call cuda_mem_free
+    mov qword [%1 + r12 * 8], 0
+%%next:
+    inc r12
+    jmp %%loop
+%%done:
+%endmacro
+
 %macro FREE_DEVICE_PTR_IF_RACE 1
 %ifdef FUSE_RACE
     FREE_DEVICE_PTR_IF_ALLOCATED %1
@@ -16240,6 +16259,15 @@ backward_block_complete:
     FREE_DEVICE_PTR_IF_RACE d_backward_ln2
     FREE_DEVICE_PTR_IF_RACE d_backward_mlp_weight
     FREE_DEVICE_PTR_IF_RACE d_backward_mlp_activation
+%ifdef FUSE_KLOOP
+    ; release the forward-only bf16 weight mirrors (~1.35GB) before the reduce/optimizer
+    ; handoff; the next pass re-allocs + reconverts them (weight_mirror_gen bumped at
+    ; reenter). Frees the headroom the AdamW gradient buffer needs at larger token_rows.
+    FREE_PTR_SLICE proj_weight_mirror, (D24_LAYER_COUNT * 3)
+    FREE_PTR_SLICE attnout_weight_mirror, D24_LAYER_COUNT
+    FREE_PTR_SLICE fc_weight_mirror, D24_LAYER_COUNT
+    FREE_PTR_SLICE mlpproj_weight_mirror, D24_LAYER_COUNT
+%endif
     cmp byte [accum_summary_saved], 0
     je .accum_restore_done
     cld
