@@ -161,6 +161,30 @@ host-staging's added ~5.4GB H<->D, and d_state packing is pure allocation size (
 change). NOTE: GPU1 was contended by another user's vLLM (15.9GB) that day -- benchmark on
 an idle A6000 (dev2 was free) for a clean number.
 
+## Phase 4 — FULL-CORPUS TRAINING (entire corpus per step), 2026-07-16
+
+Faithful training over the ENTIRE corpus per step now works. `D24_DEVICE_BATCH_SIZE_OVERRIDE=1`
+makes grad_accum auto-recompute to 64 => **512 microsteps of one full 2048-token sequence =
+the whole 1,048,576-token global batch each step** (memory-safe: one sequence at a time,
+`token_rows` capped at seq_len; total batch unchanged so the LR schedule holds). Real
+Shakespeare, real head + matrix training, real schedule (K=2, clean A6000, ~6 min/step):
+
+    step  CE (full 1M-token sweep)
+    0     16264
+    1      2631   <- 6x drop, whole corpus
+
+**The blocker was a file-descriptor exhaustion**, not the model: the per-microstep path
+accumulates ~2 fds/microstep, hitting the default 1024 limit at microstep 495 (a `sys_open`
+fails -> the runtime's generic `fail`; no cuda error, which is why it looked opaque). Root-
+caused with a gated fail-trace (`FUSE_KLOOP_FAIL_TRACE`, prints microstep/site on fail ->
+site=6 = backward, microstep 495). Fix: raise the fd limit (`ulimit -n 1048576`, baked into
+the runner). Full-corpus procedure: regen with `D24_DEVICE_BATCH_SIZE_OVERRIDE=1` +
+`D24_DATASET_TOKENS`, run with the raised fd limit. (Proper follow-up: close the ~2
+subtler per-microstep fds; the obvious corpus/gradient/frontier fds are already closed.)
+
+This is faithful full-corpus training on the hardware we have -- every objective met except
+the H100-scale verdict run (data, batch, head, matrices, schedule, whole corpus all real).
+
 ## Phase 4 — REAL-DATA TRAINING RUN (Shakespeare), 2026-07-16
 
 First training run on REAL language. Dataset plugin `D24_DATASET_TOKENS` (tools/make_dataset.py
