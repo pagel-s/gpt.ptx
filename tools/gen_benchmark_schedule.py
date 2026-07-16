@@ -1331,7 +1331,13 @@ def apply_env_overrides(config):
     - D24_DEVICE_BATCH_SIZE_OVERRIDE: sequences per microstep. grad_accum auto-recomputes
       from total_batch, so device_batch_size=1 => 512 microsteps of one full 2048-tok
       sequence = a FULL SWEEP of the global batch at low per-step memory (one sequence at
-      a time). Total batch is unchanged, so the LR schedule holds."""
+      a time). Total batch is unchanged, so the LR schedule holds.
+
+    Scoped to the config named by BENCHMARK_PREFIX (or D24_OVERRIDE_TARGET) so generating
+    the full case list only reshapes the one being trained -- the others stay default."""
+    target = os.environ.get("D24_OVERRIDE_TARGET") or os.environ.get("BENCHMARK_PREFIX")
+    if target and config.name != target:
+        return config
     changes = {}
     override = os.environ.get("D24_BOUNDED_TOKEN_ROWS_OVERRIDE")
     if override:
