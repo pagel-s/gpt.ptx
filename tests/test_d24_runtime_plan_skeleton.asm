@@ -1214,6 +1214,9 @@ section .data
     ce_grad_kernel_name db "softmax_cross_entropy_grad", 0
     ce_loss_rows_kernel_name db "ce_loss_rows", 0
     relu_squared_kernel_name db "relu_squared_f32", 0
+%ifdef D24_BF16_ACT
+    relu_squared_out_bf16_kernel_name db "relu_squared_out_bf16", 0
+%endif
     relu_squared_backward_kernel_name db "relu_squared_backward_f32", 0
     rmsnorm_backward_kernel_name db "rmsnorm_backward_f32", 0
     residual_add_kernel_name db "residual_add", 0
@@ -1957,6 +1960,9 @@ section .bss
     cu_func_ce_grad resq 1
     cu_func_ce_loss_rows resq 1
     cu_func_relu_squared resq 1
+%ifdef D24_BF16_ACT
+    cu_func_relu_squared_out_bf16 resq 1
+%endif
     cu_func_relu_squared_backward resq 1
     cu_func_rmsnorm_backward resq 1
     cu_func_residual_add resq 1
@@ -6149,6 +6155,12 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [relu_squared_kernel_name]
     call cuda_module_get_function
+%ifdef D24_BF16_ACT
+    lea rdi, [cu_func_relu_squared_out_bf16]
+    mov rsi, [cu_module]
+    lea rdx, [relu_squared_out_bf16_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_relu_squared_backward]
     mov rsi, [cu_module]
     lea rdx, [relu_squared_backward_kernel_name]
