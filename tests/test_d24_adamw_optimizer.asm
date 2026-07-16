@@ -345,6 +345,14 @@ section .bss
     slice_ptrs resq 4
     current_output_offset resq 1
     resident_step resq 1
+    ; #2b real head training: the wte(kind0)/lm_head(kind1) checkpoint block bases +
+    ; byte sizes, scanned from adamw_plan once, so res_init can seed d_state.head from
+    ; the REAL init (lm_head_seed_in) instead of the 0.75 fixture. Both head kinds init
+    ; from lm_head_seed_in (the runtime ties wte==lm_head==lm_head_seed_in).
+    head_wte_base resq 1
+    head_wte_bytes resq 1
+    head_lmh_base resq 1
+    head_lmh_bytes resq 1
 %ifdef FUSE_PROFILE
     dbg_grad_probe resd 1
 %endif
@@ -1482,6 +1490,36 @@ _start:
     cmp qword [kloop_step], 1
     jne .resident_init_done
 %endif
+%ifdef FUSE_KLOOP_REAL_HEAD
+    ; #2b: scan adamw_plan once for the wte(0)/lm_head(1) block base + byte size so
+    ; res_init can seed d_state.head from the real init instead of the 0.75 fixture.
+    mov qword [head_wte_base], -1
+    mov qword [head_lmh_base], -1
+    xor r12, r12
+.head_scan_loop:
+    cmp r12, ADAMW_ROWS
+    jge .head_scan_done
+    mov r13, r12
+    imul r13, ADAMW_ROW_BYTES
+    mov rax, [adamw_plan_in + r13 + PLAN_KIND * 8]
+    mov rbx, [adamw_plan_in + r13 + PLAN_PARAM_OFFSET * 8]
+    mov rcx, [adamw_plan_in + r13 + PLAN_PARAMETER_COUNT * 8]
+    shl rcx, 2
+    cmp rax, ADAMW_KIND_WTE
+    jne .head_scan_lmh
+    mov [head_wte_base], rbx
+    mov [head_wte_bytes], rcx
+    jmp .head_scan_next
+.head_scan_lmh:
+    cmp rax, ADAMW_KIND_LM_HEAD
+    jne .head_scan_next
+    mov [head_lmh_base], rbx
+    mov [head_lmh_bytes], rcx
+.head_scan_next:
+    inc r12
+    jmp .head_scan_loop
+.head_scan_done:
+%endif
     mov qword [resident_chunk], 0
 .resident_init:
     mov rax, [resident_chunk]
@@ -1498,6 +1536,40 @@ _start:
     mov rdi, [d_state]
     add rdi, [current_packed_param_offset]
     lea rsi, [h_param]
+%ifdef FUSE_KLOOP_REAL_HEAD
+    ; #2b: for a head chunk (param offset inside the wte or lm_head block), seed from
+    ; the REAL init lm_head_seed_in[param_offset - block_base] instead of the fixture.
+    mov rax, [current_param_offset]
+    ; wte block?
+    mov r10, [head_wte_base]
+    cmp r10, -1
+    je .rh_try_lmh
+    cmp rax, r10
+    jb .rh_try_lmh
+    mov r11, r10
+    add r11, [head_wte_bytes]
+    cmp rax, r11
+    jae .rh_try_lmh
+    sub rax, r10
+    lea rsi, [lm_head_seed_in]
+    add rsi, rax
+    jmp .rh_src_ready
+.rh_try_lmh:
+    mov rax, [current_param_offset]
+    mov r10, [head_lmh_base]
+    cmp r10, -1
+    je .rh_src_ready
+    cmp rax, r10
+    jb .rh_src_ready
+    mov r11, r10
+    add r11, [head_lmh_bytes]
+    cmp rax, r11
+    jae .rh_src_ready
+    sub rax, r10
+    lea rsi, [lm_head_seed_in]
+    add rsi, rax
+.rh_src_ready:
+%endif
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
     mov rdi, [d_state]
@@ -1665,6 +1737,7 @@ _start:
     ; trains on them. d_state is still resident here (freed only on the final step).
     mov qword [kloop_seed_row], 0
 %ifndef FUSE_KLOOP_PUBLISH_FIXTURE_HEAD
+%ifndef FUSE_KLOOP_REAL_HEAD    ; #2b: REAL_HEAD publishes the (now real-seeded) head
     ; The bounded kloop AdamW loads a 0.75 FIXTURE for the seed-kind params
     ; (wte kind 0 / lm_head kind 1), NOT the real weights (d24_adamw_parameter_source
     ; is 0.75 everywhere vs the real -0.01.. init). Publishing them overwrites the
@@ -1674,6 +1747,7 @@ _start:
     ; normally -> the loss descends. Define FUSE_KLOOP_PUBLISH_FIXTURE_HEAD only once
     ; the AdamW carries REAL head params + real head gradients.
     jmp .kloop_seed_done
+%endif
 %endif
 .kloop_seed_loop:
     mov r13, [kloop_seed_row]      ; reload each iter — the dtoh call clobbers r13/r14
