@@ -12829,6 +12829,14 @@ generation_reforward:
     ; single-train-row profiles keep the legacy image name; with gradient
     ; accumulation every pass writes the per-microstep contribution image
     ; named by its plan row's microstep (the reducer's rank-block shape)
+%ifdef FUSE_KLOOP
+    ; K-loop: the reduction is on-device (D24_INRUNTIME_REDUCE) and PERSIST skips the
+    ; per-microstep image pwrite -- so this per-microstep file was opened + closed
+    ; (0-byte) for nothing. At 512 microsteps that open leaked ~1 fd/microstep (the
+    ; matching close is once-per-pass, after the loop) and exhausted the fd table at
+    ; microstep ~495. Skip the open entirely; leave the fd 0 (the close is guarded).
+    mov qword [backward_gradient_fd], 0
+%else
     mov rdi, frontier_backward_parameter_gradient_file
     cmp qword [train_microstep_count], 1
     je .grad_image_path_ready
@@ -12845,6 +12853,7 @@ generation_reforward:
     test rax, rax
     js fail
     mov [backward_gradient_fd], rax
+%endif
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1: per-pass reduction params + one-time resident accumulators.
     ; Active only for multi-microstep accumulation (the reduced grad needs >1
@@ -16603,9 +16612,13 @@ generation_cleanup:
     jne .backward_state_skipped
     cmp qword [backward_persisted_parameter_rows], FRONTIER_PARAMETER_STREAM_ROWS
     jne fail
+%ifndef FUSE_KLOOP
+    ; K-loop never opened the per-microstep gradient image, so backward_gradient_fd
+    ; is 0 -- do NOT sys_close(0) (that would close stdin). Non-kloop closes normally.
     mov rdi, [backward_gradient_fd]
     call sys_close
     mov qword [backward_gradient_fd], 0
+%endif
 .backward_state_skipped:
     mov rdi, [frontier_stream_host]
     mov rsi, FRONTIER_STREAM_MAX_BYTES
