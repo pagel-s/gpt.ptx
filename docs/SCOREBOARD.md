@@ -173,14 +173,19 @@ Shakespeare, real head + matrix training, real schedule (K=2, clean A6000, ~6 mi
     0     16264
     1      2631   <- 6x drop, whole corpus
 
-**The blocker was a file-descriptor exhaustion**, not the model: the per-microstep path
-accumulates ~2 fds/microstep, hitting the default 1024 limit at microstep 495 (a `sys_open`
-fails -> the runtime's generic `fail`; no cuda error, which is why it looked opaque). Root-
-caused with a gated fail-trace (`FUSE_KLOOP_FAIL_TRACE`, prints microstep/site on fail ->
-site=6 = backward, microstep 495). Fix: raise the fd limit (`ulimit -n 1048576`, baked into
-the runner). Full-corpus procedure: regen with `D24_DEVICE_BATCH_SIZE_OVERRIDE=1` +
-`D24_DATASET_TOKENS`, run with the raised fd limit. (Proper follow-up: close the ~2
-subtler per-microstep fds; the obvious corpus/gradient/frontier fds are already closed.)
+**The blocker was a file-descriptor LEAK**, not the model, and it's now PROPERLY FIXED
+(commit ca4ecc4). Root cause: under FUSE_KLOOP the per-microstep gradient IMAGE file was
+`sys_open`ed each microstep (12844) but the matching close is once-per-pass -- and the kloop
+never even writes it (it reduces on-device via D24_INRUNTIME_REDUCE; PERSIST skips the image
+pwrite). So it created a 0-byte file for nothing, leaking ~1 fd/microstep; with CUDA's ~530
+base fds that hit the 1024 limit at microstep ~495, where the NEXT `sys_open` failed ->
+generic `fail` (no cuda error, which is why it looked opaque). Found with a gated fail-trace
+(`FUSE_KLOOP_FAIL_TRACE` -> site=6/backward/microstep 495) + a static open/close audit +
+strace (setup clean, max fd 34; leak is loop-only). **Fix: skip the gradient-image open+close
+under FUSE_KLOOP** (fd left 0; close guarded so it never sys_close(0)=stdin). **Confirmed: the
+full 512-microstep sweep now completes at the DEFAULT 1024 fd limit** (CE 16264, no fail) --
+the earlier `ulimit -n` raise in the runner is now redundant belt-and-braces. Full-corpus
+procedure: regen with `D24_DEVICE_BATCH_SIZE_OVERRIDE=1` + `D24_DATASET_TOKENS`, then run.
 
 This is faithful full-corpus training on the hardware we have -- every objective met except
 the H100-scale verdict run (data, batch, head, matrices, schedule, whole corpus all real).
