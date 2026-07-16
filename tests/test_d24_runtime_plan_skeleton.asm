@@ -4535,7 +4535,11 @@ extern adamw_kloop_d_state
     mov [kernel_args + 1 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_VALUES * 8]
     mov [kernel_args + 2 * 8], rax
+%ifdef D24_BF16_ACT
+    mov rdi, [cu_func_relu_squared_out_bf16]   ; write the MLP activation as bf16
+%else
     mov rdi, [cu_func_relu_squared]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -4707,7 +4711,11 @@ extern adamw_kloop_d_state
     mov rcx, 1
     mov r8, 128
     mov r9, 1
+%ifdef D24_BF16_ACT
+    mov rdi, [cu_func_matmul_transb_mma_tiled]   ; bf16 activation input (relu wrote bf16)
+%else
     mov rdi, [cu_func_matmul_transb_mma_tiled_f32a]
+%endif
     push 0
     lea rax, [kernel_args]
     push rax

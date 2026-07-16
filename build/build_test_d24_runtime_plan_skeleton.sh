@@ -21,6 +21,9 @@ BF16_SUFFIX="${BF16_SUFFIX}${REDUCE_SUFFIX}"
 FUSE_MUON_BUILD="${FUSE_MUON_BUILD:-0}"
 FUSE_ADAMW_CHAIN="${FUSE_ADAMW_CHAIN:-0}"
 FUSE_DEFINES=()
+# bf16 activation storage (Slice 1: MLP activation). Bare -D since the asm uses %ifdef.
+D24_BF16_ACT="${D24_BF16_ACT:-0}"
+if [ "${D24_BF16_ACT}" = "1" ]; then FUSE_DEFINES+=("-DD24_BF16_ACT"); fi
 if [ "${FUSE_MUON_BUILD}" = "1" ]; then
   FUSE_DEFINES+=("-DFUSE_MUON")
   BF16_SUFFIX="${BF16_SUFFIX}_fusemuon"
