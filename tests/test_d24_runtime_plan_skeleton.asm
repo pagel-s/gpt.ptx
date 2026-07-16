@@ -2347,6 +2347,19 @@ extern adamw_kloop_d_state
 %%done:
 %endmacro
 
+; Re-alloc a device buffer (%1) of %2 bytes if it was freed (null). Used at kloop_reenter
+; to restore the forward scratch freed before the optimizer handoff.
+%macro REALLOC_IF_NULL 2
+    cmp qword [%1], 0
+    jne %%done
+    lea rdi, [%1]
+    mov rsi, %2
+    call cuda_mem_alloc
+    cmp qword [%1], 0
+    je fail
+%%done:
+%endmacro
+
 %macro FREE_DEVICE_PTR_IF_RACE 1
 %ifdef FUSE_RACE
     FREE_DEVICE_PTR_IF_ALLOCATED %1
@@ -16267,6 +16280,14 @@ backward_block_complete:
     FREE_PTR_SLICE attnout_weight_mirror, D24_LAYER_COUNT
     FREE_PTR_SLICE fc_weight_mirror, D24_LAYER_COUNT
     FREE_PTR_SLICE mlpproj_weight_mirror, D24_LAYER_COUNT
+    ; free the big O(rows^2) attention scratch (~1.5GB at token_rows=4096) too -- pure
+    ; forward/backward scratch the optimizer never reads. generation_cleanup (which used
+    ; to free these) is unreachable on training steps (jmp adamw_fused_entry fires first),
+    ; so they'd otherwise stay resident through the optimizer. Re-alloc'd at kloop_reenter.
+    ; These are LARGE contiguous frees -> give the AdamW gradient buffer contiguous room.
+    FREE_DEVICE_PTR_IF_ALLOCATED d_attention_scores
+    FREE_DEVICE_PTR_IF_ALLOCATED d_attention_probs
+    FREE_DEVICE_PTR_IF_ALLOCATED d_frontier_norm
 %endif
     cmp byte [accum_summary_saved], 0
     je .accum_restore_done
@@ -18640,6 +18661,12 @@ kloop_reenter:
     FREE_DEVICE_PTR d_reduced
     FREE_DEVICE_PTR_IF_ALLOCATED d_reduced_anchor
     FREE_DEVICE_PTR_IF_ALLOCATED d_reduce_scratch
+    ; restore the forward scratch freed at .microsteps_done (sizes saved in summary_buf at
+    ; first alloc). Now, after d_reduced is freed, there is contiguous room. The next
+    ; forward (jmp generation_reforward, below) skips the one-time frontier alloc block.
+    REALLOC_IF_NULL d_attention_scores, [summary_buf + 1026 * 8]
+    REALLOC_IF_NULL d_attention_probs, [summary_buf + 1033 * 8]
+    REALLOC_IF_NULL d_frontier_norm, [summary_buf + 1007 * 8]
 %ifdef FUSE_RACE
     ; head buffers persist across passes; the optimizer just rewrote the
     ; lm-head weights, so drop the device copy to force a fresh upload
