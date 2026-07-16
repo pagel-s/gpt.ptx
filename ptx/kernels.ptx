@@ -2296,9 +2296,10 @@ $L_relu_squared_ret:
     ret;
 }
 
-// bf16 in/out variant (D24_BF16_ACT MLP intermediate): widen bf16->f32, relu^2 in f32,
-// round-to-nearest-even back to bf16 (same recipe as f32_to_bf16).
-.visible .entry relu_squared_bf16(
+// f32-in / bf16-out variant (D24_BF16_ACT MLP activation): relu^2 in f32 on the f32 fc
+// output, round-to-nearest-even to bf16 (same recipe as f32_to_bf16) into the halved
+// activation buffer that the proj GEMM then reads as bf16.
+.visible .entry relu_squared_out_bf16(
     .param .u64 A,
     .param .u64 C_out,
     .param .u32 N
@@ -2318,14 +2319,11 @@ $L_relu_squared_ret:
     mov.u32 %r4, %tid.x;
     mad.lo.s32 %r5, %r2, %r3, %r4;
     setp.ge.u32 %p1, %r5, %r1;
-    @%p1 bra $L_relu_squared_bf16_ret;
+    @%p1 bra $L_relu_squared_out_bf16_ret;
 
-    mul.wide.u32 %rd3, %r5, 2;
+    mul.wide.u32 %rd3, %r5, 4;
     add.s64 %rd4, %rd1, %rd3;
-    add.s64 %rd5, %rd2, %rd3;
-    ld.global.u16 %r6, [%rd4];
-    shl.b32 %r6, %r6, 16;
-    mov.b32 %f1, %r6;
+    ld.global.f32 %f1, [%rd4];
     max.f32 %f1, %f1, 0f00000000;
     mul.f32 %f1, %f1, %f1;
     mov.b32 %r7, %f1;
@@ -2334,9 +2332,11 @@ $L_relu_squared_ret:
     add.u32 %r9, %r7, 32767;
     add.u32 %r9, %r9, %r8;
     shr.u32 %r9, %r9, 16;
+    mul.wide.u32 %rd6, %r5, 2;
+    add.s64 %rd5, %rd2, %rd6;
     st.global.u16 [%rd5], %r9;
 
-$L_relu_squared_bf16_ret:
+$L_relu_squared_out_bf16_ret:
     ret;
 }
 
