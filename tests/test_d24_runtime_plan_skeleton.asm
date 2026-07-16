@@ -1149,6 +1149,16 @@ section .data
     msg_ok_len equ $ - msg_ok
     msg_fail db "D24 runtime plan skeleton failed", 10
     msg_fail_len equ $ - msg_fail
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    dbg_ms_label db "FAILTRACE microstep="
+    dbg_ms_label_len equ $ - dbg_ms_label
+    dbg_mc_label db "FAILTRACE microstep_count="
+    dbg_mc_label_len equ $ - dbg_mc_label
+    dbg_row_label db "FAILTRACE active_row="
+    dbg_row_label_len equ $ - dbg_row_label
+    dbg_pr_label db "FAILTRACE persisted_rows="
+    dbg_pr_label_len equ $ - dbg_pr_label
+%endif
     kernel_name db "vec_copy", 0
     value_gate_kernel_name db "value_gate_tile_probe", 0
     value_stream_kernel_name db "value_embed_stream_probe", 0
@@ -16611,6 +16621,29 @@ fail:
     mov rdi, msg_fail
     mov rsi, msg_fail_len
     call sys_print
+%ifdef FUSE_KLOOP_FAIL_TRACE
+    ; diagnostic: dump loop state so a fail can be localized (print-only, fail path)
+    lea rdi, [dbg_ms_label]
+    mov rsi, dbg_ms_label_len
+    call sys_print
+    mov rdi, [train_microstep]
+    call print_uint
+    lea rdi, [dbg_mc_label]
+    mov rsi, dbg_mc_label_len
+    call sys_print
+    mov rdi, [train_microstep_count]
+    call print_uint
+    lea rdi, [dbg_row_label]
+    mov rsi, dbg_row_label_len
+    call sys_print
+    mov rdi, [microbatch_active_row]
+    call print_uint
+    lea rdi, [dbg_pr_label]
+    mov rsi, dbg_pr_label_len
+    call sys_print
+    mov rdi, [backward_persisted_parameter_rows]
+    call print_uint
+%endif
     mov rdi, 1
     call sys_exit
 

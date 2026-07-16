@@ -60,6 +60,9 @@ PY
     # print per-step train CE (x1e6) to stdout; convergence trace only
     FUSE_DEFINES+=("-DFUSE_KLOOP_LOSS_TRACE")
   fi
+  if [ "${FUSE_KLOOP_FAIL_TRACE:-0}" = "1" ]; then
+    FUSE_DEFINES+=("-DFUSE_KLOOP_FAIL_TRACE")
+  fi
   if [ "${FUSE_KLOOP_SKIP_VE_GATHER:-0}" = "1" ]; then
     # diagnostic: on outer steps >=2 keep the stale value-embed seed instead of
     # gathering from the resident AdamW state (isolates the re-entry divergence)
