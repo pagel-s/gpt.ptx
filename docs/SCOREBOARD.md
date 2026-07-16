@@ -1,3 +1,25 @@
+# SCOREBOARD
+
+## Larger batch (token_rows=4096, 2 seqs/microstep) NOW WORKS, 2026-07-16
+`D24_DEVICE_BATCH_SIZE_OVERRIDE=2 D24_BOUNDED_TOKEN_ROWS_OVERRIDE=4096` = 256 microsteps of
+one 4096-token (2-sequence) block = the full 1M-token corpus. It was blocked at LINK by the
+R_X86_64_32S +-2GB relocation limit (the token_rows-scaled .bss crossed 2GB). Fix (commit
+0bf5ced): mmap the 2 RACE-active token_rows-scaled .bss buffers (adamw_x0_grad_accum +
+microbatch_frontier_seed_host, ~50MB). Now 4096 LINKS + RUNS + fits GPU (no OOM) + correct
+loss (CE 32509 = 2x the 2048 per-microstep 16264). Base byte-exact.
+CAVEAT -- it is ~2.4x SLOWER (956s K=1 vs ~400s/step at 2048 for the same 1M tokens):
+concatenating 2 sequences makes the O(seq^2) attention O((2*seq)^2) = 2x the attention FLOPs
+(correct via masking, but the masked cross-sequence compute is wasted). So it is a larger
+batch that WORKS but is not faster -- real speedup needs a batch DIM in attention (separate
+seq^2 per sequence), not sequence concatenation. bf16 activations (in progress) helps memory
++ bandwidth but does not fix this attention-FLOP cost.
+
+Earlier note: freeing forward buffers mid-step (bf16 mirrors, attention scratch) was REVERTED
+-- at the seq2048 memory ceiling it FRAGMENTS the heap, breaking the subsequent 1.18GB
+contiguous AdamW-grad alloc (net-negative; confirms the "cuMemFree is not waste / dont
+fragment" memory note).
+
+
 # Scoreboard
 
 Throughput of the handwritten PTX/assembly d24 trainer, against the target:
