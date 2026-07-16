@@ -2296,6 +2296,50 @@ $L_relu_squared_ret:
     ret;
 }
 
+// bf16 in/out variant (D24_BF16_ACT MLP intermediate): widen bf16->f32, relu^2 in f32,
+// round-to-nearest-even back to bf16 (same recipe as f32_to_bf16).
+.visible .entry relu_squared_bf16(
+    .param .u64 A,
+    .param .u64 C_out,
+    .param .u32 N
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [C_out];
+    ld.param.u32 %r1, [N];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.s32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra $L_relu_squared_bf16_ret;
+
+    mul.wide.u32 %rd3, %r5, 2;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+    ld.global.u16 %r6, [%rd4];
+    shl.b32 %r6, %r6, 16;
+    mov.b32 %f1, %r6;
+    max.f32 %f1, %f1, 0f00000000;
+    mul.f32 %f1, %f1, %f1;
+    mov.b32 %r7, %f1;
+    shr.u32 %r8, %r7, 16;
+    and.b32 %r8, %r8, 1;
+    add.u32 %r9, %r7, 32767;
+    add.u32 %r9, %r9, %r8;
+    shr.u32 %r9, %r9, 16;
+    st.global.u16 [%rd5], %r9;
+
+$L_relu_squared_bf16_ret:
+    ret;
+}
+
 // 2h. nanochat inter-layer residual blend
 .visible .entry interlayer_blend_f32(
     .param .u64 Current,
