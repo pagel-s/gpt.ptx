@@ -1,6 +1,7 @@
 import math
 import fcntl
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -1326,6 +1327,20 @@ SCHEDULE_CASES = [
 def schedule_config_by_name(name):
     for config in SCHEDULE_CASES:
         if config.name == name:
+            # bounded_token_rows is the per-microstep token budget (how much of the
+            # device batch the bounded proxy runs). Env-overridable so a run can train
+            # a larger batch without editing this table; default = the config's value
+            # (byte-identical). Must stay a multiple of 64 (kernel tiling) and <= the
+            # full device batch (device_batch_size * seq_len).
+            override = os.environ.get("D24_BOUNDED_TOKEN_ROWS_OVERRIDE")
+            if override:
+                rows = int(override)
+                if rows % 64 != 0 or rows <= 0:
+                    raise ValueError(
+                        f"D24_BOUNDED_TOKEN_ROWS_OVERRIDE={rows} must be a positive "
+                        "multiple of 64"
+                    )
+                return replace(config, bounded_token_rows=rows)
             return config
     known = ", ".join(config.name for config in SCHEDULE_CASES)
     raise KeyError(f"unknown schedule profile {name!r}; known profiles: {known}")
