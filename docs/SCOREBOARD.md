@@ -1,5 +1,16 @@
 # SCOREBOARD
 
+## MULTI-GPU DATA-PARALLEL — compute-correctness GATE PASSED, 2026-07-17 (46cb372)
+Both core DP pieces now VERIFIED. (1) inter-process all-reduce primitive (below). (2) DP compute
+split: per-rank fused builds (dp_mask_microbatch_plan masks non-owned train rows; build auto-derives
+MICRO_SMOKE_ROW=27/31 from the masked plan) each emit a PARTIAL d_reduced over their 16-microstep
+subset. GATE (tools/maddog/dp_gate.sh, GPU2): golden(world=1) vs partial0+partial1 -> **L2 rel
+7.70e-5** (<1e-4) PASS -> each GPU computes the correct per-rank gradient; the partials sum to the
+single-GPU full-batch gradient (7.7e-5 = fp reassociation, not a bug). Fixed en route: masked rows
+(SPLIT_ID sentinel) now staged as zeros in gen_d24_microbatch_materialization (was KeyError). NEXT:
+wire the all-reduce primitive into the fused d_reduced (:16628) for an in-process 2-GPU step +
+AdamW-mean all-reduce -> run + loss-descends + speedup; then P2P ring; then 4x scale + benchmark.
+
 ## MULTI-GPU DATA-PARALLEL — inter-process all-reduce primitive LANDED, 2026-07-17 (be066b2)
 Goal: hand-written multi-GPU DP + parallel dataloading to beat nanochat per-GPU (full d24 run
 = ~6.8 days on 1 A6000; multi-GPU is the wall-clock lever). LANDED + VERIFIED the novel piece:
