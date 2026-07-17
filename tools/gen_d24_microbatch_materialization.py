@@ -147,16 +147,23 @@ def main():
             raise SystemExit(f"bad target offset at row {row_index}")
 
         local_offset = int(row[4])
-        corpus = corpora[split_id]
-        staged_slice = corpus[local_offset : local_offset + token_count + 1]
-        if staged_slice.shape != (token_count + 1,):
-            raise SystemExit(f"bad staged slice shape at row {row_index}")
+        if split_id in corpora:
+            corpus = corpora[split_id]
+            staged_slice = corpus[local_offset : local_offset + token_count + 1]
+            if staged_slice.shape != (token_count + 1,):
+                raise SystemExit(f"bad staged slice shape at row {row_index}")
 
-        if prompt is None and dataset is None:
-            absolute_positions = stream_offset + np.arange(token_count + 1, dtype=np.int64)
-            expected_slice = token_values(absolute_positions, vocab_size)
-            if not np.array_equal(staged_slice, expected_slice):
-                raise SystemExit(f"corpus slice mismatch at row {row_index}")
+            if prompt is None and dataset is None:
+                absolute_positions = stream_offset + np.arange(token_count + 1, dtype=np.int64)
+                expected_slice = token_values(absolute_positions, vocab_size)
+                if not np.array_equal(staged_slice, expected_slice):
+                    raise SystemExit(f"corpus slice mismatch at row {row_index}")
+        else:
+            # DP-masked skip row (dp_mask_microbatch_plan sets SPLIT_ID to a sentinel
+            # not in {0,1}). The runtime skips every SPLIT_ID!=0 row, so this row's data
+            # is never read -- stage zeros to keep the per-row-index alignment of
+            # tokens_by_row / targets_by_row (which the runtime indexes by ordinal).
+            staged_slice = np.zeros(token_count + 1, dtype=corpora[0].dtype)
 
         tokens = staged_slice[:-1].copy()
         targets = staged_slice[1:].copy()
