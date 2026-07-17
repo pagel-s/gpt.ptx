@@ -622,3 +622,12 @@ byte-identity check confirms it (`SEQ512_VERIFIED` vs `2e8f7f1`).
 - Every optimization is gated on byte-identity of the six handoff artifacts
   (`tools/maddog/verify_seq512.sh`), not on tolerance.
 - Non-RACE builds stay bit-exact: `runtime_train_ce_loss_mean=68.989494`.
+
+## bf16 probs slice REJECTED by the gate (2026-07-17)
+Storing d_attention_probs (softmax output) bf16 was implemented (softmax_out_bf16 2-pass +
+attention_value_mma_bf16probs + softmax_backward_bf16probs) and verified on maddog seq512 A/B:
+reduced-gradient L2 diff jumped 6.56% (mlp_act+scores) -> 15.07% -- softmax probabilities in bf16
+lose too much precision. For a 100MB saving that is worthless at seq2048 (peak ~24GB, ~24GB free).
+Reverted (e5a5172). bf16 activation scope stops at mlp_act + scores (the verified sweet spot,
+6.56% gradient, converges tracking f32). LESSON: bf16 the pre-softmax scores, NOT the post-softmax
+probs; and don't spend precision on memory that isn't scarce.
