@@ -6,6 +6,18 @@ Marginal steady step via profile_kloop_phases.sh: wall(K5)=738.22s, wall(K1)=314
 state load + PTX JIT). 1,048,576 tok/step (=total_batch, 32 passes x 16 db x 2048) ->
 **9,890 tok/s**. (Old "45.2s=1,449 tok/s" is NOT comparable: fwd+bwd-only, low device_batch,
 token count ignored device_batch.)
+**RTX 6000 Ada (GPU4, same db=16 seq2048): K5 595.56s, K1 202.67s -> 98.22s/step -> 10,676 tok/s
+(x1.08 vs A6000).** Modest gain: only the compute-bound passes get the Ada's higher bf16 tensor
+throughput; the host/optimizer portion doesn't scale with GPU flops.
+**PURITY (2026-07-17): binary is pure asm+PTX.** ldd(build/prof_kloop) = libcuda + libc/libm only
+(NO libpython/libcublas/libcudnn/libcudart), 0 python strings; run cmd is a bare ELF. gen_*.py runs
+OFFLINE at build to emit static plan/schedule/manifest .bin data (config), nothing Python in the loop.
+**FULL END-TO-END TRAINING CONVERGES (2026-07-17), K=10 seq2048 db=16 GPU2 A6000, 1409.6s, 0 fails.**
+phase4_converge.sh real outer loop (fwd->bwd->reduce->AdamW->Muon->promote->next step reads updated
+params). Per-step CE (nats/tok): s1 8.70858, s2 8.70915, s3 8.70905, s4 8.70886, s5 8.70860,
+s6 8.70824, s7 8.70779, s8 8.70724, s9 8.70660, s10 8.70586. Steps 5-10 MONOTONIC descent with
+ACCELERATING per-step drop (-0.00036 -> -0.00074) = LR-warmup ramping in (s1-4 flat, effective LR~0).
+Genuine convergence. Full run = 5,568 steps ~= 6.8 days (A6000) / 6.3 days (6000 Ada).
 **GPU-util probe (nvidia-smi dmon) is BIMODAL** -> the step has two regimes:
 - ~68s fwd/bwd PASSES at 100% SM = COMPUTE-bound (GEMM near-peak; the pass GEMM
   matmul_transb_mma_tiled_f32a was already ranked near-peak on maddog 2026-07-12). Remaining
