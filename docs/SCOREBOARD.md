@@ -1,5 +1,16 @@
 # SCOREBOARD
 
+## MULTI-GPU DATA-PARALLEL — inter-process all-reduce primitive LANDED, 2026-07-17 (be066b2)
+Goal: hand-written multi-GPU DP + parallel dataloading to beat nanochat per-GPU (full d24 run
+= ~6.8 days on 1 A6000; multi-GPU is the wall-clock lever). LANDED + VERIFIED the novel piece:
+tests/test_allreduce.asm — N processes (one per GPU) sum a device buffer across processes via a
+MAP_SHARED mmap slot array + LOCK-XADD spin barrier (dtoh->host sum->htod), PURE driver API, NO
+NCCL. WORLD=2 on GPU2(A6000)+GPU4(Ada) cross-island: both ranks sample[0]=3000 (=world*(world+1)/
+2*1000), rc=0. World-generic; WORLD=4 pending 4 free GPUs. NEXT: runtime rank-awareness (run only
+this rank's microstep subset + per-rank data) -> file-based byte-exact N-GPU DP (golden) -> wire
+all-reduce into the fused d_reduced (:16628) -> P2P ring (NVLink A6000 pair / PCIe Ada quad). See
+memory multi-gpu-dp-progress + maddog-gpu-p2p-topology.
+
 ## FRESH SPEED RUN + verified bottleneck map, 2026-07-17 (db=16 seq2048, ONE A6000/GPU2)
 Marginal steady step via profile_kloop_phases.sh: wall(K5)=738.22s, wall(K1)=314.13s ->
 **S = 106.0s/optimizer-step** (one-time warmup+init W=208s: cold 2.9GB weight + Adam/Muon
