@@ -11,7 +11,7 @@ cd "$ROOT/minimalgpt_tc" || exit 1
 SCHED=tests/benchmark_schedule
 PLAN=$SCHED/${PREFIX}_microbatch_plan_i64.bin
 EMIT=$SCHED/d24_frontier_reduced_parameter_grads_f32.bin
-SHM=$ROOT/dp_allreduce_shm.bin
+SHM=/dev/shm/dp_allreduce_shm.bin
 export BENCHMARK_PREFIX=$PREFIX D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1 FUSE_RACE=1
 [ -f "$ROOT/dpg_plan_base.bin" ] && [ -f "$ROOT/dpg_golden.bin" ] || { echo "need dpg_plan_base.bin + dpg_golden.bin (run dp_gate.sh first)"; exit 1; }
 

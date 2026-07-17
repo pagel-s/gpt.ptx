@@ -1721,7 +1721,7 @@ section .data
     ; this file, keeping off behavior byte-identical.
     frontier_reduced_grad_emit_path db "tests/benchmark_schedule/d24_frontier_reduced_parameter_grads_f32.bin", 0
 %if D24_DP_WORLD > 1
-    dp_shm_path db "/mnt/STORAGE7/sebastian/dp_allreduce_shm.bin", 0
+    dp_shm_path db "/dev/shm/dp_allreduce_shm.bin", 0   ; tmpfs (RAM) -- NOT disk-backed
 %endif
     reduce_scalar_mul_kernel_name db "scalar_mul", 0
     reduce_accum_kernel_name db "accum_add_div_f32", 0
