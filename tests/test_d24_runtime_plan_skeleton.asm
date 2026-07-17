@@ -2192,6 +2192,7 @@ section .bss
     dp_shm_ptr resq 1           ; MAP_SHARED base: [count u64 | sense u64 | pad] + slots
     dp_bar_sense resq 1         ; this process's local sense (sense-reversing barrier)
     dp_slot_bytes resq 1        ; per-rank slot span = reduce_total_bytes
+    dp_recv resq 1              ; full-grad device recv buffer for the bulk accum
     dp_row_off resq 1
     dp_row_bytes resq 1
     dp_rank_iter resq 1
@@ -2273,63 +2274,43 @@ dp_allreduce:
     js fail
     mov [dp_shm_ptr], rax
 .dpa_ready:
-    ; phase A: dtoh d_reduced rows -> this rank's slot
-    xor r15, r15
-.dpa_write:
-    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
-    jge .dpa_write_done
-    mov r10, r15
-    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
-    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
-    mov [dp_row_off], rax
-    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
-    mov [dp_row_bytes], rax
+    ; full-grad device recv buffer (freed at the end of this all-reduce)
+    lea rdi, [dp_recv]
+    mov rsi, [reduce_total_bytes]
+    call cuda_mem_alloc
+    ; phase A: ONE bulk dtoh of the whole contiguous d_reduced -> this rank's slot.
+    ; d_reduced's checkpoint-layout holes are zeros; summing them is a no-op, so the
+    ; full-buffer copy+accum is correct and replaces the 156 per-row blocking copies.
     mov rdi, [dp_shm_ptr]
     add rdi, DP_SLOTS_OFF
     mov rax, D24_DP_RANK
     imul rax, [dp_slot_bytes]
-    add rdi, rax
-    add rdi, [dp_row_off]          ; dst host = slot[RANK] + row_off
+    add rdi, rax                   ; dst host = slot[RANK]
     mov rsi, [d_reduced]
-    add rsi, [dp_row_off]          ; src dev  = d_reduced + row_off
-    mov rdx, [dp_row_bytes]
+    mov rdx, [reduce_total_bytes]
     call cuda_memcpy_dtoh
-    inc r15
-    jmp .dpa_write
-.dpa_write_done:
     call dp_barrier
-    ; phase B: accumulate every other rank's slot rows into d_reduced (divisor 1)
+    ; phase B: for each other rank, ONE bulk htod -> dp_recv, ONE accum over all floats
     xor r14, r14
 .dpa_rank:
     cmp r14, D24_DP_WORLD
     jge .dpa_rank_done
     cmp r14, D24_DP_RANK
     je .dpa_rank_next
-    xor r15, r15
-.dpa_accum_row:
-    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
-    jge .dpa_accum_done
-    mov r10, r15
-    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
-    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
-    mov [reduce_dst_offset], rax
-    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
-    mov [reduce_value_count], rax
-    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
-    mov [dp_row_bytes], rax
-    mov rdi, [d_reduce_scratch]
+    mov rdi, [dp_recv]
     mov rsi, [dp_shm_ptr]
     add rsi, DP_SLOTS_OFF
     mov rax, r14
     imul rax, [dp_slot_bytes]
-    add rsi, rax
-    add rsi, [reduce_dst_offset]   ; src host = slot[r] + row_off
-    mov rdx, [dp_row_bytes]
-    call cuda_memcpy_htod          ; scratch <- slot[r] row
+    add rsi, rax                   ; src host = slot[r]
+    mov rdx, [reduce_total_bytes]
+    call cuda_memcpy_htod          ; dp_recv <- slot[r] (bulk)
+    mov rax, [reduce_total_bytes]
+    shr rax, 2                     ; float count over the whole buffer
+    mov [reduce_value_count], rax
     mov rax, [d_reduced]
-    add rax, [reduce_dst_offset]
     mov [reduce_dst_ptr], rax
-    mov rax, [d_reduce_scratch]
+    mov rax, [dp_recv]
     mov [reduce_grad_ptr], rax
     mov qword [reduce_divisor], 1
     lea rax, [reduce_dst_ptr]
@@ -2340,15 +2321,15 @@ dp_allreduce:
     mov [kernel_args + 2 * 8], rax
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
-    REDUCE_LAUNCH_1D cu_func_accum ; d_reduced[row] += scratch
-    inc r15
-    jmp .dpa_accum_row
-.dpa_accum_done:
+    REDUCE_LAUNCH_1D cu_func_accum ; d_reduced += dp_recv (whole buffer)
 .dpa_rank_next:
     inc r14
     jmp .dpa_rank
 .dpa_rank_done:
     call dp_barrier
+    mov rdi, [dp_recv]             ; free the recv buffer (FREE_DEVICE_PTR macro is defined later)
+    call cuda_mem_free
+    mov qword [dp_recv], 0
     ; re-emit d_reduced (now the full-batch all-reduced grad) on the final step,
     ; overwriting the pre-all-reduce partial the finalize loop wrote (so external
     ; verification / the reduced-grad file reflect the true all-reduced gradient).
