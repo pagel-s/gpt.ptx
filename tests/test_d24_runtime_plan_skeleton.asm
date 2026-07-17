@@ -16825,7 +16825,7 @@ backward_block_complete:
     ; while d_reduce_scratch is still alive (phase B stages incoming rows through it).
     call dp_allreduce
 %ifdef FUSE_PROFILE
-    mov dil, 'R'                        ; DP cross-GPU all-reduce done (isolates its cost)
+    mov dil, 'Z'                        ; DP cross-GPU all-reduce done -> mark "PZ" (unique; 'R'->'PR' collided with grad-reload)
     call kloop_prof_mark
 %endif
 %endif

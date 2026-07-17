@@ -43,5 +43,5 @@ wait $P0; wait $P1
 echo "=== rank0 phase marks (Pb=pass end, R=all-reduce, PF=fwd/bwd/reduce+AR, PA=AdamW, PM=Muon) ==="
 grep -aoE "^P[A-Za-z] [0-9]+" "$ROOT/dpp_run0.log" | awk '{printf "%s %.3fs\n",$1,$2/1e9}' | tail -60
 echo "=== pass count per step (Pb) ==="; grep -ac '^Pb ' "$ROOT/dpp_run0.log"
-echo "=== R (all-reduce) marks ==="; grep -aoE "^R [0-9]+" "$ROOT/dpp_run0.log" | awk '{printf "%.3fs\n",$2/1e9}'
+echo "=== PZ (all-reduce) vs PR (grad-reload) marks ==="; grep -aoE "^P[ZR] [0-9]+" "$ROOT/dpp_run0.log" | awk '{printf "%.3fs\n",$2/1e9}'
 echo "=== DPP_DONE ==="
