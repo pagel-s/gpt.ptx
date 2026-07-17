@@ -1018,6 +1018,12 @@ BF16_ACT_SLOTS = set()
 if os.environ.get("D24_BF16_ACT") == "1":
     BF16_ACT_SLOTS = {"mlp_act"}
 
+# D24_BF16_ACT also stores the attention scores buffer (d_attention_scores, reused for dscores)
+# bf16 -- halve its allocation byte count (probe_values*2 not *4). Separate from the activation
+# workspace plan: d_attention_scores is cuMemAlloc'd directly from SCORE_PROBE_BYTE_COUNT.
+SCORES_BF16 = os.environ.get("D24_BF16_ACT") == "1"
+SCORE_DTYPE_BYTES = 2 if SCORES_BF16 else 4
+
 ACTIVATION_KIND = {
     "tokens": 0,
     "targets": 1,
@@ -3586,7 +3592,7 @@ def attention_score_probe(layer_rows, activation_rows, rotary_qk_row):
             int(activation_rows[scores_row, 4]),
             int(activation_rows[scores_row, 5]),
             probe_values,
-            probe_values * 4,
+            probe_values * SCORE_DTYPE_BYTES,
             int(scale.view(np.uint32)),
             int(masked.view(np.uint32)),
             thread_count,
