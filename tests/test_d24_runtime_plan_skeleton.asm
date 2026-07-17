@@ -2273,6 +2273,14 @@ dp_allreduce:
     test rax, rax
     js fail
     mov [dp_shm_ptr], rax
+    ; pin the mmap'd shm so the all-reduce dtoh/htod run at full PCIe bandwidth
+    ; (pageable to a MAP_SHARED region was ~0.5GB/s -> ~15s/step; pinned ~25GB/s)
+    mov rdi, rax
+    mov rsi, [dp_slot_bytes]
+    imul rsi, D24_DP_WORLD
+    add rsi, DP_SLOTS_OFF
+    xor rdx, rdx                   ; flags 0
+    call cuda_mem_host_register
 .dpa_ready:
     ; full-grad device recv buffer, allocated ONCE and kept resident across K steps
     ; (a per-step 2.9GB cuMemAlloc/cuMemFree is a context-wide drain -- avoid it)

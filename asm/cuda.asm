@@ -6,6 +6,7 @@ extern cuCtxCreate_v2
 extern cuModuleLoadData
 extern cuModuleGetFunction
 extern cuMemAlloc_v2
+extern cuMemHostRegister_v2
 extern cuMemsetD8_v2
 extern cuMemGetInfo_v2
 extern cuMemcpyHtoD_v2
@@ -33,6 +34,7 @@ global cuda_ctx_create
 global cuda_module_load_data
 global cuda_module_get_function
 global cuda_mem_alloc
+global cuda_mem_host_register
 global cuda_mem_set_d8
 global cuda_mem_get_info
 global cuda_memcpy_htod
@@ -72,6 +74,8 @@ section .data
     len_cuModuleGetFunction equ $ - err_cuModuleGetFunction
     err_cuMemAlloc db "cuMemAlloc failed: ", 0
     len_cuMemAlloc equ $ - err_cuMemAlloc
+    err_cuMemHostRegister db "cuMemHostRegister failed: ", 0
+    len_cuMemHostRegister equ $ - err_cuMemHostRegister
     err_cuMemsetD8 db "cuMemsetD8 failed: ", 0
     len_cuMemsetD8 equ $ - err_cuMemsetD8
     err_cuMemGetInfo db "cuMemGetInfo failed: ", 0
@@ -170,6 +174,12 @@ cuda_module_get_function:
 
 cuda_mem_alloc:
     CUDA_CALL cuMemAlloc_v2, err_cuMemAlloc, len_cuMemAlloc
+
+; cuda_mem_host_register(void* p=rdi, size_t bytes=rsi, unsigned flags=rdx)
+; pins a host region so cuMemcpyH2D/D2H run at full PCIe bandwidth (not the slow
+; pageable path). Used to pin the DP all-reduce shared-mmap staging.
+cuda_mem_host_register:
+    CUDA_CALL cuMemHostRegister_v2, err_cuMemHostRegister, len_cuMemHostRegister
 
 ; cuda_mem_set_d8(CUdeviceptr dst=rdi, unsigned char uc=rsi, size_t N=rdx)
 cuda_mem_set_d8:
