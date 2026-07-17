@@ -1217,6 +1217,16 @@ section .data
 %ifdef D24_BF16_ACT
     relu_squared_out_bf16_kernel_name db "relu_squared_out_bf16", 0
 %endif
+%ifdef D24_BF16_ACT
+    attention_scores_f32_bf16out_kernel_name db "attention_scores_f32_bf16out", 0
+    attention_scores_f32_tiled_bf16out_kernel_name db "attention_scores_f32_tiled_bf16out", 0
+    attention_scores_mma_f32qk_bf16out_kernel_name db "attention_scores_mma_f32qk_bf16out", 0
+    softmax_bf16in_kernel_name db "softmax_bf16in", 0
+    softmax_backward_bf16out_kernel_name db "softmax_backward_bf16out", 0
+    attention_score_mask_backward_bf16_kernel_name db "attention_score_mask_backward_bf16", 0
+    attention_value_tiled_bf16in_kernel_name db "attention_value_f32_tiled_bf16in", 0
+    attention_backward_colreduce_tiled_bf16in_kernel_name db "attention_backward_colreduce_f32_tiled_bf16in", 0
+%endif
     relu_squared_backward_kernel_name db "relu_squared_backward_f32", 0
     rmsnorm_backward_kernel_name db "rmsnorm_backward_f32", 0
     residual_add_kernel_name db "residual_add", 0
@@ -1962,6 +1972,10 @@ section .bss
     cu_func_relu_squared resq 1
 %ifdef D24_BF16_ACT
     cu_func_relu_squared_out_bf16 resq 1
+%endif
+%ifdef D24_BF16_ACT
+    cu_func_attention_value_tiled_bf16in resq 1
+    cu_func_attention_backward_colreduce_tiled_bf16in resq 1
 %endif
     cu_func_relu_squared_backward resq 1
     cu_func_rmsnorm_backward resq 1
@@ -6008,15 +6022,27 @@ _start:
     call cuda_module_get_function
     lea rdi, [cu_func_attention_scores]
     mov rsi, [cu_module]
+%ifdef D24_BF16_ACT
+    lea rdx, [attention_scores_f32_bf16out_kernel_name]
+%else
     lea rdx, [attention_scores_kernel_name]
+%endif
     call cuda_module_get_function
     lea rdi, [cu_func_attention_scores_tiled]
     mov rsi, [cu_module]
+%ifdef D24_BF16_ACT
+    lea rdx, [attention_scores_f32_tiled_bf16out_kernel_name]
+%else
     lea rdx, [attention_scores_tiled_kernel_name]
+%endif
     call cuda_module_get_function
     lea rdi, [cu_func_softmax]
     mov rsi, [cu_module]
+%ifdef D24_BF16_ACT
+    lea rdx, [softmax_bf16in_kernel_name]
+%else
     lea rdx, [softmax_kernel_name]
+%endif
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value]
     mov rsi, [cu_module]
@@ -6056,11 +6082,19 @@ _start:
     call cuda_module_get_function
     lea rdi, [cu_func_softmax_backward]
     mov rsi, [cu_module]
+%ifdef D24_BF16_ACT
+    lea rdx, [softmax_backward_bf16out_kernel_name]
+%else
     lea rdx, [softmax_backward_kernel_name]
+%endif
     call cuda_module_get_function
     lea rdi, [cu_func_attention_score_mask_backward]
     mov rsi, [cu_module]
+%ifdef D24_BF16_ACT
+    lea rdx, [attention_score_mask_backward_bf16_kernel_name]
+%else
     lea rdx, [attention_score_mask_backward_kernel_name]
+%endif
     call cuda_module_get_function
     lea rdi, [cu_func_attention_scores_backward_q]
     mov rsi, [cu_module]
@@ -6104,8 +6138,22 @@ _start:
     call cuda_module_get_function
     lea rdi, [cu_func_attention_scores_mma_f32qk]
     mov rsi, [cu_module]
+%ifdef D24_BF16_ACT
+    lea rdx, [attention_scores_mma_f32qk_bf16out_kernel_name]
+%else
     lea rdx, [attention_scores_mma_f32qk_kernel_name]
+%endif
     call cuda_module_get_function
+%ifdef D24_BF16_ACT
+    lea rdi, [cu_func_attention_value_tiled_bf16in]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_tiled_bf16in_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_backward_colreduce_tiled_bf16in]
+    mov rsi, [cu_module]
+    lea rdx, [attention_backward_colreduce_tiled_bf16in_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_gather_rows_f32]
     mov rsi, [cu_module]
     lea rdx, [gather_rows_f32_kernel_name]
@@ -14944,7 +14992,11 @@ run_backward_block:
     mov [kernel_args + 6 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
     mov [kernel_args + 7 * 8], rax
+%ifdef D24_BF16_ACT
+    mov rdi, [cu_func_attention_value_tiled_bf16in]
+%else
     mov rdi, [cu_func_attention_value_tiled]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
     add rsi, 63
     shr rsi, 6
@@ -15004,7 +15056,11 @@ run_backward_block:
     mov [kernel_args + 6 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
     mov [kernel_args + 7 * 8], rax
+%ifdef D24_BF16_ACT
+    mov rdi, [cu_func_attention_backward_colreduce_tiled_bf16in]
+%else
     mov rdi, [cu_func_attention_backward_colreduce_tiled]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
     add rsi, 63
     shr rsi, 6
