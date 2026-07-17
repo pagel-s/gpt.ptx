@@ -13,7 +13,7 @@ PLAN=$SCHED/${PREFIX}_microbatch_plan_i64.bin
 EMIT=$SCHED/d24_frontier_reduced_parameter_grads_f32.bin
 SHM=/dev/shm/dp_allreduce_shm.bin
 export BENCHMARK_PREFIX=$PREFIX D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1 FUSE_RACE=1
-export D24_REUSE_D24_RUNTIME=1 D24_REUSE_D24_GRADIENTS=1   # fast startup (match profile_kloop 98.2s); backward still runs
+export D24_REUSE_D24_RUNTIME=1   # skip the reference-forward regen (fast startup); NO REUSE_GRADIENTS -> fresh backward (correct)
 [ -f "$ROOT/dpg_plan_base.bin" ] && [ -f "$ROOT/dpg_golden.bin" ] || { echo "need dpg_plan_base.bin + dpg_golden.bin (run dp_gate.sh first)"; exit 1; }
 
 # adamw + muon are DP-agnostic: build once
