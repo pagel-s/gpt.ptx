@@ -16824,6 +16824,10 @@ backward_block_complete:
     ; subset, divisor 32). Sum it across all DP ranks in place -> the full-batch mean,
     ; while d_reduce_scratch is still alive (phase B stages incoming rows through it).
     call dp_allreduce
+%ifdef FUSE_PROFILE
+    mov dil, 'R'                        ; DP cross-GPU all-reduce done (isolates its cost)
+    call kloop_prof_mark
+%endif
 %endif
     ; The scratch is dead the moment the merge loop above folded the host anchor into
     ; d_reduced. The anchor is now HOST memory (no device buffer to free), so unlike
