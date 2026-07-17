@@ -2293,7 +2293,15 @@ dp_allreduce:
     mov rsi, [d_reduced]
     mov rdx, [reduce_total_bytes]
     call cuda_memcpy_dtoh
+%ifdef FUSE_PROFILE
+    mov dil, 'Y'                   ; PY = phase-A dtoh done (isolates this rank's copy time)
+    call kloop_prof_mark
+%endif
     call dp_barrier
+%ifdef FUSE_PROFILE
+    mov dil, 'X'                   ; PX = phase-A barrier passed (PY->PX = barrier-wait)
+    call kloop_prof_mark
+%endif
     ; phase B: for each other rank, ONE bulk htod -> dp_recv, ONE accum over all floats
     xor r14, r14
 .dpa_rank:
