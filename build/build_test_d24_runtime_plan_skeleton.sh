@@ -24,6 +24,11 @@ FUSE_DEFINES=()
 # bf16 activation storage (Slice 1: MLP activation). Bare -D since the asm uses %ifdef.
 D24_BF16_ACT="${D24_BF16_ACT:-0}"
 if [ "${D24_BF16_ACT}" = "1" ]; then FUSE_DEFINES+=("-DD24_BF16_ACT"); fi
+# Block-diagonal (same-document) attention masking for packed-sequence training. Off by default.
+# D24_SUBSEQ_LEN is the document length within the token_rows block; default (unset) = seq_len (no-op).
+D24_BLOCK_DIAG="${D24_BLOCK_DIAG:-0}"
+if [ "${D24_BLOCK_DIAG}" = "1" ]; then FUSE_DEFINES+=("-DD24_BLOCK_DIAG"); fi
+if [ -n "${D24_SUBSEQ_LEN}" ]; then FUSE_DEFINES+=("-DD24_SUBSEQ_LEN=${D24_SUBSEQ_LEN}"); fi
 if [ "${FUSE_MUON_BUILD}" = "1" ]; then
   FUSE_DEFINES+=("-DFUSE_MUON")
   BF16_SUFFIX="${BF16_SUFFIX}_fusemuon"

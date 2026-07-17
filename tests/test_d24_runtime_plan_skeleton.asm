@@ -1227,6 +1227,11 @@ section .data
     attention_value_tiled_bf16in_kernel_name db "attention_value_f32_tiled_bf16in", 0
     attention_backward_colreduce_tiled_bf16in_kernel_name db "attention_backward_colreduce_f32_tiled_bf16in", 0
 %endif
+%ifdef D24_BLOCK_DIAG
+    attention_scores_mma_f32qk_bdiag_kernel_name db "attention_scores_mma_f32qk_bdiag", 0
+    attention_scores_f32_tiled_bdiag_kernel_name db "attention_scores_f32_tiled_bdiag", 0
+    attention_scores_f32_bdiag_kernel_name db "attention_scores_f32_bdiag", 0
+%endif
     relu_squared_backward_kernel_name db "relu_squared_backward_f32", 0
     rmsnorm_backward_kernel_name db "rmsnorm_backward_f32", 0
     residual_add_kernel_name db "residual_add", 0
@@ -1925,6 +1930,11 @@ section .bss
     cu_func_attention_scores_tiled resq 1
     cu_func_attention_scores_mma resq 1
     cu_func_attention_scores_mma_f32qk resq 1
+%ifdef D24_BLOCK_DIAG
+    cu_func_attention_scores_mma_f32qk_bdiag resq 1
+    cu_func_attention_scores_f32_tiled_bdiag resq 1
+    cu_func_attention_scores_f32_bdiag resq 1
+%endif
     cu_func_gather_rows_f32 resq 1
     d_gather_scratch resq 1
     d_gather_idx resq 1
@@ -2101,6 +2111,7 @@ section .bss
     kv_context_len resq 1
     kv_source_start resq 1
     kv_score_scale_bits resq 1
+    bdiag_subseq_len resq 1
     kv_k_token_ptr resq 1
     kv_v_token_ptr resq 1
     kv_q_token_ptr resq 1
@@ -3538,7 +3549,13 @@ extern adamw_kloop_d_state
     mov [kernel_args + 7 * 8], rax
 
     ; mma kernel: grid = (64-col tiles, 64-row tiles, heads), block = 128
+%ifdef D24_BLOCK_DIAG
+    lea rax, [bdiag_subseq_len]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_attention_scores_mma_f32qk_bdiag]
+%else
     mov rdi, [cu_func_attention_scores_mma_f32qk]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     add rsi, 63
     shr rsi, 6
@@ -3559,7 +3576,13 @@ extern adamw_kloop_d_state
 %%score_f32:
 %endif
     ; tiled kernel: grid = (32-col tiles, 32-row tiles, heads), block = 256
+%ifdef D24_BLOCK_DIAG
+    lea rax, [bdiag_subseq_len]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_attention_scores_f32_tiled_bdiag]
+%else
     mov rdi, [cu_func_attention_scores_tiled]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     add rsi, 31
     shr rsi, 5
@@ -6028,6 +6051,12 @@ _start:
     lea rdx, [attention_scores_kernel_name]
 %endif
     call cuda_module_get_function
+%ifdef D24_BLOCK_DIAG
+    lea rdi, [cu_func_attention_scores_f32_bdiag]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_f32_bdiag_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_attention_scores_tiled]
     mov rsi, [cu_module]
 %ifdef D24_BF16_ACT
@@ -6036,6 +6065,12 @@ _start:
     lea rdx, [attention_scores_tiled_kernel_name]
 %endif
     call cuda_module_get_function
+%ifdef D24_BLOCK_DIAG
+    lea rdi, [cu_func_attention_scores_f32_tiled_bdiag]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_f32_tiled_bdiag_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_softmax]
     mov rsi, [cu_module]
 %ifdef D24_BF16_ACT
@@ -6144,6 +6179,21 @@ _start:
     lea rdx, [attention_scores_mma_f32qk_kernel_name]
 %endif
     call cuda_module_get_function
+%ifdef D24_BLOCK_DIAG
+    lea rdi, [cu_func_attention_scores_mma_f32qk_bdiag]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_mma_f32qk_bdiag_kernel_name]
+    call cuda_module_get_function
+%endif
+%ifdef D24_BLOCK_DIAG
+    ; block-diagonal sub-sequence length; masks scores across sub-sequence
+    ; boundaries (score[i][j]=-inf when i/SubSeqLen != j/SubSeqLen). Defaults to
+    ; the full seq_len, which is a no-op (SubSeqLen >= token_rows).
+%ifndef D24_SUBSEQ_LEN
+%define D24_SUBSEQ_LEN D24_SEQ_LEN
+%endif
+    mov qword [bdiag_subseq_len], D24_SUBSEQ_LEN
+%endif
 %ifdef D24_BF16_ACT
     lea rdi, [cu_func_attention_value_tiled_bf16in]
     mov rsi, [cu_module]
@@ -7340,7 +7390,13 @@ generation_reforward:
     mov [kernel_args + 6 * 8], rax
     lea rax, [all_layer_forward_plan_in + FORWARD_PLAN_SCORE_SCALE_F32_BITS * 8]
     mov [kernel_args + 7 * 8], rax
+%ifdef D24_BLOCK_DIAG
+    lea rax, [bdiag_subseq_len]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_attention_scores_f32_bdiag]
+%else
     mov rdi, [cu_func_attention_scores]
+%endif
     mov rsi, [all_layer_forward_plan_in + FORWARD_PLAN_SCORE_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -9584,7 +9640,13 @@ generation_reforward:
     lea rax, [attention_score_in + SCORE_SCALE_F32_BITS * 8]
     mov [kernel_args + 7 * 8], rax
 
+%ifdef D24_BLOCK_DIAG
+    lea rax, [bdiag_subseq_len]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_attention_scores_f32_bdiag]
+%else
     mov rdi, [cu_func_attention_scores]
+%endif
     mov rsi, [attention_score_in + SCORE_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -11085,7 +11147,13 @@ generation_reforward:
     lea rax, [layer3_attention_score_in + SCORE_SCALE_F32_BITS * 8]
     mov [kernel_args + 7 * 8], rax
 
+%ifdef D24_BLOCK_DIAG
+    lea rax, [bdiag_subseq_len]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_attention_scores_f32_bdiag]
+%else
     mov rdi, [cu_func_attention_scores]
+%endif
     mov rsi, [layer3_attention_score_in + SCORE_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
