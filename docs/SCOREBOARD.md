@@ -38,6 +38,24 @@ config but only ~25MB at the seq2048-bounded ceiling — the real ceiling relief
 attention scores/probs slots (~1.15GB, Slice 4), the next target.
 
 
+## bf16 ACTIVATIONS VERIFIED ON THE REAL ARCH (maddog seq512), 2026-07-17
+Both bf16 activation slices are now validated at real multi-tile scale (NOT the 2-row gate that
+"verified" them before -- that was insufficient; a local bounded=256 scare turned out to be a
+stale CE file + an invalid 2-row skeleton harness, f32 gave the same garbage). maddog seq512 A/B
+(standalone RACE runtime, D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1, GPU2 A6000), D24_BF16_ACT=0 vs 1:
+- **mlp_act bf16** (Slice 1a/1a-full): fwd CE 8.77 nats/tok (SANE), reduced-grad L2 6.56% vs f32,
+  phase4 K=4 CE trace tracks f32 to ~5 sig figs (4491.19->4490.56 vs ->4490.53) -> trains
+  identically. The buffer halving (805MB->402MB) holds.
+- **scores bf16 slice** (8 hand-written PTX kernels: producers scores_tiled/mma_f32qk/scalar
+  _bf16out, softmax_bf16in, backward softmax_backward_bf16out + mask_backward_bf16 + value_tiled/
+  colreduce _bf16in): adds NEGLIGIBLE gradient error (L2 still 6.56%; softmax is robust to bf16
+  scores), converges tracking f32. Stage 2 halves d_attention_scores (12.58->6.29MB/layer seq512,
+  ~1.6GB at full config; fwd scores + reused bwd dscores both bf16).
+Commits ca61316 (mlp halve), 3b81fb8 (8 kernels), ae62114 (scores wiring), f7d06ab (scores halve).
+Runners on maddog: verify_bf16act_seq512.sh (A/B), phase4_ab.sh (convergence). LESSON: verify bf16
+on maddog seq512, never the 2-row skeleton or a bounded-override (invalid harness).
+
+
 # Scoreboard
 
 Throughput of the handwritten PTX/assembly d24 trainer, against the target:
