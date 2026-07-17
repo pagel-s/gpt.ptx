@@ -13,6 +13,13 @@ pre-all-reduce -> first run showed exactly 0.5x golden = one rank's partial; the
 always correct, re-emit added.) REMAINING: AdamW-mean feeds all-reduce (small; frontier/Muon done),
 P2P ring perf + 2-GPU speedup measurement, 4x Ada scale + nanochat benchmark. Per-rank data is
 already disjoint+correct (gate proves it) => parallel dataloading works via plan+materialization.
+PERF TUNING (2026-07-17): all-reduce bulk-ified (156 row copies -> 1 dtoh+1 htod+1 accum), shm on
+/dev/shm (tmpfs), dp_recv resident. CLEAN SPEEDUP # not yet in hand: the D24_REUSE flags that give
+fast startup (needed to isolate the step via wall-marginal) BOTH break the DP gradient (gate FAIL);
+without REUSE the DP is correct but a ~530s startup regen dominates + K1~=K5 -> wall-marginal
+unusable. Clean measurement needs FUSE_PROFILE phase marks (no REUSE) reading passes/all-reduce/
+optimizer directly. Theoretical ceiling of this design ~1.4x on 2 GPUs (passes halve, optimizer
+DUPLICATED ~35s); bigger wins need P2P ring (cuMemcpyPeer, A6000 NVLink) + ZeRO optimizer sharding.
 
 ## MULTI-GPU DATA-PARALLEL — compute-correctness GATE PASSED, 2026-07-17 (46cb372)
 Both core DP pieces now VERIFIED. (1) inter-process all-reduce primitive (below). (2) DP compute
