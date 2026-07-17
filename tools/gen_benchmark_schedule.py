@@ -989,6 +989,12 @@ RUNTIME_POLICY_TIERS = [
     (0, 4096, 1 << 20, 1 << 20),
     (1, 4096, 256 << 20, 1 << 30),
     (2, 64 << 20, 1 << 30, 6 << 30),
+    # tier 3: for larger device_batch on big GPUs (>=24GB free). db>16 doubles the micro_token_count
+    # workspace buffers (e.g. fc -> 1.6GB at db=32) past tier-2's 1GB/row cap -> they get skipped ->
+    # null ptr -> crash. This tier lifts row_max to 3GB + residency cap to 22GB so those whitelisted
+    # buffers allocate; the non-whitelisted attention slots (6.4GB at db=32) stay skipped either way.
+    # The tier picker takes the largest tier whose cap <= free mem, so small GPUs still get tier<=2.
+    (3, 64 << 20, 3 << 30, 22 << 30),
 ]
 
 BUFFER_KIND = {
