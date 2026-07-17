@@ -1,5 +1,37 @@
 # SCOREBOARD
 
+## FRESH SPEED RUN + verified bottleneck map, 2026-07-17 (db=16 seq2048, ONE A6000/GPU2)
+Marginal steady step via profile_kloop_phases.sh: wall(K5)=738.22s, wall(K1)=314.13s ->
+**S = 106.0s/optimizer-step** (one-time warmup+init W=208s: cold 2.9GB weight + Adam/Muon
+state load + PTX JIT). 1,048,576 tok/step (=total_batch, 32 passes x 16 db x 2048) ->
+**9,890 tok/s**. (Old "45.2s=1,449 tok/s" is NOT comparable: fwd+bwd-only, low device_batch,
+token count ignored device_batch.)
+**GPU-util probe (nvidia-smi dmon) is BIMODAL** -> the step has two regimes:
+- ~68s fwd/bwd PASSES at 100% SM = COMPUTE-bound (GEMM near-peak; the pass GEMM
+  matmul_transb_mma_tiled_f32a was already ranked near-peak on maddog 2026-07-12). Remaining
+  pass slack = the NON-GEMM SM-busy ops: softmax ~2.2s (flash target) + f32 reduces ~1.2s.
+- ~38s OPTIMIZER/host window at 0-2% SM = GPU-idle. Per-step decomposition (K=5 phase marks,
+  steady = constant across steps 2-4): **Muon+promote (PM) 9.57s/step** (the biggest steady
+  optimizer phase; ~4680 tiny Newton-Schulz launches serialized with per-matrix host work ->
+  GPU idles between them; NOT launch-count-bound at 3.9us each, it's the per-matrix host
+  serialization), grad reduce/assembly (Pa 4.1 + PF 5.4 + Pm 1.7 + PS-pwrite 1.4) ~12.6s,
+  adamw_update (PU) 0.036s. The scary AdamW 18.6s + init 11.4s are ONE-TIME (step-5 checkpoint
+  / step-1 init) and CANCEL in the marginal.
+**Lever reassessment (corrects the stale plan):** resident AdamW AND resident Muon are BOTH
+already landed (state persists on-GPU across kloop steps, checkpoint once at end). So "optimizer
+resident merge" (#1) is ~90% done; the only remaining #1 win is the on-GPU gradient handoff
+(~5s/step, entangled with the host-staged h_reduced_anchor). GEMM (#2) is near-peak (limited
+headroom). Biggest single tractable item = Muon's 9.57s host-serialization (a NS-batching
+rewrite). softmax->flash (#3) ~2.2s. All remaining levers are modest/hard -- the trainer is
+already well-optimized. Sync lever spent (RACE no-ops cuCtxSynchronize).
+
+## db=32 UNLOCKED, 2026-07-17 (commit 5f2a50d)
+The db=32 cuMemcpyHtoD 700 crash was a STALE residency guard, not a buffer bug: tier-2 workspace
+row-max (1GB) rejected db=32's 1.6GB fc buffer. Added RUNTIME_POLICY tier 3 (3GB row-max, 22GB
+cap; asm RUNTIME_POLICY_ROWS 3->4; check_benchmark_schedule max-cap 6GB->22GB). VERIFIED maddog:
+db=32 trains to sane CE 8.708 nats/tok, no crash; db=16 byte-unchanged (tier 3 is a no-op for it);
+small GPUs still pick tier 2. Tier picker selects largest tier with cap<=free.
+
 ## Larger batch (token_rows=4096, 2 seqs/microstep) NOW WORKS, 2026-07-16
 `D24_DEVICE_BATCH_SIZE_OVERRIDE=2 D24_BOUNDED_TOKEN_ROWS_OVERRIDE=4096` = 256 microsteps of
 one 4096-token (2-sequence) block = the full 1M-token corpus. It was blocked at LINK by the
