@@ -1016,13 +1016,25 @@ DTYPE_SIZE = {"f32": 4, "i32": 4, "bf16": 2}
 # plan is byte-identical. Grows as bf16 slices land (Slice 1: mlp_act).
 BF16_ACT_SLOTS = set()
 if os.environ.get("D24_BF16_ACT") == "1":
-    BF16_ACT_SLOTS = {"mlp_act"}
+    # mlp_act (bandwidth+memory) plus the attention workspace slots. The attention slots
+    # (scores/masked/probs + backward) exceed the 1GB/row residency cap so they are not
+    # allocated via the workspace loop -- halving their plan dtype is inert for those, but the
+    # RESIDENT attention buffers (d_attention_scores/d_attention_probs, direct allocs) are halved
+    # via SCORE_DTYPE_BYTES/PROBS_DTYPE_BYTES below. Listed per request; gated so flag-off is exact.
+    BF16_ACT_SLOTS = {
+        "mlp_act",
+        "scores", "masked", "probs", "dprobs", "dmasked", "dscores",
+    }
 
 # D24_BF16_ACT also stores the attention scores buffer (d_attention_scores, reused for dscores)
 # bf16 -- halve its allocation byte count (probe_values*2 not *4). Separate from the activation
 # workspace plan: d_attention_scores is cuMemAlloc'd directly from SCORE_PROBE_BYTE_COUNT.
 SCORES_BF16 = os.environ.get("D24_BF16_ACT") == "1"
 SCORE_DTYPE_BYTES = 2 if SCORES_BF16 else 4
+# Probs buffer (d_attention_probs) bf16 under the same flag: softmax writes bf16, value-mma +
+# softmax_backward read bf16. Halves PROBS_PROBE_BYTE_COUNT. Only takes effect once the probs
+# kernels are wired (softmax_out_bf16 etc.); gated so flag-off stays byte-exact.
+PROBS_DTYPE_BYTES = 2 if SCORES_BF16 else 4
 
 ACTIVATION_KIND = {
     "tokens": 0,
@@ -3639,7 +3651,7 @@ def attention_value_probe(activation_rows, attention_projection_row, attention_s
             int(activation_rows[probs_row, 4]),
             int(activation_rows[probs_row, 5]),
             probe_values,
-            probe_values * 4,
+            probe_values * PROBS_DTYPE_BYTES,
             int(attention_projection_row[30]),
             int(attention_projection_row[31]),
             attn_row,

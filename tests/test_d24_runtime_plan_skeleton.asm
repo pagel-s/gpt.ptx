@@ -1222,7 +1222,10 @@ section .data
     attention_scores_f32_tiled_bf16out_kernel_name db "attention_scores_f32_tiled_bf16out", 0
     attention_scores_mma_f32qk_bf16out_kernel_name db "attention_scores_mma_f32qk_bf16out", 0
     softmax_bf16in_kernel_name db "softmax_bf16in", 0
+    softmax_out_bf16_kernel_name db "softmax_out_bf16", 0
     softmax_backward_bf16out_kernel_name db "softmax_backward_bf16out", 0
+    softmax_backward_bf16probs_kernel_name db "softmax_backward_bf16probs", 0
+    attention_value_mma_bf16probs_kernel_name db "attention_value_mma_bf16probs", 0
     attention_score_mask_backward_bf16_kernel_name db "attention_score_mask_backward_bf16", 0
     attention_value_tiled_bf16in_kernel_name db "attention_value_f32_tiled_bf16in", 0
     attention_backward_colreduce_tiled_bf16in_kernel_name db "attention_backward_colreduce_f32_tiled_bf16in", 0
@@ -6039,7 +6042,7 @@ _start:
     lea rdi, [cu_func_softmax]
     mov rsi, [cu_module]
 %ifdef D24_BF16_ACT
-    lea rdx, [softmax_bf16in_kernel_name]
+    lea rdx, [softmax_out_bf16_kernel_name]
 %else
     lea rdx, [softmax_kernel_name]
 %endif
@@ -6054,7 +6057,11 @@ _start:
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value_mma]
     mov rsi, [cu_module]
+%ifdef D24_BF16_ACT
+    lea rdx, [attention_value_mma_bf16probs_kernel_name]
+%else
     lea rdx, [attention_value_mma_kernel_name]
+%endif
     call cuda_module_get_function
     lea rdi, [cu_func_kv_cache_append]
     mov rsi, [cu_module]
@@ -6083,7 +6090,7 @@ _start:
     lea rdi, [cu_func_softmax_backward]
     mov rsi, [cu_module]
 %ifdef D24_BF16_ACT
-    lea rdx, [softmax_backward_bf16out_kernel_name]
+    lea rdx, [softmax_backward_bf16probs_kernel_name]
 %else
     lea rdx, [softmax_backward_kernel_name]
 %endif
