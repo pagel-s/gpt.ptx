@@ -20,6 +20,13 @@ without REUSE the DP is correct but a ~530s startup regen dominates + K1~=K5 -> 
 unusable. Clean measurement needs FUSE_PROFILE phase marks (no REUSE) reading passes/all-reduce/
 optimizer directly. Theoretical ceiling of this design ~1.4x on 2 GPUs (passes halve, optimizer
 DUPLICATED ~35s); bigger wins need P2P ring (cuMemcpyPeer, A6000 NVLink) + ZeRO optimizer sharding.
+DIAGNOSED (2026-07-18, FUSE_PROFILE marks PY/PX/PZ, GPU0+4 Ada): compute PARALLELIZES (16 passes/
+step vs single-GPU 32, ~13s), barrier-wait PX~=0 (ranks balanced), but the all-reduce is ~15s ALL
+host-staged COPIES (PY dtoh ~5s + PZ htod+accum ~9s @ ~0.3-0.5GB/s). cuMemHostRegister the mmap'd
+shm did NOT help -- CUDA won't fast-path DMA on a file-backed MAP_SHARED region. => cross-PROCESS
+host-staging is fundamentally slow; the fix is CUDA IPC P2P (cuIpcGetMemHandle/OpenMemHandle +
+cuMemcpyPeer, device-to-device, no host). That is the next big perf effort; the compute already
+parallelizes so the payoff is there once the all-reduce is P2P-fast.
 
 ## MULTI-GPU DATA-PARALLEL — compute-correctness GATE PASSED, 2026-07-17 (46cb372)
 Both core DP pieces now VERIFIED. (1) inter-process all-reduce primitive (below). (2) DP compute
