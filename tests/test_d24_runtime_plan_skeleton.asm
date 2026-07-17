@@ -2274,10 +2274,14 @@ dp_allreduce:
     js fail
     mov [dp_shm_ptr], rax
 .dpa_ready:
-    ; full-grad device recv buffer (freed at the end of this all-reduce)
+    ; full-grad device recv buffer, allocated ONCE and kept resident across K steps
+    ; (a per-step 2.9GB cuMemAlloc/cuMemFree is a context-wide drain -- avoid it)
+    cmp qword [dp_recv], 0
+    jne .dpa_recv_ready
     lea rdi, [dp_recv]
     mov rsi, [reduce_total_bytes]
     call cuda_mem_alloc
+.dpa_recv_ready:
     ; phase A: ONE bulk dtoh of the whole contiguous d_reduced -> this rank's slot.
     ; d_reduced's checkpoint-layout holes are zeros; summing them is a no-op, so the
     ; full-buffer copy+accum is correct and replaces the 156 per-row blocking copies.
@@ -2327,9 +2331,7 @@ dp_allreduce:
     jmp .dpa_rank
 .dpa_rank_done:
     call dp_barrier
-    mov rdi, [dp_recv]             ; free the recv buffer (FREE_DEVICE_PTR macro is defined later)
-    call cuda_mem_free
-    mov qword [dp_recv], 0
+    ; dp_recv stays resident across steps (reused next step); freed at process exit
     ; re-emit d_reduced (now the full-batch all-reduced grad) on the final step,
     ; overwriting the pre-all-reduce partial the finalize loop wrote (so external
     ; verification / the reduced-grad file reflect the true all-reduced gradient).
