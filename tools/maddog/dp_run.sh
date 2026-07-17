@@ -6,7 +6,7 @@
 export PATH=/mnt/STORAGE7/sebastian/local/bin:$PATH
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 ROOT=/mnt/STORAGE7/sebastian; PREFIX=nanochat_d24_speedrun_seq2048
-GPUS=${GPUS:-2,4}; WORLD=2; SLOT=2919242496   # reduce_total_bytes (golden emit size)
+GPUS=${GPUS:-2,4}; WORLD=2; SLOT=2919242496; KVAL=${KVAL:-1}   # reduce_total_bytes (golden emit size)
 cd "$ROOT/minimalgpt_tc" || exit 1
 SCHED=tests/benchmark_schedule
 PLAN=$SCHED/${PREFIX}_microbatch_plan_i64.bin
@@ -16,16 +16,16 @@ export BENCHMARK_PREFIX=$PREFIX D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1 FUSE_RACE
 [ -f "$ROOT/dpg_plan_base.bin" ] && [ -f "$ROOT/dpg_golden.bin" ] || { echo "need dpg_plan_base.bin + dpg_golden.bin (run dp_gate.sh first)"; exit 1; }
 
 # adamw + muon are DP-agnostic: build once
-FUSE_ADAMW_CHAIN_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 D24_ADAMW_RESIDENT_STEPS=1 \
+FUSE_ADAMW_CHAIN_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL D24_ADAMW_RESIDENT_STEPS=1 \
   bash build/build_test_d24_adamw_optimizer.sh > "$ROOT/dpar_ad.log" 2>&1
-FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 MUON_RESIDENT_STEPS=1 \
+FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL MUON_RESIDENT_STEPS=1 \
   bash build/build_test_d24_muon_gate_optimizer.sh > "$ROOT/dpar_mu.log" 2>&1
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
 nasm -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o
 
 build_rank () {  # $1 = rank : mask plan, build world=2 runtime, link per-rank binary
   ./.venv/bin/python tools/dp_mask_microbatch_plan.py "$ROOT/dpg_plan_base.bin" "$PLAN" --rank "$1" --dp-world $WORLD
-  FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=1 \
+  FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL \
     D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 \
     D24_DP_WORLD=$WORLD D24_DP_RANK="$1" \
     bash build/build_test_d24_runtime_plan_skeleton.sh > "$ROOT/dpar_rt$1.log" 2>&1
@@ -44,11 +44,14 @@ cp "$ROOT/dpg_plan_base.bin" "$PLAN"       # restore base plan
 rm -f "$SHM"; truncate -s $((4096 + WORLD*SLOT)) "$SHM"   # barrier zero-init
 rm -f "$EMIT"
 IFS=',' read -ra G <<< "$GPUS"
-echo "=== launch 2-GPU DP in parallel (GPUs $GPUS) ==="
+echo "=== launch 2-GPU DP in parallel (GPUs $GPUS, K=$KVAL) ==="
+s0=$(date +%s.%N)
 CUDA_VISIBLE_DEVICES=${G[0]} ./build/dp_rank0 > "$ROOT/dpar_run0.log" 2>&1 & P0=$!
 CUDA_VISIBLE_DEVICES=${G[1]} ./build/dp_rank1 > "$ROOT/dpar_run1.log" 2>&1 & P1=$!
 wait $P0; R0=$?; wait $P1; R1=$?
+s1=$(date +%s.%N)
 echo "rank0 rc=$R0 rank1 rc=$R1"
+echo "2-GPU wall (K=$KVAL): $(echo "$s1 - $s0" | bc)s  (single-GPU: A6000 K5=738 K1=314 106/step; Ada K5=595.6 K1=202.7 98.2/step)"
 echo "--- run tails ---"; tail -3 "$ROOT/dpar_run0.log"; tail -3 "$ROOT/dpar_run1.log"
 echo "=== GATE: in-process all-reduced d_reduced vs single-GPU golden ==="
 if [ -f "$EMIT" ]; then
