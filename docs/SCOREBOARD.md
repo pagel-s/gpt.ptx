@@ -1,5 +1,19 @@
 # SCOREBOARD
 
+## MULTI-GPU DATA-PARALLEL — IN-PROCESS 2-GPU STEP WORKS, 2026-07-17 (2ff0934)
+**A real hand-written 2-GPU data-parallel training step, pure asm/PTX, NO NCCL, verified.** The
+all-reduce is wired into the fused runtime (D24_DP_WORLD>1, gated so world=1 byte-identical): at
+the reduce finalize, dp_allreduce dtoh's each d_reduced row to a MAP_SHARED slot -> sense-reversing
+spin barrier -> accumulates every other rank's slot rows into d_reduced -> full-batch mean, before
+the optimizer handoff. tools/maddog/dp_run.sh: per-rank builds (masked plan + -DD24_DP_RANK/WORLD,
+smoke 27/31 auto-derived), parallel on GPU2(A6000)+GPU4(Ada), host-staged. GATE: in-process
+all-reduced d_reduced vs single-GPU golden = **L2 rel 7.16e-5** PASS (== offline 7.7e-5); both
+ranks rc=0, AdamW+Muon ran on the combined gradient. (Fixed en route: the finalize emit was written
+pre-all-reduce -> first run showed exactly 0.5x golden = one rank's partial; the optimizer was
+always correct, re-emit added.) REMAINING: AdamW-mean feeds all-reduce (small; frontier/Muon done),
+P2P ring perf + 2-GPU speedup measurement, 4x Ada scale + nanochat benchmark. Per-rank data is
+already disjoint+correct (gate proves it) => parallel dataloading works via plan+materialization.
+
 ## MULTI-GPU DATA-PARALLEL — compute-correctness GATE PASSED, 2026-07-17 (46cb372)
 Both core DP pieces now VERIFIED. (1) inter-process all-reduce primitive (below). (2) DP compute
 split: per-rank fused builds (dp_mask_microbatch_plan masks non-owned train rows; build auto-derives
