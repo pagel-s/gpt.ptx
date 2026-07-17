@@ -29,6 +29,9 @@ if [ "${D24_BF16_ACT}" = "1" ]; then FUSE_DEFINES+=("-DD24_BF16_ACT"); fi
 D24_BLOCK_DIAG="${D24_BLOCK_DIAG:-0}"
 if [ "${D24_BLOCK_DIAG}" = "1" ]; then FUSE_DEFINES+=("-DD24_BLOCK_DIAG"); fi
 if [ -n "${D24_SUBSEQ_LEN}" ]; then FUSE_DEFINES+=("-DD24_SUBSEQ_LEN=${D24_SUBSEQ_LEN}"); fi
+# data-parallel: DP world size (>1 enables the in-runtime cross-GPU all-reduce) + this rank
+if [ -n "${D24_DP_WORLD}" ]; then FUSE_DEFINES+=("-DD24_DP_WORLD=${D24_DP_WORLD}"); fi
+if [ -n "${D24_DP_RANK}" ]; then FUSE_DEFINES+=("-DD24_DP_RANK=${D24_DP_RANK}"); fi
 if [ "${FUSE_MUON_BUILD}" = "1" ]; then
   FUSE_DEFINES+=("-DFUSE_MUON")
   BF16_SUFFIX="${BF16_SUFFIX}_fusemuon"

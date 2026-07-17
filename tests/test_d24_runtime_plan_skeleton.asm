@@ -907,6 +907,16 @@ extern print_uint
 %ifndef D24_INRUNTIME_REDUCE
 %define D24_INRUNTIME_REDUCE 0
 %endif
+; Data-parallel: D24_DP_WORLD>1 sums this rank's partial d_reduced across DP_WORLD
+; processes (one per GPU) via a MAP_SHARED mmap + sense-reversing spin barrier, after
+; the local reduce and before the optimizer handoff. Default 1 assembles NO new code
+; (off binary byte-identical to single-GPU). DP requires D24_INRUNTIME_REDUCE=1.
+%ifndef D24_DP_WORLD
+%define D24_DP_WORLD 1
+%endif
+%ifndef D24_DP_RANK
+%define D24_DP_RANK 0
+%endif
 %if D24_INRUNTIME_REDUCE
 %ifdef FUSE_RACE
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
@@ -1710,6 +1720,9 @@ section .data
     ; build's clear_stale_outputs regex ignores it; the off build never touches
     ; this file, keeping off behavior byte-identical.
     frontier_reduced_grad_emit_path db "tests/benchmark_schedule/d24_frontier_reduced_parameter_grads_f32.bin", 0
+%if D24_DP_WORLD > 1
+    dp_shm_path db "/mnt/STORAGE7/sebastian/dp_allreduce_shm.bin", 0
+%endif
     reduce_scalar_mul_kernel_name db "scalar_mul", 0
     reduce_accum_kernel_name db "accum_add_div_f32", 0
     reduce_scale_accum_kernel_name db "scale_accum_f32", 0
@@ -2174,6 +2187,15 @@ section .bss
     reduce_scale_bits resq 1    ; current pass contribution scale (f32 bits, by ref)
     reduce_divisor resq 1       ; current pass divisor (u32, by ref)
     reduce_value_count resq 1   ; current slice value count (u32, by ref) + grid N
+%if D24_DP_WORLD > 1
+    dp_shm_fd resq 1
+    dp_shm_ptr resq 1           ; MAP_SHARED base: [count u64 | sense u64 | pad] + slots
+    dp_bar_sense resq 1         ; this process's local sense (sense-reversing barrier)
+    dp_slot_bytes resq 1        ; per-rank slot span = reduce_total_bytes
+    dp_row_off resq 1
+    dp_row_bytes resq 1
+    dp_rank_iter resq 1
+%endif
 %endif
 ; the attention score/probability probes are quadratic in the bounded token
 ; rows, so at full-sequence widths they dominate the MLP-sized probes
@@ -2193,6 +2215,140 @@ section .text
 global _start
 %ifdef FUSE_RACE
 cuda_ctx_synchronize_race_skip:
+    ret
+%endif
+%if D24_DP_WORLD > 1
+; ---- data-parallel host-staged all-reduce of the reduced gradient (NO NCCL) ----
+%define DP_SLOTS_OFF 4096          ; barrier lives in [0,4096): count@0, sense@8
+; sense-reversing barrier over D24_DP_WORLD processes sharing dp_shm_ptr.
+dp_barrier:
+    mov rax, [dp_bar_sense]
+    xor rax, 1
+    mov [dp_bar_sense], rax        ; flip this process's local sense
+    mov rbx, [dp_shm_ptr]
+    mov rcx, 1
+    lock xadd [rbx], rcx           ; rcx = old count; [count] += 1
+    inc rcx                        ; = new count
+    cmp rcx, D24_DP_WORLD
+    jne .dpb_wait
+    mov qword [rbx], 0             ; last arriver resets the count
+    mov rax, [dp_bar_sense]
+    mov [rbx + 8], rax             ; ...and publishes the new sense (release)
+    ret
+.dpb_wait:
+    mov rax, [dp_bar_sense]
+.dpb_spin:
+    mov rdx, [rbx + 8]
+    cmp rdx, rax
+    je .dpb_done
+    pause
+    jmp .dpb_spin
+.dpb_done:
+    ret
+; Sum this rank's local partial d_reduced across all DP ranks, in place. Called at the
+; reduce finalize (d_reduced = local partial, d_reduce_scratch alive). dtoh each row to
+; the shared slot, barrier, then accumulate every other rank's slot rows into d_reduced.
+dp_allreduce:
+    cmp qword [dp_shm_ptr], 0
+    jne .dpa_ready
+    mov rax, [reduce_total_bytes]
+    mov [dp_slot_bytes], rax
+    mov rdi, dp_shm_path
+    mov rsi, 2                     ; O_RDWR
+    xor rdx, rdx
+    call sys_open
+    test rax, rax
+    js fail
+    mov [dp_shm_fd], rax
+    mov rsi, [dp_slot_bytes]
+    imul rsi, D24_DP_WORLD
+    add rsi, DP_SLOTS_OFF          ; len = SLOTS_OFF + WORLD*slot_bytes
+    xor rdi, rdi
+    mov rdx, PROT_READ | PROT_WRITE
+    mov rcx, 1                     ; MAP_SHARED
+    mov r8, [dp_shm_fd]
+    xor r9, r9
+    call sys_mmap
+    test rax, rax
+    js fail
+    mov [dp_shm_ptr], rax
+.dpa_ready:
+    ; phase A: dtoh d_reduced rows -> this rank's slot
+    xor r15, r15
+.dpa_write:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .dpa_write_done
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [dp_row_off], rax
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov [dp_row_bytes], rax
+    mov rdi, [dp_shm_ptr]
+    add rdi, DP_SLOTS_OFF
+    mov rax, D24_DP_RANK
+    imul rax, [dp_slot_bytes]
+    add rdi, rax
+    add rdi, [dp_row_off]          ; dst host = slot[RANK] + row_off
+    mov rsi, [d_reduced]
+    add rsi, [dp_row_off]          ; src dev  = d_reduced + row_off
+    mov rdx, [dp_row_bytes]
+    call cuda_memcpy_dtoh
+    inc r15
+    jmp .dpa_write
+.dpa_write_done:
+    call dp_barrier
+    ; phase B: accumulate every other rank's slot rows into d_reduced (divisor 1)
+    xor r14, r14
+.dpa_rank:
+    cmp r14, D24_DP_WORLD
+    jge .dpa_rank_done
+    cmp r14, D24_DP_RANK
+    je .dpa_rank_next
+    xor r15, r15
+.dpa_accum_row:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .dpa_accum_done
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [reduce_dst_offset], rax
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
+    mov [reduce_value_count], rax
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov [dp_row_bytes], rax
+    mov rdi, [d_reduce_scratch]
+    mov rsi, [dp_shm_ptr]
+    add rsi, DP_SLOTS_OFF
+    mov rax, r14
+    imul rax, [dp_slot_bytes]
+    add rsi, rax
+    add rsi, [reduce_dst_offset]   ; src host = slot[r] + row_off
+    mov rdx, [dp_row_bytes]
+    call cuda_memcpy_htod          ; scratch <- slot[r] row
+    mov rax, [d_reduced]
+    add rax, [reduce_dst_offset]
+    mov [reduce_dst_ptr], rax
+    mov rax, [d_reduce_scratch]
+    mov [reduce_grad_ptr], rax
+    mov qword [reduce_divisor], 1
+    lea rax, [reduce_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_accum ; d_reduced[row] += scratch
+    inc r15
+    jmp .dpa_accum_row
+.dpa_accum_done:
+.dpa_rank_next:
+    inc r14
+    jmp .dpa_rank
+.dpa_rank_done:
+    call dp_barrier
     ret
 %endif
 %ifdef FUSE_MUON
@@ -16639,6 +16795,12 @@ backward_block_complete:
     mov qword [reduce_fd], 0
 %ifdef FUSE_KLOOP
 .kloop_emit_closed:
+%endif
+%if D24_DP_WORLD > 1
+    ; data-parallel: d_reduced currently holds THIS rank's local partial (its microstep
+    ; subset, divisor 32). Sum it across all DP ranks in place -> the full-batch mean,
+    ; while d_reduce_scratch is still alive (phase B stages incoming rows through it).
+    call dp_allreduce
 %endif
     ; The scratch is dead the moment the merge loop above folded the host anchor into
     ; d_reduced. The anchor is now HOST memory (no device buffer to free), so unlike
