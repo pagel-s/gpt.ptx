@@ -7,6 +7,9 @@ extern cuModuleLoadData
 extern cuModuleGetFunction
 extern cuMemAlloc_v2
 extern cuMemHostRegister_v2
+extern cuIpcGetMemHandle
+extern cuIpcOpenMemHandle_v2
+extern cuIpcCloseMemHandle
 extern cuMemsetD8_v2
 extern cuMemGetInfo_v2
 extern cuMemcpyHtoD_v2
@@ -35,6 +38,9 @@ global cuda_module_load_data
 global cuda_module_get_function
 global cuda_mem_alloc
 global cuda_mem_host_register
+global cuda_ipc_get_mem_handle
+global cuda_ipc_open_mem_handle
+global cuda_ipc_close_mem_handle
 global cuda_mem_set_d8
 global cuda_mem_get_info
 global cuda_memcpy_htod
@@ -76,6 +82,12 @@ section .data
     len_cuMemAlloc equ $ - err_cuMemAlloc
     err_cuMemHostRegister db "cuMemHostRegister failed: ", 0
     len_cuMemHostRegister equ $ - err_cuMemHostRegister
+    err_cuIpcGet db "cuIpcGetMemHandle failed: ", 0
+    len_cuIpcGet equ $ - err_cuIpcGet
+    err_cuIpcOpen db "cuIpcOpenMemHandle failed: ", 0
+    len_cuIpcOpen equ $ - err_cuIpcOpen
+    err_cuIpcClose db "cuIpcCloseMemHandle failed: ", 0
+    len_cuIpcClose equ $ - err_cuIpcClose
     err_cuMemsetD8 db "cuMemsetD8 failed: ", 0
     len_cuMemsetD8 equ $ - err_cuMemsetD8
     err_cuMemGetInfo db "cuMemGetInfo failed: ", 0
@@ -180,6 +192,53 @@ cuda_mem_alloc:
 ; pageable path). Used to pin the DP all-reduce shared-mmap staging.
 cuda_mem_host_register:
     CUDA_CALL cuMemHostRegister_v2, err_cuMemHostRegister, len_cuMemHostRegister
+
+; cuda_ipc_get_mem_handle(CUipcMemHandle* pHandle=rdi, CUdeviceptr dptr=rsi)
+; writes a 64-byte shareable handle for dptr into *pHandle (share across processes).
+cuda_ipc_get_mem_handle:
+    CUDA_CALL cuIpcGetMemHandle, err_cuIpcGet, len_cuIpcGet
+
+; cuda_ipc_close_mem_handle(CUdeviceptr dptr=rdi) -- unmaps a peer handle opened below.
+cuda_ipc_close_mem_handle:
+    CUDA_CALL cuIpcCloseMemHandle, err_cuIpcClose, len_cuIpcClose
+
+; cuda_ipc_open_mem_handle(CUdeviceptr* pdptr=rdi, const CUipcMemHandle* handle_src=rsi, uint flags=rdx)
+; opens a peer's 64-byte handle -> a locally-usable devptr (over P2P). The C API takes the
+; handle BY VALUE (64B, SysV MEMORY class -> passed on the stack); pdptr and Flags are the two
+; INTEGER args -> rdi, rsi. We copy the handle to the stack arg area and marshal accordingly.
+cuda_ipc_open_mem_handle:
+    push rbp
+    mov rbp, rsp
+    mov r10, rdi                 ; pdptr
+    mov r11, rsi                 ; handle_src
+    mov r8, rdx                  ; flags
+    sub rsp, 64
+    and rsp, -16                 ; 16-aligned arg area for the 64-byte by-value handle
+    xor r9, r9
+.copy_handle:
+    mov rax, [r11 + r9*8]
+    mov [rsp + r9*8], rax
+    inc r9
+    cmp r9, 8
+    jl .copy_handle
+    mov rdi, r10                 ; arg0 pdptr
+    mov rsi, r8                  ; arg2 Flags (arg1 handle is the stack MEMORY arg at [rsp])
+    call cuIpcOpenMemHandle_v2
+    mov rsp, rbp
+    pop rbp
+    cmp eax, 0
+    jne .ipc_open_fail
+    ret
+.ipc_open_fail:
+    push rax
+    mov rdi, err_cuIpcOpen
+    mov rsi, len_cuIpcOpen
+    call sys_print
+    pop rdi
+    call print_uint
+    mov rdi, 1
+    mov rax, SYS_EXIT
+    syscall
 
 ; cuda_mem_set_d8(CUdeviceptr dst=rdi, unsigned char uc=rsi, size_t N=rdx)
 cuda_mem_set_d8:
