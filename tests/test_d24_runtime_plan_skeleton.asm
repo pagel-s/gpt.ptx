@@ -2349,6 +2349,46 @@ dp_allreduce:
     jmp .dpa_rank
 .dpa_rank_done:
     call dp_barrier
+    ; re-emit d_reduced (now the full-batch all-reduced grad) on the final step,
+    ; overwriting the pre-all-reduce partial the finalize loop wrote (so external
+    ; verification / the reduced-grad file reflect the true all-reduced gradient).
+    mov rax, [kloop_step]
+    cmp rax, FUSE_KLOOP_STEPS
+    jl .dpa_ret
+    mov rdi, frontier_reduced_grad_emit_path
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    test rax, rax
+    js fail
+    mov [reduce_fd], rax
+    xor r15, r15
+.dpa_emit:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jge .dpa_emit_done
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [dp_row_off], rax
+    mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov [dp_row_bytes], rax
+    mov rdi, [frontier_stream_host]
+    mov rsi, [d_reduced]
+    add rsi, [dp_row_off]
+    mov rdx, [dp_row_bytes]
+    call cuda_memcpy_dtoh
+    mov rdi, [reduce_fd]
+    mov rsi, [frontier_stream_host]
+    mov rdx, [dp_row_bytes]
+    mov rcx, [dp_row_off]
+    call sys_pwrite
+    inc r15
+    jmp .dpa_emit
+.dpa_emit_done:
+    mov rdi, [reduce_fd]
+    call sys_close
+    mov qword [reduce_fd], 0
+.dpa_ret:
     ret
 %endif
 %ifdef FUSE_MUON
