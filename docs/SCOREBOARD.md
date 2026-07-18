@@ -1,5 +1,19 @@
 # SCOREBOARD
 
+## MULTI-GPU DATA-PARALLEL — IPC P2P ALL-REDUCE, CORRECT, 2026-07-18
+The DP all-reduce is now hand-written CUDA IPC P2P (cuIpcGetMemHandle -> shm -> peer
+cuIpcOpenMemHandle -> cuMemcpyDtoD peer d_reduced -> accum), device-to-device, NO NCCL. New
+cuda.asm IPC wrappers (incl. 64-byte by-value CUipcMemHandle marshalling) + standalone
+test_ipc_allreduce (verified P2P peer read). CORRECTNESS: Ada DP (GPU0+4) vs Ada single-GPU golden
+= **L2 1.13e-5 PASS**. (The scary "14% FAIL" was a RED HERRING -- the golden was A6000, DP ran on
+Ada; single-Ada vs A6000-golden is ALSO exactly 0.1426 = the bf16 Ampere-vs-Ada arch diff. ALWAYS
+compare same-arch.) Fixed en route: read-write race (split READ->barrier->ACCUM) + missing
+cross-device sync (cuda_ctx_sync_force, RACE no-ops the normal one). PERF: NOT yet faster (~15.5s):
+the cuMemcpyDtoD runs at ~0.3GB/s (host-fallback) because GPU0-4 PCIe P2P peer access isn't engaging;
+on the A6000 NVLink pair (GPU1+2, currently busy) it should be ~0.1s -> then the DP delivers ~2x
+(passes already halve). Also PY~5.5s is deferred fwd/bwd compute draining at the first sync (inherent,
+not all-reduce overhead). REMAINING: NVLink test / fix PCIe peer-access, overlap all-reduce w/ backward.
+
 ## MULTI-GPU DATA-PARALLEL — IN-PROCESS 2-GPU STEP WORKS, 2026-07-17 (2ff0934)
 **A real hand-written 2-GPU data-parallel training step, pure asm/PTX, NO NCCL, verified.** The
 all-reduce is wired into the fused runtime (D24_DP_WORLD>1, gated so world=1 byte-identical): at
