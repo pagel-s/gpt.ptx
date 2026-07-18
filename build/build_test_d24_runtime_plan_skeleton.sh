@@ -58,6 +58,11 @@ print(int((s[:, 7] + s[:, 10]).max()))
 PY
 )
   FUSE_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_SOURCE_BYTES=${FUSE_KLOOP_SOURCE_BYTES}")
+  # FUSE_KLOOP_STEPS gates the ~2.9GB reduced-grad disk emit to the FINAL step only (both the
+  # kloop_skip_emit gate and the DP all-reduce re-emit). It was never forwarded to nasm, so the
+  # asm fell back to its default of 1 -> `kloop_step >= 1` was true EVERY step and every step paid
+  # a 2.9GB dtoh+pwrite (~10s, GPU idle) that is only needed once. Forward it.
+  FUSE_DEFINES+=("-DFUSE_KLOOP_STEPS=${FUSE_KLOOP_STEPS:-1}")
   if [ "${FUSE_PROFILE:-0}" = "1" ]; then
     FUSE_DEFINES+=("-DFUSE_PROFILE")
   fi
