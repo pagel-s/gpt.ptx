@@ -6,7 +6,7 @@
 export PATH=/mnt/STORAGE7/sebastian/local/bin:$PATH
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 ROOT=/mnt/STORAGE7/sebastian; PREFIX=nanochat_d24_speedrun_seq2048
-GPUS=${GPUS:-2,4}; WORLD=2; SLOT=2919242496; KVAL=${KVAL:-1}   # reduce_total_bytes (golden emit size)
+GPUS=${GPUS:-2,4}; WORLD=${WORLD:-2}; SLOT=2919242496; KVAL=${KVAL:-1}   # WORLD=N processes (P2P-connected GPUs)
 cd "$ROOT/minimalgpt_tc" || exit 1
 SCHED=tests/benchmark_schedule
 PLAN=$SCHED/${PREFIX}_microbatch_plan_i64.bin
@@ -39,20 +39,22 @@ build_rank () {  # $1 = rank : mask plan, build world=2 runtime, link per-rank b
   ./.venv/bin/python tools/gen_d24_dataloader_manifest.py >/dev/null
   ./.venv/bin/python tools/gen_d24_generation_manifest.py >/dev/null
 }
-echo "=== build rank 0 ==="; build_rank 0
-echo "=== build rank 1 ==="; build_rank 1
+for r in $(seq 0 $((WORLD-1))); do echo "=== build rank $r/$WORLD ==="; build_rank "$r"; done
 cp "$ROOT/dpg_plan_base.bin" "$PLAN"       # restore base plan
 
 rm -f "$SHM" /dev/shm/dp_host_allreduce_shm.bin; truncate -s $((128 + WORLD*64)) "$SHM"; truncate -s $((4096 + WORLD*268435456)) /dev/shm/dp_host_allreduce_shm.bin   # barrier zero-init
 rm -f "$EMIT"
 IFS=',' read -ra G <<< "$GPUS"
-echo "=== launch 2-GPU DP in parallel (GPUs $GPUS, K=$KVAL) ==="
+echo "=== launch ${WORLD}-GPU DP in parallel (GPUs $GPUS, K=$KVAL) ==="
 s0=$(date +%s.%N)
-CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank0 > "$ROOT/dpar_run0.log" 2>&1 & P0=$!
-CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank1 > "$ROOT/dpar_run1.log" 2>&1 & P1=$!
-wait $P0; R0=$?; wait $P1; R1=$?
+pids=()
+for r in $(seq 0 $((WORLD-1))); do
+  CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank$r > "$ROOT/dpar_run$r.log" 2>&1 &
+  pids+=($!)
+done
+R0=0; for r in $(seq 0 $((WORLD-1))); do wait ${pids[$r]}; rc=$?; [ "$r" = 0 ] && R0=$rc; echo "rank$r rc=$rc"; done
+R1=$R0
 s1=$(date +%s.%N)
-echo "rank0 rc=$R0 rank1 rc=$R1"
 echo "2-GPU wall (K=$KVAL): $(echo "$s1 - $s0" | bc)s  (single-GPU: A6000 K5=738 K1=314 106/step; Ada K5=595.6 K1=202.7 98.2/step)"
 echo "--- run tails ---"; tail -3 "$ROOT/dpar_run0.log"; tail -3 "$ROOT/dpar_run1.log"
 echo "=== GATE: in-process all-reduced d_reduced vs single-GPU golden ==="
