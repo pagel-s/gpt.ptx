@@ -33,6 +33,7 @@ if [ -n "${D24_SUBSEQ_LEN}" ]; then FUSE_DEFINES+=("-DD24_SUBSEQ_LEN=${D24_SUBSE
 if [ -n "${D24_DP_WORLD}" ]; then FUSE_DEFINES+=("-DD24_DP_WORLD=${D24_DP_WORLD}"); fi
 if [ -n "${D24_DP_RANK}" ]; then FUSE_DEFINES+=("-DD24_DP_RANK=${D24_DP_RANK}"); fi
 if [ -n "${D24_DP_ADAMW_ALLREDUCE}" ]; then FUSE_DEFINES+=("-DD24_DP_ADAMW_ALLREDUCE=${D24_DP_ADAMW_ALLREDUCE}"); fi
+if [ -n "${D24_DP_RING}" ]; then FUSE_DEFINES+=("-DD24_DP_RING=${D24_DP_RING}"); fi
 if [ "${D24_DP_TRACE}" = "1" ]; then FUSE_DEFINES+=("-DD24_DP_TRACE"); fi
 if [ "${FUSE_MUON_BUILD}" = "1" ]; then
   FUSE_DEFINES+=("-DFUSE_MUON")

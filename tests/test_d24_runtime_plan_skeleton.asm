@@ -2219,6 +2219,13 @@ section .bss
                                 ; fast, then LOCAL accum -- avoids the ~40x-slower kernel-P2P reads)
     dp_ipc_handle resb 64       ; this rank's CUipcMemHandle for d_reduced
     dp_peer_ptr resq 1          ; opened peer d_reduced devptr (over P2P)
+    ; ring all-reduce (D24_DP_RING) scratch: chunk geometry + step/chunk counters
+    dp_total_floats resq 1
+    dp_chunk_floats resq 1
+    dp_ring_s resq 1
+    dp_ring_c resq 1
+    dp_chunk_off_floats resq 1
+    dp_chunk_count_floats resq 1
     dp_host_shm_fd resq 1
     dp_host_shm_ptr resq 1      ; MAP_SHARED shm for the host-buffer (AdamW-mean) all-reduce
     dp_host_bar_sense resq 1
@@ -2250,6 +2257,17 @@ cuda_ctx_synchronize_race_skip:
 %if D24_DP_WORLD > 1
 ; ---- data-parallel host-staged all-reduce of the reduced gradient (NO NCCL) ----
 %define DP_SLOTS_OFF 4096          ; barrier lives in [0,4096): count@0, sense@8
+; Ring all-reduce (reduce-scatter + all-gather). The default all-to-all has every rank read every
+; peer's FULL gradient => O(N^2) fabric traffic (N=4: 4 ranks x 3 peers x 2.9GB = 34.8GB), which
+; COLLAPSES the shared PCIe/UPI fabric: an isolated pair does 13 GB/s but 4 concurrent ranks get
+; 0.5-1.8 GB/s (measured, tests/test_ipc_bw x4) -> the 16s 4-GPU all-reduce. The ring moves only
+; 2*(N-1)/N * D per rank = O(N) total (17.4GB at N=4) and is bandwidth-optimal. Gated OFF until it
+; passes the frontier gate; N=2 is traffic-equivalent to all-to-all so the win is N>2 (and it is THE
+; portable structural win on any machine with more GPUs).
+%ifndef D24_DP_RING
+%define D24_DP_RING 0
+%endif
+%define DP_LEFT_RANK ((D24_DP_RANK + D24_DP_WORLD - 1) % D24_DP_WORLD)
 %define DP_HANDLES_OFF 128         ; IPC path: 64-byte CUipcMemHandle per rank at 128 + rank*64
 %define DP_SHM_BYTES (DP_HANDLES_OFF + D24_DP_WORLD * 64)
 ; host-buffer all-reduce (the 4 AdamW mean feeds, already in host mem): a separate shm with a
@@ -2429,6 +2447,100 @@ dp_host_allreduce:
     pop r13
     pop r12
     ret
+%if D24_DP_RING
+; ---- ring all-reduce helpers (chunk c of N; chunk_floats = ceil(total_floats/N)) ----
+; dp_ring_chunk_geom: dp_ring_c -> dp_chunk_off_floats + dp_chunk_count_floats (count clamped to
+; the tail so a non-multiple total is exact; count 0 => the step is a no-op).
+dp_ring_chunk_geom:
+    mov rax, [dp_ring_c]
+    imul rax, [dp_chunk_floats]
+    mov [dp_chunk_off_floats], rax
+    mov rcx, [dp_total_floats]
+    sub rcx, rax                   ; remaining floats after the offset
+    jle .drcg_zero
+    cmp rcx, [dp_chunk_floats]
+    jbe .drcg_have
+    mov rcx, [dp_chunk_floats]
+.drcg_have:
+    mov [dp_chunk_count_floats], rcx
+    ret
+.drcg_zero:
+    mov qword [dp_chunk_count_floats], 0
+    ret
+; dp_ring_open_left: open the LEFT neighbour's d_reduced IPC handle -> dp_peer_ptr. Per-step
+; open/close (matching the verified all-to-all pattern -- caching the mapping across steps was
+; tested twice and corrupts the P2P read).
+dp_ring_open_left:
+    lea rdi, [dp_peer_ptr]
+    mov rsi, [dp_shm_ptr]
+    add rsi, DP_HANDLES_OFF
+    mov rax, DP_LEFT_RANK
+    shl rax, 6
+    add rsi, rax
+    mov rdx, 1                     ; CU_IPC_MEM_LAZY_ENABLE_PEER_ACCESS
+    call cuda_ipc_open_mem_handle
+    ret
+; dp_ring_pull_accum: reduce-scatter step -- pull LEFT's chunk c into dp_recv[c], then
+; d_reduced[c] += dp_recv[c] (accum kernel over the chunk only).
+dp_ring_pull_accum:
+    call dp_ring_chunk_geom
+    cmp qword [dp_chunk_count_floats], 0
+    je .drpa_done
+    call dp_ring_open_left
+    mov rax, [dp_chunk_off_floats]
+    shl rax, 2                     ; offset bytes
+    mov rdi, [dp_recv]
+    add rdi, rax
+    mov rsi, [dp_peer_ptr]
+    add rsi, rax
+    mov rdx, [dp_chunk_count_floats]
+    shl rdx, 2
+    call cuda_memcpy_dtod          ; dp_recv[c] <- LEFT.d_reduced[c] (P2P copy engine)
+    mov rdi, [dp_peer_ptr]
+    call cuda_ipc_close_mem_handle
+    mov rcx, [dp_chunk_off_floats]
+    shl rcx, 2
+    mov rax, [d_reduced]
+    add rax, rcx
+    mov [reduce_dst_ptr], rax
+    mov rax, [dp_recv]
+    add rax, rcx
+    mov [reduce_grad_ptr], rax
+    mov qword [reduce_divisor], 1
+    mov rax, [dp_chunk_count_floats]
+    mov [reduce_value_count], rax
+    lea rax, [reduce_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_accum
+.drpa_done:
+    ret
+; dp_ring_pull_copy: all-gather step -- pull LEFT's (already fully-reduced) chunk c straight
+; into d_reduced[c], overwriting.
+dp_ring_pull_copy:
+    call dp_ring_chunk_geom
+    cmp qword [dp_chunk_count_floats], 0
+    je .drpc_done
+    call dp_ring_open_left
+    mov rax, [dp_chunk_off_floats]
+    shl rax, 2
+    mov rdi, [d_reduced]
+    add rdi, rax
+    mov rsi, [dp_peer_ptr]
+    add rsi, rax
+    mov rdx, [dp_chunk_count_floats]
+    shl rdx, 2
+    call cuda_memcpy_dtod          ; d_reduced[c] <- LEFT.d_reduced[c]
+    mov rdi, [dp_peer_ptr]
+    call cuda_ipc_close_mem_handle
+.drpc_done:
+    ret
+%endif
 ; Sum this rank's local partial d_reduced across all DP ranks, in place. Called at the
 ; reduce finalize (d_reduced = local partial, d_reduce_scratch alive). dtoh each row to
 ; the shared slot, barrier, then accumulate every other rank's slot rows into d_reduced.
@@ -2501,6 +2613,65 @@ dp_allreduce:
     mov dil, 'X'                   ; PX = barrier passed (all handles published)
     call kloop_prof_mark
 %endif
+%if D24_DP_RING
+    ; ================= RING all-reduce: reduce-scatter (N-1 steps) then all-gather (N-1) =========
+    ; Everyone pulls only from their LEFT neighbour, one chunk per step, so total fabric traffic is
+    ; 2*(N-1)/N*D per rank (O(N)) instead of the all-to-all (N-1)*D (O(N^2)) that collapses the
+    ; shared fabric. At reduce-scatter step s rank r accumulates chunk (r-s-1) mod N; after N-1 steps
+    ; rank r owns the FULLY reduced chunk (r+1) mod N. All-gather step s then pulls chunk (r-s) mod N
+    ; from the left, which that rank already finalised. A barrier between steps orders the pulls, and
+    ; at every step the chunk I WRITE differs from the chunk my RIGHT neighbour READS (no race).
+    mov rax, [reduce_total_bytes]
+    shr rax, 2
+    mov [dp_total_floats], rax
+    add rax, D24_DP_WORLD - 1      ; chunk_floats = ceil(total_floats / N)
+    xor rdx, rdx
+    mov rcx, D24_DP_WORLD
+    div rcx
+    mov [dp_chunk_floats], rax
+    mov qword [dp_ring_s], 0
+.dpa_rs_step:
+    cmp qword [dp_ring_s], D24_DP_WORLD - 1
+    jge .dpa_rs_done
+    mov rax, D24_DP_RANK + 2 * D24_DP_WORLD
+    sub rax, [dp_ring_s]
+    dec rax                        ; c = (rank - s - 1) mod N
+    xor rdx, rdx
+    mov rcx, D24_DP_WORLD
+    div rcx
+    mov [dp_ring_c], rdx
+    call dp_ring_pull_accum
+    call cuda_ctx_sync_force       ; my pull+accum for this chunk is complete
+    call dp_barrier                ; ...before anyone advances (left must finish MY next chunk)
+    inc qword [dp_ring_s]
+    jmp .dpa_rs_step
+.dpa_rs_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'W'                   ; PW = reduce-scatter done
+    call kloop_prof_mark
+%endif
+    mov qword [dp_ring_s], 0
+.dpa_ag_step:
+    cmp qword [dp_ring_s], D24_DP_WORLD - 1
+    jge .dpa_ag_done
+    mov rax, D24_DP_RANK + 2 * D24_DP_WORLD
+    sub rax, [dp_ring_s]           ; c = (rank - s) mod N
+    xor rdx, rdx
+    mov rcx, D24_DP_WORLD
+    div rcx
+    mov [dp_ring_c], rdx
+    call dp_ring_pull_copy
+    call cuda_ctx_sync_force
+    call dp_barrier
+    inc qword [dp_ring_s]
+    jmp .dpa_ag_step
+.dpa_ag_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'U'                   ; PU = all-gather done (d_reduced now holds the full sum)
+    call kloop_prof_mark
+%endif
+    jmp .dpa_rank_done
+%else
     ; phase B READ: SUM every peer's d_reduced into dp_recv (WORLD-generic). Do NOT write
     ; d_reduced yet -- a peer is concurrently reading THIS rank's d_reduced over P2P, so touching
     ; it now would corrupt the peer's read (that was the 14% error). First peer: DtoD copy into
@@ -2598,6 +2769,7 @@ dp_allreduce:
     mov dil, 'U'                   ; PU = accum kernel done (PV->PU = accum, PU->PZ = re-emit)
     call kloop_prof_mark
 %endif
+%endif                             ; D24_DP_RING
 .dpa_rank_done:
     call cuda_ctx_sync_force       ; accum done before the optimizer / re-emit reads d_reduced
     ; dp_recv stays resident across steps (reused next step); freed at process exit

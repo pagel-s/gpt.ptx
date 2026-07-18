@@ -23,7 +23,7 @@ nasm -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o
 build_rank () {
   ./.venv/bin/python tools/dp_mask_microbatch_plan.py "$ROOT/dpg_plan_base.bin" "$PLAN" --rank "$1" --dp-world $WORLD
   FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL \
-    D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 D24_DP_WORLD=$WORLD D24_DP_RANK="$1" \
+    D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 D24_DP_WORLD=$WORLD D24_DP_RANK="$1" D24_DP_RING="${D24_DP_RING:-}" \
     bash build/build_test_d24_runtime_plan_skeleton.sh > "$ROOT/dpp_rt$1.log" 2>&1
   ld build/sys.o build/cuda.o build/test_d24_runtime_plan_skeleton_fusemuon.o \
      build/test_d24_adamw_optimizer.o build/test_d24_muon_gate_optimizer.o \
