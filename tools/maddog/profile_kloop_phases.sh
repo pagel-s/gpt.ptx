@@ -11,7 +11,9 @@ PREFIX=${PREFIX:-nanochat_d24_speedrun_seq2048}
 DEV=${DEV:-1}
 K=${K:-1}   # K>=2 separates per-step cost from one-time optimizer-state init
 export BENCHMARK_PREFIX=$PREFIX
-export D24_REUSE_D24_RUNTIME=1 D24_REUSE_D24_GRADIENTS=1
+# reuse = fast startup but must be OFF to match dp_profile.sh (no-reuse) for a fair per-step
+# comparison (the PS step-delta mark cancels the one-time no-reuse regen anyway).
+export D24_REUSE_D24_RUNTIME=${D24_REUSE_D24_RUNTIME-1} D24_REUSE_D24_GRADIENTS=${D24_REUSE_D24_GRADIENTS-1}
 export D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1 FUSE_RACE=1 FUSE_PROFILE=1
 
 echo "=== building fused K=1 with FUSE_PROFILE ==="

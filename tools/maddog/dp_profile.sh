@@ -6,7 +6,7 @@
 export PATH=/mnt/STORAGE7/sebastian/local/bin:$PATH
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 ROOT=/mnt/STORAGE7/sebastian; PREFIX=nanochat_d24_speedrun_seq2048
-GPUS=${GPUS:-0,4}; WORLD=2; SLOT=2919242496; KVAL=${KVAL:-2}
+GPUS=${GPUS:-0,4}; WORLD=${WORLD:-2}; SLOT=2919242496; KVAL=${KVAL:-2}   # WORLD=1 => single-GPU baseline
 cd "$ROOT/minimalgpt_tc" || exit 1
 SCHED=tests/benchmark_schedule
 PLAN=$SCHED/${PREFIX}_microbatch_plan_i64.bin
@@ -32,14 +32,18 @@ build_rank () {
   ./.venv/bin/python tools/gen_d24_dataloader_manifest.py >/dev/null
   ./.venv/bin/python tools/gen_d24_generation_manifest.py >/dev/null
 }
-echo "=== build rank 0/1 (FUSE_PROFILE, no REUSE, K=$KVAL) ==="; build_rank 0; build_rank 1
+echo "=== build ranks (FUSE_PROFILE, no REUSE, K=$KVAL, WORLD=$WORLD) ==="
+build_rank 0; [ "$WORLD" -gt 1 ] && build_rank 1
 cp "$ROOT/dpg_plan_base.bin" "$PLAN"
 rm -f "$SHM" /dev/shm/dp_host_allreduce_shm.bin; truncate -s $((128 + WORLD*64)) "$SHM"; truncate -s $((4096 + WORLD*268435456)) /dev/shm/dp_host_allreduce_shm.bin
 IFS=',' read -ra G <<< "$GPUS"
 echo "=== run 2-GPU DP (GPUs $GPUS, K=$KVAL) ==="
 CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank0 > "$ROOT/dpp_run0.log" 2>&1 & P0=$!
-CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank1 > "$ROOT/dpp_run1.log" 2>&1 & P1=$!
-wait $P0; wait $P1
+if [ "$WORLD" -gt 1 ]; then
+  CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank1 > "$ROOT/dpp_run1.log" 2>&1 & P1=$!
+  wait $P1
+fi
+wait $P0
 echo "=== rank0 phase marks (Pb=pass end, R=all-reduce, PF=fwd/bwd/reduce+AR, PA=AdamW, PM=Muon) ==="
 grep -aoE "^P[A-Za-z] [0-9]+" "$ROOT/dpp_run0.log" | awk '{printf "%s %.3fs\n",$1,$2/1e9}' | tail -60
 echo "=== pass count per step (Pb) ==="; grep -ac '^Pb ' "$ROOT/dpp_run0.log"

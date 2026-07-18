@@ -1945,6 +1945,7 @@ section .bss
     kloop_prof_ts resq 2
     kloop_prof_char resb 1
     kloop_prof_line resb 48
+    kloop_step_last resq 1              ; separate stamp for the full-step wall timer (PS)
 %endif
     kloop_skip_emit resb 1              ; 1 = intermediate step, skip the grad emit
     alignb 8
@@ -2489,20 +2490,21 @@ dp_allreduce:
     mov dil, 'X'                   ; PX = barrier passed (all handles published)
     call kloop_prof_mark
 %endif
-    ; phase B READ: DtoD each peer's d_reduced -> dp_recv. Do NOT write d_reduced yet --
-    ; a peer is concurrently reading THIS rank's d_reduced over P2P, so accumulating into it
-    ; now would corrupt the peer's read (that was the 14% error). WORLD=2: one peer -> dp_recv.
-    ; (WORLD>2 would need to SUM the peers into dp_recv via a 2nd full buffer or a ring.)
+    ; phase B READ: SUM every peer's d_reduced into dp_recv (WORLD-generic). Do NOT write
+    ; d_reduced yet -- a peer is concurrently reading THIS rank's d_reduced over P2P, so touching
+    ; it now would corrupt the peer's read (that was the 14% error). First peer: DtoD copy into
+    ; dp_recv (copy-engine, synchronous). Each subsequent peer: dp_recv += peer via cu_func_accum
+    ; reading the IPC-mapped peer directly over P2P (no 2nd full buffer). WORLD=2 => one peer =>
+    ; just the DtoD copy (byte-identical to the verified path). The open/close stays per-step (the
+    ; close has a sync side effect the read depends on; caching it broke the gate + gave no win --
+    ; the "9s all-reduce" was the verification RE-EMIT, not the ~0.25s/2.9GB P2P DtoD).
     xor r14, r14
+    xor r15, r15                   ; peers summed so far (0 => first peer copies, rest accumulate)
 .dpa_rank:
     cmp r14, D24_DP_WORLD
     jge .dpa_reads_done
     cmp r14, D24_DP_RANK
     je .dpa_read_next
-    ; Open the peer's IPC handle -> DtoD -> close, every step. (Caching the open to save the
-    ; per-step open/close was tried and BROKE the gate -- the close has a sync side effect the
-    ; DtoD result depends on -- AND gave no win: the profiler's "9s all-reduce" was the
-    ; verification RE-EMIT, not open/close. The P2P DtoD itself is ~0.25s/2.9GB. Keep the close.)
     lea rdi, [dp_peer_ptr]
     mov rsi, [dp_shm_ptr]
     add rsi, DP_HANDLES_OFF
@@ -2511,10 +2513,35 @@ dp_allreduce:
     add rsi, rax                   ; &shm handle[r]
     mov rdx, 1                     ; CU_IPC_MEM_LAZY_ENABLE_PEER_ACCESS
     call cuda_ipc_open_mem_handle
+    test r15, r15
+    jnz .dpa_accum_peer
     mov rdi, [dp_recv]
     mov rsi, [dp_peer_ptr]
     mov rdx, [reduce_total_bytes]
-    call cuda_memcpy_dtod          ; dp_recv <- peer d_reduced (device-to-device P2P, no host)
+    call cuda_memcpy_dtod          ; first peer: dp_recv <- peer d_reduced (P2P copy, synchronous)
+    jmp .dpa_after_peer
+.dpa_accum_peer:
+    ; dp_recv += peer d_reduced -- the accum kernel reads the IPC-mapped peer over P2P
+    mov rax, [reduce_total_bytes]
+    shr rax, 2
+    mov [reduce_value_count], rax
+    mov rax, [dp_recv]
+    mov [reduce_dst_ptr], rax
+    mov rax, [dp_peer_ptr]
+    mov [reduce_grad_ptr], rax
+    mov qword [reduce_divisor], 1
+    lea rax, [reduce_dst_ptr]
+    mov [kernel_args + 0 * 8], rax
+    lea rax, [reduce_grad_ptr]
+    mov [kernel_args + 1 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 3 * 8], rax
+    REDUCE_LAUNCH_1D cu_func_accum
+    call cuda_ctx_sync_force       ; the accum kernel is async and reads the peer -- finish before close
+.dpa_after_peer:
+    inc r15
     mov rdi, [dp_peer_ptr]
     call cuda_ipc_close_mem_handle
 .dpa_read_next:
@@ -19213,6 +19240,9 @@ commit_dataloader_cursor:
 ; final step exits inside the Muon phase), so this always loops. Placed at end of
 ; .text (own scope) so the global label does not split any local-label region.
 kloop_reenter:
+%ifdef FUSE_PROFILE
+    call kloop_step_mark               ; PS = full previous-step wall (incl. the untimed optimizer)
+%endif
     ; the optimizer just rewrote the weights, so every resident bf16 weight mirror
     ; slice is stale; bump the generation so the next pass reconverts each layer once
 %ifndef FUSE_KLOOP_SKIP_MIRROR_BUMP
@@ -19563,6 +19593,38 @@ kloop_prof_mark:
     sub rdx, rsi
     mov rdi, 1
     call sys_write
+    ret
+; kloop_step_mark: print "PS <ns since the previous call>" = one FULL training-step wall
+; (passes + reduce + all-reduce + optimizer). Called at kloop_reenter (the step boundary), so the
+; delta brackets a whole step -- the one number the per-phase marks can't give (optimizer untimed).
+kloop_step_mark:
+    mov rdi, 1
+    lea rsi, [kloop_prof_ts]
+    call sys_clock_gettime
+    mov rax, [kloop_prof_ts]
+    imul rax, 1000000000
+    add rax, [kloop_prof_ts + 8]        ; rax = now (ns)
+    mov rcx, [kloop_step_last]
+    mov [kloop_step_last], rax           ; store now first (no reg needs to survive the write)
+    test rcx, rcx
+    je .kls_done                         ; first call: no prior stamp to diff
+    sub rax, rcx                         ; rax = full-step ns
+    lea rdi, [kloop_prof_line]
+    mov byte [rdi], 'P'
+    inc rdi
+    mov byte [rdi], 'S'
+    inc rdi
+    mov byte [rdi], ' '
+    inc rdi
+    call itoa_dec
+    mov byte [rdi], 10
+    inc rdi
+    lea rsi, [kloop_prof_line]
+    mov rdx, rdi
+    sub rdx, rsi
+    mov rdi, 1
+    call sys_write
+.kls_done:
     ret
 %endif
 %endif
