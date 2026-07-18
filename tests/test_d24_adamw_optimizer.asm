@@ -369,6 +369,11 @@ section .text
 global adamw_fused_entry
 extern fuse_ctx
 extern fuse_module
+; the runtime's live host grad-mean buffers (in-process handoff, no disk round-trip)
+extern adamw_x0_grad_accum
+extern adamw_transition_scalar_accum
+extern adamw_value_stream_accum_ptr
+extern adamw_lm_head_grad_accum_ptr
 extern muon_fused_entry
 %ifdef FUSE_KLOOP
 extern kloop_step               ; shared outer-step counter (1..K)
@@ -523,23 +528,27 @@ _start:
     mov [cu_ctx], rax
     mov rax, [fuse_module]
     mov [cu_module], rax
-    ; pull this step's fresh grad means over the stale incbin'd buffers
-    lea rdi, [fresh_x0_grad_path]
+    ; pull this step's fresh grad means over the stale incbin'd buffers. The runtime is in THIS
+    ; process and already holds them in host memory, so copy in-process instead of round-tripping
+    ; them through disk (~503MB written by the runtime + ~503MB read back here, EVERY step, with
+    ; the GPU idle). Byte-identical by construction: these are the exact buffers the runtime's
+    ; WRITE_OUTPUT_KEEP_PTR serialises.
+    mov rdi, [adamw_x0_grad_accum]          ; mmap'd -> deref the pointer
     lea rsi, [x0_grad_in]
     mov rdx, x0_grad_in_size
-    call reload_fresh_grad
-    lea rdi, [fresh_transition_grad_path]
+    call copy_fresh_grad
+    lea rdi, [adamw_transition_scalar_accum] ; a buffer, not a pointer
     lea rsi, [transition_scalar_grad_in]
     mov rdx, transition_scalar_grad_in_size
-    call reload_fresh_grad
-    lea rdi, [fresh_value_stream_grad_path]
+    call copy_fresh_grad
+    mov rdi, [adamw_value_stream_accum_ptr]
     lea rsi, [value_stream_grad_in]
     mov rdx, value_stream_grad_in_size
-    call reload_fresh_grad
-    lea rdi, [fresh_lm_head_grad_path]
+    call copy_fresh_grad
+    mov rdi, [adamw_lm_head_grad_accum_ptr]
     lea rsi, [lm_head_grad_in]
     mov rdx, lm_head_grad_in_size
-    call reload_fresh_grad
+    call copy_fresh_grad
 %ifdef FUSE_PROFILE
 %ifdef FUSE_KLOOP
     ; DIAGNOSTIC: chunk 0 of the AdamW plan is sourced from the x0 mean
@@ -1954,9 +1963,26 @@ fail:
     call sys_exit
 
 %ifdef FUSE_ADAMW_CHAIN
+; copy_fresh_grad(src=rdi, dst=rsi, bytes=rdx): in-process copy of a grad-mean buffer from the
+; runtime's host memory over our incbin'd .data buffer. Replaces the disk round-trip that
+; reload_fresh_grad did (the runtime writes the file, we read it straight back). Same bytes,
+; no I/O. rep movsb: ~500MB at memory bandwidth (~0.05s) vs seconds of file I/O.
+copy_fresh_grad:
+    push rdi
+    push rsi
+    push rcx
+    mov rcx, rdx
+    xchg rdi, rsi                  ; rep movsb wants dst=rdi, src=rsi
+    cld
+    rep movsb
+    pop rcx
+    pop rsi
+    pop rdi
+    ret
 ; Reload a fresh grad-mean file over its incbin'd .data buffer (rdi=path, rsi=buf,
 ; rdx=byte size) so the fused AdamW trains on the runtime's per-step gradients.
 ; Host-only (sys_pread into .data); a short read or open failure jumps to fail.
+; (Superseded by copy_fresh_grad in the fused path; kept for non-fused/debug use.)
 reload_fresh_grad:
     push r12
     push r13

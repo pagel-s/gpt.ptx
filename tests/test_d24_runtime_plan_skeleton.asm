@@ -1917,6 +1917,14 @@ section .bss
     global fuse_ctx
     global fuse_module
     global fuse_grad_devptr
+    ; The 4 AdamW mean feeds live in THIS process's host memory. The fused AdamW used to read
+    ; them back from the files we write (~503MB written + ~503MB read EVERY step, GPU idle) --
+    ; export the buffers so it can copy them in-process instead. Byte-identical by construction:
+    ; the memcpy source is the exact buffer WRITE_OUTPUT_KEEP_PTR serialises.
+    global adamw_x0_grad_accum
+    global adamw_transition_scalar_accum
+    global adamw_value_stream_accum_ptr
+    global adamw_lm_head_grad_accum_ptr
     fuse_ctx resq 1
     fuse_module resq 1
     fuse_grad_devptr resq 1
@@ -17174,6 +17182,14 @@ backward_block_complete:
     mov rsi, LM_HEAD_SAMPLE_BYTES
     call dp_host_allreduce
     DP_MARK 'E'
+%endif
+%ifdef FUSE_ADAMW
+    ; The fused AdamW now reads these straight out of our host buffers (copy_fresh_grad), so the
+    ; ~503MB of mean files are needed only by EXTERNAL verification -- write them on the final
+    ; step only, exactly like the reduced-grad emit. (Was ~503MB of pwrite EVERY step, GPU idle.)
+    mov rax, [kloop_step]
+    cmp rax, FUSE_KLOOP_STEPS
+    jl .adamw_mean_done
 %endif
     WRITE_OUTPUT_KEEP_PTR backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
     WRITE_OUTPUT_KEEP transition_scalars_mean_output_file, adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_BYTES
