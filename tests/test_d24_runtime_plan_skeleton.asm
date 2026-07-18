@@ -2214,6 +2214,8 @@ section .bss
     dp_bar_sense resq 1         ; this process's local sense (sense-reversing barrier)
     dp_slot_bytes resq 1        ; per-rank slot span = reduce_total_bytes
     dp_recv resq 1              ; full-grad device recv buffer for the bulk accum
+    dp_recv2 resq 1             ; WORLD>2: 2nd recv, DtoD-copy target for peers 2..N-1 (copy-engine
+                                ; fast, then LOCAL accum -- avoids the ~40x-slower kernel-P2P reads)
     dp_ipc_handle resb 64       ; this rank's CUipcMemHandle for d_reduced
     dp_peer_ptr resq 1          ; opened peer d_reduced devptr (over P2P)
     dp_host_shm_fd resq 1
@@ -2459,6 +2461,14 @@ dp_allreduce:
     lea rdi, [dp_recv]
     mov rsi, [reduce_total_bytes]
     call cuda_mem_alloc
+%if D24_DP_WORLD > 2
+    ; WORLD>2 needs a 2nd resident recv so each extra peer is a fast copy-engine DtoD into
+    ; dp_recv2 followed by a LOCAL accum (dp_recv += dp_recv2), instead of a kernel reading the
+    ; peer over P2P (which is ~40x slower: PW was 11-16s for 3 peers vs 0.25s for 1).
+    lea rdi, [dp_recv2]
+    mov rsi, [reduce_total_bytes]
+    call cuda_mem_alloc
+%endif
 .dpa_recv_ready:
     ; phase A: export d_reduced's CUipcMemHandle -> this rank's shm handle slot. IPC P2P
     ; (device-to-device) replaces the host-staged copies that ran at ~0.5GB/s (~15s/step).
@@ -2521,13 +2531,19 @@ dp_allreduce:
     call cuda_memcpy_dtod          ; first peer: dp_recv <- peer d_reduced (P2P copy, synchronous)
     jmp .dpa_after_peer
 .dpa_accum_peer:
-    ; dp_recv += peer d_reduced -- the accum kernel reads the IPC-mapped peer over P2P
+    ; dp_recv += peer d_reduced. FAST path: DtoD the peer into the local dp_recv2 (copy engine,
+    ; ~0.15s/2.9GB over P2P) then LOCAL accum dp_recv += dp_recv2 -- the kernel touches only local
+    ; memory. (Reading the IPC-mapped peer inside the accum kernel was ~40x slower: PW 11-16s.)
+    mov rdi, [dp_recv2]
+    mov rsi, [dp_peer_ptr]
+    mov rdx, [reduce_total_bytes]
+    call cuda_memcpy_dtod          ; dp_recv2 <- peer d_reduced (P2P copy engine, synchronous)
     mov rax, [reduce_total_bytes]
     shr rax, 2
     mov [reduce_value_count], rax
     mov rax, [dp_recv]
     mov [reduce_dst_ptr], rax
-    mov rax, [dp_peer_ptr]
+    mov rax, [dp_recv2]            ; LOCAL src -- no P2P inside the kernel
     mov [reduce_grad_ptr], rax
     mov qword [reduce_divisor], 1
     lea rax, [reduce_dst_ptr]
@@ -2539,7 +2555,7 @@ dp_allreduce:
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
     REDUCE_LAUNCH_1D cu_func_accum
-    call cuda_ctx_sync_force       ; the accum kernel is async and reads the peer -- finish before close
+    call cuda_ctx_sync_force       ; accum done (local) before closing the peer handle
 .dpa_after_peer:
     inc r15
     mov rdi, [dp_peer_ptr]
