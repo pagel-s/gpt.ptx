@@ -25,3 +25,4 @@ tests/**/*_fields.txt
 strace.out
 core
 core.*
+ptx/test_bisect.ptx   # scratch output of tools/bisect_ptx.py
