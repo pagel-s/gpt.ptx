@@ -27,6 +27,10 @@ extern cuGraphInstantiateWithFlags
 extern cuGraphLaunch
 extern cuStreamSynchronize
 extern cuFuncSetAttribute
+extern cuDeviceCanAccessPeer
+extern cuCtxEnablePeerAccess
+extern cuMemcpyPeer
+extern cuCtxSetCurrent
 
 extern sys_print
 extern print_uint
@@ -62,6 +66,10 @@ global cuda_graph_instantiate
 global cuda_graph_launch
 global cuda_stream_synchronize
 global cuda_func_set_attribute
+global cuda_device_can_access_peer
+global cuda_ctx_enable_peer_access
+global cuda_memcpy_peer
+global cuda_ctx_set_current
 
 section .data
     cuda_msg_launches db "LAUNCHES "
@@ -98,6 +106,14 @@ section .data
     len_cuMemcpyDtoH equ $ - err_cuMemcpyDtoH
     err_cuMemcpyDtoD db "cuMemcpyDtoD failed: ", 0
     len_cuMemcpyDtoD equ $ - err_cuMemcpyDtoD
+    err_cuCanAccess db "cuDeviceCanAccessPeer failed: ", 0
+    len_cuCanAccess equ $ - err_cuCanAccess
+    err_cuEnablePeer db "cuCtxEnablePeerAccess failed: ", 0
+    len_cuEnablePeer equ $ - err_cuEnablePeer
+    err_cuMemcpyPeer db "cuMemcpyPeer failed: ", 0
+    len_cuMemcpyPeer equ $ - err_cuMemcpyPeer
+    err_cuSetCurrent db "cuCtxSetCurrent failed: ", 0
+    len_cuSetCurrent equ $ - err_cuSetCurrent
     err_cuLaunchKernel db "cuLaunchKernel failed: ", 0
     len_cuLaunchKernel equ $ - err_cuLaunchKernel
     err_cuCtxSynchronize db "cuCtxSynchronize failed: ", 0
@@ -264,6 +280,24 @@ cuda_memcpy_dtoh:
 ; cuda_memcpy_dtod(CUdeviceptr dst=rdi, CUdeviceptr src=rsi, size_t N=rdx)
 cuda_memcpy_dtod:
     CUDA_CALL cuMemcpyDtoD_v2, err_cuMemcpyDtoD, len_cuMemcpyDtoD
+
+; cuda_device_can_access_peer(int* canAccess=rdi, CUdevice dev=rsi, CUdevice peer=rdx)
+cuda_device_can_access_peer:
+    CUDA_CALL cuDeviceCanAccessPeer, err_cuCanAccess, len_cuCanAccess
+
+; cuda_ctx_enable_peer_access(CUcontext peerCtx=rdi, unsigned Flags=rsi) -- enable the CURRENT
+; context to access peerCtx's memory over P2P. (704 = already-enabled; callers treat as OK.)
+cuda_ctx_enable_peer_access:
+    CUDA_CALL cuCtxEnablePeerAccess, err_cuEnablePeer, len_cuEnablePeer
+
+; cuda_memcpy_peer(dst=rdi, dstCtx=rsi, src=rdx, srcCtx=rcx, size_t N=r8) -- explicit cross-device
+; P2P copy (the fast path when peer access is enabled; bypasses host staging).
+cuda_memcpy_peer:
+    CUDA_CALL cuMemcpyPeer, err_cuMemcpyPeer, len_cuMemcpyPeer
+
+; cuda_ctx_set_current(CUcontext ctx=rdi)
+cuda_ctx_set_current:
+    CUDA_CALL cuCtxSetCurrent, err_cuSetCurrent, len_cuSetCurrent
 
 cuda_launch_kernel:
     inc qword [cuda_launch_count]

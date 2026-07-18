@@ -2499,6 +2499,10 @@ dp_allreduce:
     jge .dpa_reads_done
     cmp r14, D24_DP_RANK
     je .dpa_read_next
+    ; Open the peer's IPC handle -> DtoD -> close, every step. (Caching the open to save the
+    ; per-step open/close was tried and BROKE the gate -- the close has a sync side effect the
+    ; DtoD result depends on -- AND gave no win: the profiler's "9s all-reduce" was the
+    ; verification RE-EMIT, not open/close. The P2P DtoD itself is ~0.25s/2.9GB. Keep the close.)
     lea rdi, [dp_peer_ptr]
     mov rsi, [dp_shm_ptr]
     add rsi, DP_HANDLES_OFF
@@ -2518,7 +2522,15 @@ dp_allreduce:
     jmp .dpa_rank
 .dpa_reads_done:
     call cuda_ctx_sync_force       ; my P2P reads of peers' d_reduced are complete
+%ifdef FUSE_PROFILE
+    mov dil, 'W'                   ; PW = peer DtoD reads done (splits PZ: DtoD vs barrier+accum)
+    call kloop_prof_mark
+%endif
     call dp_barrier                ; ALL ranks done reading -> now safe to write d_reduced
+%ifdef FUSE_PROFILE
+    mov dil, 'V'                   ; PV = barrier-B passed (splits: PW->PV = barrier wait)
+    call kloop_prof_mark
+%endif
     ; phase B ACCUM: d_reduced += dp_recv (no peer reads d_reduced after the barrier above)
     mov rax, [reduce_total_bytes]
     shr rax, 2                     ; float count over the whole buffer
@@ -2537,6 +2549,11 @@ dp_allreduce:
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
     REDUCE_LAUNCH_1D cu_func_accum ; d_reduced += dp_recv (whole buffer)
+%ifdef FUSE_PROFILE
+    call cuda_ctx_sync_force
+    mov dil, 'U'                   ; PU = accum kernel done (PV->PU = accum, PU->PZ = re-emit)
+    call kloop_prof_mark
+%endif
 .dpa_rank_done:
     call cuda_ctx_sync_force       ; accum done before the optimizer / re-emit reads d_reduced
     ; dp_recv stays resident across steps (reused next step); freed at process exit
