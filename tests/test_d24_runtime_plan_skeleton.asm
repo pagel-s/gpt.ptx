@@ -2239,20 +2239,20 @@ dp_barrier:
     mov rax, [dp_bar_sense]
     xor rax, 1
     mov [dp_bar_sense], rax        ; flip this process's local sense
-    mov rbx, [dp_shm_ptr]
+    mov r11, [dp_shm_ptr]          ; r11 (caller-saved) -- do NOT clobber callee-saved rbx
     mov rcx, 1
-    lock xadd [rbx], rcx           ; rcx = old count; [count] += 1
+    lock xadd [r11], rcx           ; rcx = old count; [count] += 1
     inc rcx                        ; = new count
     cmp rcx, D24_DP_WORLD
     jne .dpb_wait
-    mov qword [rbx], 0             ; last arriver resets the count
+    mov qword [r11], 0             ; last arriver resets the count
     mov rax, [dp_bar_sense]
-    mov [rbx + 8], rax             ; ...and publishes the new sense (release)
+    mov [r11 + 8], rax             ; ...and publishes the new sense (release)
     ret
 .dpb_wait:
     mov rax, [dp_bar_sense]
 .dpb_spin:
-    mov rdx, [rbx + 8]
+    mov rdx, [r11 + 8]
     cmp rdx, rax
     je .dpb_done
     pause
@@ -2264,20 +2264,20 @@ dp_host_barrier:
     mov rax, [dp_host_bar_sense]
     xor rax, 1
     mov [dp_host_bar_sense], rax
-    mov rbx, [dp_host_shm_ptr]
+    mov r11, [dp_host_shm_ptr]     ; r11 (caller-saved), not callee-saved rbx
     mov rcx, 1
-    lock xadd [rbx], rcx
+    lock xadd [r11], rcx
     inc rcx
     cmp rcx, D24_DP_WORLD
     jne .dhb_wait
-    mov qword [rbx], 0
+    mov qword [r11], 0
     mov rax, [dp_host_bar_sense]
-    mov [rbx + 8], rax
+    mov [r11 + 8], rax
     ret
 .dhb_wait:
     mov rax, [dp_host_bar_sense]
 .dhb_spin:
-    mov rdx, [rbx + 8]
+    mov rdx, [r11 + 8]
     cmp rdx, rax
     je .dhb_done
     pause
