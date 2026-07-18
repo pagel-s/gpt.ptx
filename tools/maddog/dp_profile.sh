@@ -19,7 +19,7 @@ FUSE_ADAMW_CHAIN_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL D24_ADAMW_RESIDENT_
 FUSE_MUON_BUILD=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL MUON_RESIDENT_STEPS=${RESID:-$KVAL} \
   bash build/build_test_d24_muon_gate_optimizer.sh > "$ROOT/dpp_mu.log" 2>&1
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
-nasm -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o
+nasm -Iasm/ -f elf64 asm/cuda.asm ${CUDA_ASM_DEFINES:-} -o build/cuda.o
 build_rank () {
   ./.venv/bin/python tools/dp_mask_microbatch_plan.py "$ROOT/dpg_plan_base.bin" "$PLAN" --rank "$1" --dp-world $WORLD
   FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL \
