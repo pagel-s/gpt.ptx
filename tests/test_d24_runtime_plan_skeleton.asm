@@ -917,6 +917,12 @@ extern print_uint
 %ifndef D24_DP_RANK
 %define D24_DP_RANK 0
 %endif
+; The AdamW-mean cross-rank all-reduce (divisor*world + dp_host_allreduce of the 4 feeds) is
+; IMPLEMENTED but has an unresolved rank-1 crash (see multi-gpu-dp-progress memory). Gated OFF by
+; default so the verified frontier/Muon DP (1.13e-5) stays the clean, non-crashing deliverable.
+%ifndef D24_DP_ADAMW_ALLREDUCE
+%define D24_DP_ADAMW_ALLREDUCE 0
+%endif
 %if D24_INRUNTIME_REDUCE
 %ifdef FUSE_RACE
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
@@ -16765,7 +16771,7 @@ backward_block_complete:
     cmp qword [train_microstep_count], 1
     je .adamw_mean_done
     cvtsi2ss xmm1, qword [train_microstep_count]
-%if D24_DP_WORLD > 1
+%if (D24_DP_WORLD > 1) && D24_DP_ADAMW_ALLREDUCE
     ; DP: the AdamW mean must be over the GLOBAL microstep count (per-rank count * world),
     ; not the per-rank count -- each rank folds its subset here, then dp_host_allreduce (below)
     ; SUMS the 4 partial means across ranks -> sum of (rank_sum / (count*world)) = full mean.
@@ -16854,7 +16860,7 @@ backward_block_complete:
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_scale
 %endif
-%if D24_DP_WORLD > 1
+%if (D24_DP_WORLD > 1) && D24_DP_ADAMW_ALLREDUCE
     ; DP: SUM the 4 partial-mean host buffers across ranks (each already scaled by 1/(count*world)
     ; above) -> the full-batch AdamW mean. All ranks then write the same file (harmless collision).
     mov rdi, [adamw_x0_grad_accum]
