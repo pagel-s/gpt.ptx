@@ -1946,6 +1946,7 @@ section .bss
     kloop_prof_char resb 1
     kloop_prof_line resb 48
     kloop_step_last resq 1              ; separate stamp for the full-step wall timer (PS)
+    kloop_opt_start resq 1              ; timestamp at optimizer handoff -> PO = reenter - this
 %endif
     kloop_skip_emit resb 1              ; 1 = intermediate step, skip the grad emit
     alignb 8
@@ -17139,6 +17140,9 @@ backward_block_complete:
     ; muon_fused_entry allocates its ~10.5GB resident state -- that coexistence was
     ; the seq2048 CUDA_ERROR_OUT_OF_MEMORY. Only d_reduced itself is still needed:
     ; AdamW assembles its gradient from it and Muon consumes it as fuse_grad_devptr.
+%ifdef FUSE_PROFILE
+    call kloop_opt_start_mark          ; stamp: next PS also emits PO = optimizer(adamw+muon) wall
+%endif
     FREE_DEVICE_PTR d_reduce_scratch
 %ifdef FUSE_MUON
     ; Phase 3 S3 Slice 2: instead of freeing d_reduced + tearing down, keep the
@@ -19624,6 +19628,28 @@ kloop_step_mark:
     mov [kloop_step_last], rax           ; store now first (no reg needs to survive the write)
     test rcx, rcx
     je .kls_done                         ; first call: no prior stamp to diff
+    ; --- PO = now - opt_start (optimizer wall: adamw + muon of the PREVIOUS step) ---
+    push rax                             ; save now
+    push rcx                             ; save step_last
+    sub rax, [kloop_opt_start]
+    lea rdi, [kloop_prof_line]
+    mov byte [rdi], 'P'
+    inc rdi
+    mov byte [rdi], 'O'
+    inc rdi
+    mov byte [rdi], ' '
+    inc rdi
+    call itoa_dec
+    mov byte [rdi], 10
+    inc rdi
+    lea rsi, [kloop_prof_line]
+    mov rdx, rdi
+    sub rdx, rsi
+    mov rdi, 1
+    call sys_write
+    ; --- PS = now - step_last (full step) ---
+    pop rcx
+    pop rax
     sub rax, rcx                         ; rax = full-step ns
     lea rdi, [kloop_prof_line]
     mov byte [rdi], 'P'
@@ -19641,6 +19667,29 @@ kloop_step_mark:
     mov rdi, 1
     call sys_write
 .kls_done:
+    ret
+; kloop_opt_start_mark: stamp kloop_opt_start = now (called at the optimizer handoff, so the next
+; kloop_step_mark's PO = optimizer wall). Saves all regs it touches.
+kloop_opt_start_mark:
+    push rax
+    push rcx
+    push r11
+    push rsi
+    push rdi
+    push rdx
+    mov rdi, 1
+    lea rsi, [kloop_prof_ts]
+    call sys_clock_gettime
+    mov rax, [kloop_prof_ts]
+    imul rax, 1000000000
+    add rax, [kloop_prof_ts + 8]
+    mov [kloop_opt_start], rax
+    pop rdx
+    pop rdi
+    pop rsi
+    pop r11
+    pop rcx
+    pop rax
     ret
 %endif
 %endif
