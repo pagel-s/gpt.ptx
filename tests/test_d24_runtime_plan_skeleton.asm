@@ -2314,13 +2314,16 @@ dp_allreduce:
     mov dil, 'X'                   ; PX = barrier passed (all handles published)
     call kloop_prof_mark
 %endif
-    ; phase B: open each other rank's handle, P2P DtoD its d_reduced -> dp_recv, accum
+    ; phase B READ: DtoD each peer's d_reduced -> dp_recv. Do NOT write d_reduced yet --
+    ; a peer is concurrently reading THIS rank's d_reduced over P2P, so accumulating into it
+    ; now would corrupt the peer's read (that was the 14% error). WORLD=2: one peer -> dp_recv.
+    ; (WORLD>2 would need to SUM the peers into dp_recv via a 2nd full buffer or a ring.)
     xor r14, r14
 .dpa_rank:
     cmp r14, D24_DP_WORLD
-    jge .dpa_rank_done
+    jge .dpa_reads_done
     cmp r14, D24_DP_RANK
-    je .dpa_rank_next
+    je .dpa_read_next
     lea rdi, [dp_peer_ptr]
     mov rsi, [dp_shm_ptr]
     add rsi, DP_HANDLES_OFF
@@ -2335,6 +2338,13 @@ dp_allreduce:
     call cuda_memcpy_dtod          ; dp_recv <- peer d_reduced (device-to-device P2P, no host)
     mov rdi, [dp_peer_ptr]
     call cuda_ipc_close_mem_handle
+.dpa_read_next:
+    inc r14
+    jmp .dpa_rank
+.dpa_reads_done:
+    call cuda_ctx_sync_force       ; my P2P reads of peers' d_reduced are complete
+    call dp_barrier                ; ALL ranks done reading -> now safe to write d_reduced
+    ; phase B ACCUM: d_reduced += dp_recv (no peer reads d_reduced after the barrier above)
     mov rax, [reduce_total_bytes]
     shr rax, 2                     ; float count over the whole buffer
     mov [reduce_value_count], rax
@@ -2352,14 +2362,8 @@ dp_allreduce:
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
     REDUCE_LAUNCH_1D cu_func_accum ; d_reduced += dp_recv (whole buffer)
-.dpa_rank_next:
-    inc r14
-    jmp .dpa_rank
 .dpa_rank_done:
-    ; fence the P2P DtoD reads + accum before barrier B, so no peer reallocs its
-    ; d_reduced while this rank is still reading it (next kloop step frees/realloc).
-    call cuda_ctx_sync_force
-    call dp_barrier
+    call cuda_ctx_sync_force       ; accum done before the optimizer / re-emit reads d_reduced
     ; dp_recv stays resident across steps (reused next step); freed at process exit
     ; re-emit d_reduced (now the full-batch all-reduced grad) on the final step,
     ; overwriting the pre-all-reduce partial the finalize loop wrote (so external
