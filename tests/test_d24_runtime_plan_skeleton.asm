@@ -11,6 +11,7 @@ extern sys_pwrite
 extern sys_write
 extern sys_close
 extern sys_lseek
+extern sys_ftruncate
 extern sys_mmap
 extern sys_munmap
 extern sys_print
@@ -917,12 +918,24 @@ extern print_uint
 %ifndef D24_DP_RANK
 %define D24_DP_RANK 0
 %endif
-; The AdamW-mean cross-rank all-reduce (divisor*world + dp_host_allreduce of the 4 feeds) is
-; IMPLEMENTED but has an unresolved rank-1 crash (see multi-gpu-dp-progress memory). Gated OFF by
-; default so the verified frontier/Muon DP (1.13e-5) stays the clean, non-crashing deliverable.
+; The AdamW-mean cross-rank all-reduce (divisor*world + dp_host_allreduce of the 4 feeds).
+; ON by default in DP builds: verified on maddog GPU0+4 (Ada), all 4 mean feeds match the
+; single-GPU golden (x0 1.4e-5, transition 2.8e-7, value_stream 9.0e-5, lm_head 2.9e-7). The
+; earlier rank-1 SIGSEGV was DP_HOST_SLOT_BYTES < the 288MB value_stream feed (now sized to the
+; max feed + in-runtime ftruncate). Set to 0 to disable (leaves embeddings/lm_head grads per-rank
+; partial -- an INCORRECT DP mean, use only for isolating the frontier path).
 %ifndef D24_DP_ADAMW_ALLREDUCE
-%define D24_DP_ADAMW_ALLREDUCE 0
+%define D24_DP_ADAMW_ALLREDUCE 1
 %endif
+; DP_MARK: emit a debug phase-char to stderr when built with -DD24_DP_TRACE (else nothing).
+%macro DP_MARK 1
+%ifdef D24_DP_TRACE
+    push rdi
+    mov dil, %1
+    call dp_trace
+    pop rdi
+%endif
+%endmacro
 %if D24_INRUNTIME_REDUCE
 %ifdef FUSE_RACE
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
@@ -2238,8 +2251,43 @@ cuda_ctx_synchronize_race_skip:
 ; host-buffer all-reduce (the 4 AdamW mean feeds, already in host mem): a separate shm with a
 ; per-rank data slot sized for the largest buffer (lm_head ~200MB), summed on the CPU.
 %define DP_HOST_SLOTS_OFF 4096
-%define DP_HOST_SLOT_BYTES (256 << 20)
+; The slot must hold the LARGEST of the 4 AdamW mean feeds so the rep-movsb into it never
+; overruns. At full context (bounded=2048) value_stream = FORWARD_RESIDENCY_ROWS*RMS_PROBE_BYTES
+; = 288MB and wins; at smoke sizes lm_head wins. A fixed 256MB here SIGSEGV'd rank-1 (last slot)
+; once value_stream hit 288MB -- size to the compile-time max instead.
+%define DP_HOST_VALUE_STREAM_BYTES (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+%if DP_HOST_VALUE_STREAM_BYTES > LM_HEAD_SAMPLE_BYTES
+%define DP_HOST_SLOT_BYTES DP_HOST_VALUE_STREAM_BYTES
+%else
+%define DP_HOST_SLOT_BYTES LM_HEAD_SAMPLE_BYTES
+%endif
 %define DP_HOST_SHM_BYTES (DP_HOST_SLOTS_OFF + D24_DP_WORLD * DP_HOST_SLOT_BYTES)
+%ifdef D24_DP_TRACE
+; dp_trace: write the single char in dil to stderr (fd 2). Stack-buffered (no bss),
+; saves every reg the callers rely on. Debug-only: gated behind D24_DP_TRACE.
+dp_trace:
+    push rax
+    push rcx
+    push r11
+    push rsi
+    push rdi
+    push rdx
+    movzx rax, dil
+    push rax                       ; 1-byte buffer on the stack
+    mov rax, 1                     ; sys_write
+    mov rdi, 2                     ; stderr
+    mov rsi, rsp
+    mov rdx, 1
+    syscall
+    add rsp, 8
+    pop rdx
+    pop rdi
+    pop rsi
+    pop r11
+    pop rcx
+    pop rax
+    ret
+%endif
 ; sense-reversing barrier over D24_DP_WORLD processes sharing dp_shm_ptr.
 dp_barrier:
     mov rax, [dp_bar_sense]
@@ -2299,6 +2347,7 @@ dp_host_allreduce:
     push r14
     mov r12, rdi                   ; host_ptr
     mov r13, rsi                   ; bytes
+    DP_MARK '('
     cmp qword [dp_host_shm_ptr], 0
     jne .dha_ready
     mov rdi, dp_host_shm_path
@@ -2308,6 +2357,12 @@ dp_host_allreduce:
     test rax, rax
     js fail
     mov [dp_host_shm_fd], rax
+    ; guarantee the shm is >= DP_HOST_SHM_BYTES before mapping it (the launcher may under-size
+    ; it; ftruncate is idempotent across ranks and zero-fills any growth). Authoritative sizing
+    ; lives here so a wrong launcher constant can't reintroduce the slot-overrun SIGSEGV.
+    mov rdi, [dp_host_shm_fd]
+    mov rsi, DP_HOST_SHM_BYTES
+    call sys_ftruncate
     xor rdi, rdi
     mov rsi, DP_HOST_SHM_BYTES
     mov rdx, PROT_READ | PROT_WRITE
@@ -2319,6 +2374,7 @@ dp_host_allreduce:
     js fail
     mov [dp_host_shm_ptr], rax
 .dha_ready:
+    DP_MARK 'm'
     ; memcpy host_ptr[0..bytes] -> my slot
     mov rdi, [dp_host_shm_ptr]
     add rdi, DP_HOST_SLOTS_OFF
@@ -2329,7 +2385,9 @@ dp_host_allreduce:
     mov rcx, r13
     cld
     rep movsb
+    DP_MARK 'c'
     call dp_host_barrier
+    DP_MARK 'B'
     ; add each other rank's slot into host_ptr (float add)
     xor r14, r14
 .dha_rank:
@@ -2360,7 +2418,9 @@ dp_host_allreduce:
     inc r14
     jmp .dha_rank
 .dha_rank_done:
+    DP_MARK 's'
     call dp_host_barrier
+    DP_MARK ')'
     pop r14
     pop r13
     pop r12
@@ -16863,18 +16923,24 @@ backward_block_complete:
 %if (D24_DP_WORLD > 1) && D24_DP_ADAMW_ALLREDUCE
     ; DP: SUM the 4 partial-mean host buffers across ranks (each already scaled by 1/(count*world)
     ; above) -> the full-batch AdamW mean. All ranks then write the same file (harmless collision).
+    DP_MARK 'M'
+    DP_MARK '1'
     mov rdi, [adamw_x0_grad_accum]
     mov rsi, RMS_PROBE_BYTES
     call dp_host_allreduce
+    DP_MARK '2'
     lea rdi, [adamw_transition_scalar_accum]
     mov rsi, BACKWARD_TRANSITION_SCALAR_BYTES
     call dp_host_allreduce
+    DP_MARK '3'
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rsi, FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES
     call dp_host_allreduce
+    DP_MARK '4'
     mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rsi, LM_HEAD_SAMPLE_BYTES
     call dp_host_allreduce
+    DP_MARK 'E'
 %endif
     WRITE_OUTPUT_KEEP_PTR backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
     WRITE_OUTPUT_KEEP transition_scalars_mean_output_file, adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_BYTES
@@ -16999,7 +17065,9 @@ backward_block_complete:
     ; data-parallel: d_reduced currently holds THIS rank's local partial (its microstep
     ; subset, divisor 32). Sum it across all DP ranks in place -> the full-batch mean,
     ; while d_reduce_scratch is still alive (phase B stages incoming rows through it).
+    DP_MARK 'F'
     call dp_allreduce
+    DP_MARK 'G'
 %ifdef FUSE_PROFILE
     mov dil, 'Z'                        ; DP cross-GPU all-reduce done -> mark "PZ" (unique; 'R'->'PR' collided with grad-reload)
     call kloop_prof_mark

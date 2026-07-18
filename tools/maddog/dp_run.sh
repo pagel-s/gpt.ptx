@@ -29,6 +29,7 @@ build_rank () {  # $1 = rank : mask plan, build world=2 runtime, link per-rank b
   FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$KVAL \
     D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1 \
     D24_DP_WORLD=$WORLD D24_DP_RANK="$1" \
+    D24_DP_ADAMW_ALLREDUCE="${D24_DP_ADAMW_ALLREDUCE:-}" D24_DP_TRACE="${D24_DP_TRACE:-}" \
     bash build/build_test_d24_runtime_plan_skeleton.sh > "$ROOT/dpar_rt$1.log" 2>&1
   grep -aoE "MICRO_SMOKE_ROW=[0-9]+" "$ROOT/dpar_rt$1.log" | tail -1
   ld build/sys.o build/cuda.o build/test_d24_runtime_plan_skeleton_fusemuon.o \
