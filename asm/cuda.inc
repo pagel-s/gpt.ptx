@@ -8,6 +8,7 @@ extern cuda_mem_host_register
 extern cuda_ipc_get_mem_handle
 extern cuda_ipc_open_mem_handle
 extern cuda_ipc_close_mem_handle
+extern cuda_ctx_sync_force
 extern cuda_mem_set_d8
 extern cuda_mem_get_info
 extern cuda_memcpy_htod

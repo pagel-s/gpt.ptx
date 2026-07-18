@@ -202,6 +202,14 @@ cuda_ipc_get_mem_handle:
 cuda_ipc_close_mem_handle:
     CUDA_CALL cuIpcCloseMemHandle, err_cuIpcClose, len_cuIpcClose
 
+; cuda_ctx_sync_force() -- a REAL cuCtxSynchronize even in RACE builds (which %define
+; cuda_ctx_synchronize to a no-op). Needed to fence cross-device IPC P2P reads: a peer
+; must not read this rank's d_reduced until its kernels finish, and this rank must finish
+; reading the peer's memory before anyone reallocs it.
+global cuda_ctx_sync_force
+cuda_ctx_sync_force:
+    CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
+
 ; cuda_ipc_open_mem_handle(CUdeviceptr* pdptr=rdi, const CUipcMemHandle* handle_src=rsi, uint flags=rdx)
 ; opens a peer's 64-byte handle -> a locally-usable devptr (over P2P). The C API takes the
 ; handle BY VALUE (64B, SysV MEMORY class -> passed on the stack); pdptr and Flags are the two

@@ -2302,8 +2302,11 @@ dp_allreduce:
     inc rcx
     cmp rcx, 8
     jl .dpa_cph
+    ; fence this rank's d_reduced (anchor-merge) kernels before the peer reads it over
+    ; P2P -- RACE builds no-op cuda_ctx_synchronize, so use the forced sync here.
+    call cuda_ctx_sync_force
 %ifdef FUSE_PROFILE
-    mov dil, 'Y'                   ; PY = IPC handle exported
+    mov dil, 'Y'                   ; PY = IPC handle exported + local d_reduced fenced
     call kloop_prof_mark
 %endif
     call dp_barrier
@@ -2353,6 +2356,9 @@ dp_allreduce:
     inc r14
     jmp .dpa_rank
 .dpa_rank_done:
+    ; fence the P2P DtoD reads + accum before barrier B, so no peer reallocs its
+    ; d_reduced while this rank is still reading it (next kloop step frees/realloc).
+    call cuda_ctx_sync_force
     call dp_barrier
     ; dp_recv stays resident across steps (reused next step); freed at process exit
     ; re-emit d_reduced (now the full-batch all-reduced grad) on the final step,
