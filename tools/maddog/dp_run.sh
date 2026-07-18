@@ -13,7 +13,7 @@ PLAN=$SCHED/${PREFIX}_microbatch_plan_i64.bin
 EMIT=$SCHED/d24_frontier_reduced_parameter_grads_f32.bin
 SHM=/dev/shm/dp_allreduce_shm.bin
 export BENCHMARK_PREFIX=$PREFIX D24_FORWARD_BF16=1 D24_FRONTIER_BF16=1 FUSE_RACE=1
-export D24_REUSE_D24_RUNTIME=1   # skip the reference-forward regen (fast startup); NO REUSE_GRADIENTS -> fresh backward (correct)
+# NO D24_REUSE (it breaks the DP gradient); correctness gate needs the fresh backward
 [ -f "$ROOT/dpg_plan_base.bin" ] && [ -f "$ROOT/dpg_golden.bin" ] || { echo "need dpg_plan_base.bin + dpg_golden.bin (run dp_gate.sh first)"; exit 1; }
 
 # adamw + muon are DP-agnostic: build once
@@ -42,13 +42,13 @@ echo "=== build rank 0 ==="; build_rank 0
 echo "=== build rank 1 ==="; build_rank 1
 cp "$ROOT/dpg_plan_base.bin" "$PLAN"       # restore base plan
 
-rm -f "$SHM"; truncate -s $((4096 + WORLD*SLOT)) "$SHM"   # barrier zero-init
+rm -f "$SHM"; truncate -s $((128 + WORLD*64)) "$SHM"   # barrier zero-init
 rm -f "$EMIT"
 IFS=',' read -ra G <<< "$GPUS"
 echo "=== launch 2-GPU DP in parallel (GPUs $GPUS, K=$KVAL) ==="
 s0=$(date +%s.%N)
-CUDA_VISIBLE_DEVICES=${G[0]} ./build/dp_rank0 > "$ROOT/dpar_run0.log" 2>&1 & P0=$!
-CUDA_VISIBLE_DEVICES=${G[1]} ./build/dp_rank1 > "$ROOT/dpar_run1.log" 2>&1 & P1=$!
+CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank0 > "$ROOT/dpar_run0.log" 2>&1 & P0=$!
+CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank1 > "$ROOT/dpar_run1.log" 2>&1 & P1=$!
 wait $P0; R0=$?; wait $P1; R1=$?
 s1=$(date +%s.%N)
 echo "rank0 rc=$R0 rank1 rc=$R1"

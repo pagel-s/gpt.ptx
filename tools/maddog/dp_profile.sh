@@ -34,11 +34,11 @@ build_rank () {
 }
 echo "=== build rank 0/1 (FUSE_PROFILE, no REUSE, K=$KVAL) ==="; build_rank 0; build_rank 1
 cp "$ROOT/dpg_plan_base.bin" "$PLAN"
-rm -f "$SHM"; truncate -s $((4096 + WORLD*SLOT)) "$SHM"
+rm -f "$SHM"; truncate -s $((128 + WORLD*64)) "$SHM"
 IFS=',' read -ra G <<< "$GPUS"
 echo "=== run 2-GPU DP (GPUs $GPUS, K=$KVAL) ==="
-CUDA_VISIBLE_DEVICES=${G[0]} ./build/dp_rank0 > "$ROOT/dpp_run0.log" 2>&1 & P0=$!
-CUDA_VISIBLE_DEVICES=${G[1]} ./build/dp_rank1 > "$ROOT/dpp_run1.log" 2>&1 & P1=$!
+CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank0 > "$ROOT/dpp_run0.log" 2>&1 & P0=$!
+CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank1 > "$ROOT/dpp_run1.log" 2>&1 & P1=$!
 wait $P0; wait $P1
 echo "=== rank0 phase marks (Pb=pass end, R=all-reduce, PF=fwd/bwd/reduce+AR, PA=AdamW, PM=Muon) ==="
 grep -aoE "^P[A-Za-z] [0-9]+" "$ROOT/dpp_run0.log" | awk '{printf "%s %.3fs\n",$1,$2/1e9}' | tail -60

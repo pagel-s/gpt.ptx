@@ -2193,6 +2193,8 @@ section .bss
     dp_bar_sense resq 1         ; this process's local sense (sense-reversing barrier)
     dp_slot_bytes resq 1        ; per-rank slot span = reduce_total_bytes
     dp_recv resq 1              ; full-grad device recv buffer for the bulk accum
+    dp_ipc_handle resb 64       ; this rank's CUipcMemHandle for d_reduced
+    dp_peer_ptr resq 1          ; opened peer d_reduced devptr (over P2P)
     dp_row_off resq 1
     dp_row_bytes resq 1
     dp_rank_iter resq 1
@@ -2221,6 +2223,8 @@ cuda_ctx_synchronize_race_skip:
 %if D24_DP_WORLD > 1
 ; ---- data-parallel host-staged all-reduce of the reduced gradient (NO NCCL) ----
 %define DP_SLOTS_OFF 4096          ; barrier lives in [0,4096): count@0, sense@8
+%define DP_HANDLES_OFF 128         ; IPC path: 64-byte CUipcMemHandle per rank at 128 + rank*64
+%define DP_SHM_BYTES (DP_HANDLES_OFF + D24_DP_WORLD * 64)
 ; sense-reversing barrier over D24_DP_WORLD processes sharing dp_shm_ptr.
 dp_barrier:
     mov rax, [dp_bar_sense]
@@ -2261,9 +2265,7 @@ dp_allreduce:
     test rax, rax
     js fail
     mov [dp_shm_fd], rax
-    mov rsi, [dp_slot_bytes]
-    imul rsi, D24_DP_WORLD
-    add rsi, DP_SLOTS_OFF          ; len = SLOTS_OFF + WORLD*slot_bytes
+    mov rsi, DP_SHM_BYTES          ; small: sense barrier + 64B IPC handle per rank
     xor rdi, rdi
     mov rdx, PROT_READ | PROT_WRITE
     mov rcx, 1                     ; MAP_SHARED
@@ -2273,58 +2275,63 @@ dp_allreduce:
     test rax, rax
     js fail
     mov [dp_shm_ptr], rax
-    ; pin the mmap'd shm so the all-reduce dtoh/htod run at full PCIe bandwidth
-    ; (pageable to a MAP_SHARED region was ~0.5GB/s -> ~15s/step; pinned ~25GB/s)
-    mov rdi, rax
-    mov rsi, [dp_slot_bytes]
-    imul rsi, D24_DP_WORLD
-    add rsi, DP_SLOTS_OFF
-    xor rdx, rdx                   ; flags 0
-    call cuda_mem_host_register
 .dpa_ready:
-    ; full-grad device recv buffer, allocated ONCE and kept resident across K steps
-    ; (a per-step 2.9GB cuMemAlloc/cuMemFree is a context-wide drain -- avoid it)
+    ; full-grad device recv buffer, resident across K steps (peer d_reduced lands here
+    ; via P2P DtoD). No per-step 2.9GB alloc/free (context-wide drain).
     cmp qword [dp_recv], 0
     jne .dpa_recv_ready
     lea rdi, [dp_recv]
     mov rsi, [reduce_total_bytes]
     call cuda_mem_alloc
 .dpa_recv_ready:
-    ; phase A: ONE bulk dtoh of the whole contiguous d_reduced -> this rank's slot.
-    ; d_reduced's checkpoint-layout holes are zeros; summing them is a no-op, so the
-    ; full-buffer copy+accum is correct and replaces the 156 per-row blocking copies.
-    mov rdi, [dp_shm_ptr]
-    add rdi, DP_SLOTS_OFF
-    mov rax, D24_DP_RANK
-    imul rax, [dp_slot_bytes]
-    add rdi, rax                   ; dst host = slot[RANK]
+    ; phase A: export d_reduced's CUipcMemHandle -> this rank's shm handle slot. IPC P2P
+    ; (device-to-device) replaces the host-staged copies that ran at ~0.5GB/s (~15s/step).
+    lea rdi, [dp_ipc_handle]
     mov rsi, [d_reduced]
-    mov rdx, [reduce_total_bytes]
-    call cuda_memcpy_dtoh
+    call cuda_ipc_get_mem_handle
+    mov rdi, [dp_shm_ptr]
+    add rdi, DP_HANDLES_OFF
+    mov rax, D24_DP_RANK
+    shl rax, 6                     ; *64
+    add rdi, rax
+    lea rsi, [dp_ipc_handle]
+    xor rcx, rcx
+.dpa_cph:
+    mov rax, [rsi + rcx*8]
+    mov [rdi + rcx*8], rax
+    inc rcx
+    cmp rcx, 8
+    jl .dpa_cph
 %ifdef FUSE_PROFILE
-    mov dil, 'Y'                   ; PY = phase-A dtoh done (isolates this rank's copy time)
+    mov dil, 'Y'                   ; PY = IPC handle exported
     call kloop_prof_mark
 %endif
     call dp_barrier
 %ifdef FUSE_PROFILE
-    mov dil, 'X'                   ; PX = phase-A barrier passed (PY->PX = barrier-wait)
+    mov dil, 'X'                   ; PX = barrier passed (all handles published)
     call kloop_prof_mark
 %endif
-    ; phase B: for each other rank, ONE bulk htod -> dp_recv, ONE accum over all floats
+    ; phase B: open each other rank's handle, P2P DtoD its d_reduced -> dp_recv, accum
     xor r14, r14
 .dpa_rank:
     cmp r14, D24_DP_WORLD
     jge .dpa_rank_done
     cmp r14, D24_DP_RANK
     je .dpa_rank_next
-    mov rdi, [dp_recv]
+    lea rdi, [dp_peer_ptr]
     mov rsi, [dp_shm_ptr]
-    add rsi, DP_SLOTS_OFF
+    add rsi, DP_HANDLES_OFF
     mov rax, r14
-    imul rax, [dp_slot_bytes]
-    add rsi, rax                   ; src host = slot[r]
+    shl rax, 6
+    add rsi, rax                   ; &shm handle[r]
+    mov rdx, 1                     ; CU_IPC_MEM_LAZY_ENABLE_PEER_ACCESS
+    call cuda_ipc_open_mem_handle
+    mov rdi, [dp_recv]
+    mov rsi, [dp_peer_ptr]
     mov rdx, [reduce_total_bytes]
-    call cuda_memcpy_htod          ; dp_recv <- slot[r] (bulk)
+    call cuda_memcpy_dtod          ; dp_recv <- peer d_reduced (device-to-device P2P, no host)
+    mov rdi, [dp_peer_ptr]
+    call cuda_ipc_close_mem_handle
     mov rax, [reduce_total_bytes]
     shr rax, 2                     ; float count over the whole buffer
     mov [reduce_value_count], rax
@@ -6130,7 +6137,11 @@ _start:
     xor rdi, rdi
     call cuda_init
     lea rdi, [cu_device]
+%if D24_DP_WORLD > 1
+    mov rsi, D24_DP_RANK           ; DP+IPC: all P2P GPUs visible to every rank; use device=rank
+%else
     xor rsi, rsi
+%endif
     call cuda_device_get
     lea rdi, [cu_ctx]
     xor rsi, rsi
