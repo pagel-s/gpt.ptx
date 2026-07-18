@@ -64,14 +64,27 @@ this rank's microstep subset + per-rank data) -> file-based byte-exact N-GPU DP 
 all-reduce into the fused d_reduced (:16628) -> P2P ring (NVLink A6000 pair / PCIe Ada quad). See
 memory multi-gpu-dp-progress + maddog-gpu-p2p-topology.
 
+## !!! TOK/S CORRECTION 2026-07-18 — the numbers below this line are 16x INFLATED !!!
+VERIFIED by decoding the runtime's own CE artifact (d24_train_ce_loss_mean.bin, int64 @offset 16):
+the step processes **65,536 tokens, NOT 1,048,576**. device_batch=16 is NOT active — the runtime
+bounds each 32,768-token microbatch row to its FIRST 2048 tokens (= device_batch 1); the repo's own
+OPEN_TASKS.md:1265 says so. So "1,048,576 tok/step = total_batch" is wrong: the runtime never
+processes the db=16 dimension. HONEST: 65,536 tok/step, ~620-2340 tok/s (step-time dependent), **MFU
+~3%** (2.7-2.9 TFLOP/s vs 91 peak), vocab HALF nanochat's (32768 vs 65536). The step is ~97% fixed
+overhead because the compute is a sliver. The REAL lever is enabling device_batch=16 (GEMMs are 16x
+too small), blocked by the seq2048 OOM. NO legit "vs nanochat per-GPU" claim exists yet. See memory
+benchmark-truth-2026-07-18. The step-time / phase-map / RATIO findings below are still valid; only
+the tok/s and total-batch framing are wrong.
+
 ## FRESH SPEED RUN + verified bottleneck map, 2026-07-17 (db=16 seq2048, ONE A6000/GPU2)
 Marginal steady step via profile_kloop_phases.sh: wall(K5)=738.22s, wall(K1)=314.13s ->
 **S = 106.0s/optimizer-step** (one-time warmup+init W=208s: cold 2.9GB weight + Adam/Muon
-state load + PTX JIT). 1,048,576 tok/step (=total_batch, 32 passes x 16 db x 2048) ->
-**9,890 tok/s**. (Old "45.2s=1,449 tok/s" is NOT comparable: fwd+bwd-only, low device_batch,
+state load + PTX JIT). [CORRECTED: 65,536 tok/step, NOT 1,048,576 -> ~618 tok/s, NOT 9,890.]
+**9,890 tok/s** [WRONG - see correction above: 16x inflated, used total_batch not actual tokens].
+(Old "45.2s=1,449 tok/s" is NOT comparable: fwd+bwd-only, low device_batch,
 token count ignored device_batch.)
 **RTX 6000 Ada (GPU4, same db=16 seq2048): K5 595.56s, K1 202.67s -> 98.22s/step -> 10,676 tok/s
-(x1.08 vs A6000).** Modest gain: only the compute-bound passes get the Ada's higher bf16 tensor
+[WRONG: ~667 tok/s actual].** Modest gain: only the compute-bound passes get the Ada's higher bf16
 throughput; the host/optimizer portion doesn't scale with GPU flops.
 **PURITY (2026-07-17): binary is pure asm+PTX.** ldd(build/prof_kloop) = libcuda + libc/libm only
 (NO libpython/libcublas/libcudnn/libcudart), 0 python strings; run cmd is a bare ELF. gen_*.py runs
