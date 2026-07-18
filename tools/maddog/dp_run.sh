@@ -42,7 +42,7 @@ echo "=== build rank 0 ==="; build_rank 0
 echo "=== build rank 1 ==="; build_rank 1
 cp "$ROOT/dpg_plan_base.bin" "$PLAN"       # restore base plan
 
-rm -f "$SHM"; truncate -s $((128 + WORLD*64)) "$SHM"   # barrier zero-init
+rm -f "$SHM" /dev/shm/dp_host_allreduce_shm.bin; truncate -s $((128 + WORLD*64)) "$SHM"; truncate -s $((4096 + WORLD*268435456)) /dev/shm/dp_host_allreduce_shm.bin   # barrier zero-init
 rm -f "$EMIT"
 IFS=',' read -ra G <<< "$GPUS"
 echo "=== launch 2-GPU DP in parallel (GPUs $GPUS, K=$KVAL) ==="

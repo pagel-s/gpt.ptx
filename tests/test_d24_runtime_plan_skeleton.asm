@@ -1722,6 +1722,7 @@ section .data
     frontier_reduced_grad_emit_path db "tests/benchmark_schedule/d24_frontier_reduced_parameter_grads_f32.bin", 0
 %if D24_DP_WORLD > 1
     dp_shm_path db "/dev/shm/dp_allreduce_shm.bin", 0   ; tmpfs (RAM) -- NOT disk-backed
+    dp_host_shm_path db "/dev/shm/dp_host_allreduce_shm.bin", 0
 %endif
     reduce_scalar_mul_kernel_name db "scalar_mul", 0
     reduce_accum_kernel_name db "accum_add_div_f32", 0
@@ -2195,6 +2196,9 @@ section .bss
     dp_recv resq 1              ; full-grad device recv buffer for the bulk accum
     dp_ipc_handle resb 64       ; this rank's CUipcMemHandle for d_reduced
     dp_peer_ptr resq 1          ; opened peer d_reduced devptr (over P2P)
+    dp_host_shm_fd resq 1
+    dp_host_shm_ptr resq 1      ; MAP_SHARED shm for the host-buffer (AdamW-mean) all-reduce
+    dp_host_bar_sense resq 1
     dp_row_off resq 1
     dp_row_bytes resq 1
     dp_rank_iter resq 1
@@ -2225,6 +2229,11 @@ cuda_ctx_synchronize_race_skip:
 %define DP_SLOTS_OFF 4096          ; barrier lives in [0,4096): count@0, sense@8
 %define DP_HANDLES_OFF 128         ; IPC path: 64-byte CUipcMemHandle per rank at 128 + rank*64
 %define DP_SHM_BYTES (DP_HANDLES_OFF + D24_DP_WORLD * 64)
+; host-buffer all-reduce (the 4 AdamW mean feeds, already in host mem): a separate shm with a
+; per-rank data slot sized for the largest buffer (lm_head ~200MB), summed on the CPU.
+%define DP_HOST_SLOTS_OFF 4096
+%define DP_HOST_SLOT_BYTES (256 << 20)
+%define DP_HOST_SHM_BYTES (DP_HOST_SLOTS_OFF + D24_DP_WORLD * DP_HOST_SLOT_BYTES)
 ; sense-reversing barrier over D24_DP_WORLD processes sharing dp_shm_ptr.
 dp_barrier:
     mov rax, [dp_bar_sense]
@@ -2249,6 +2258,106 @@ dp_barrier:
     pause
     jmp .dpb_spin
 .dpb_done:
+    ret
+; sense-reversing barrier over the HOST-allreduce shm (separate counters from dp_barrier).
+dp_host_barrier:
+    mov rax, [dp_host_bar_sense]
+    xor rax, 1
+    mov [dp_host_bar_sense], rax
+    mov rbx, [dp_host_shm_ptr]
+    mov rcx, 1
+    lock xadd [rbx], rcx
+    inc rcx
+    cmp rcx, D24_DP_WORLD
+    jne .dhb_wait
+    mov qword [rbx], 0
+    mov rax, [dp_host_bar_sense]
+    mov [rbx + 8], rax
+    ret
+.dhb_wait:
+    mov rax, [dp_host_bar_sense]
+.dhb_spin:
+    mov rdx, [rbx + 8]
+    cmp rdx, rax
+    je .dhb_done
+    pause
+    jmp .dhb_spin
+.dhb_done:
+    ret
+; dp_host_allreduce(host_ptr=rdi, bytes=rsi): sum a HOST buffer across DP ranks, in place.
+; Used for the 4 AdamW mean feeds (already host mem after their dtoh). Copy to my shm slot,
+; barrier, add every other rank's slot into host_ptr (CPU float add). bytes multiple of 4.
+dp_host_allreduce:
+    push r12
+    push r13
+    push r14
+    mov r12, rdi                   ; host_ptr
+    mov r13, rsi                   ; bytes
+    cmp qword [dp_host_shm_ptr], 0
+    jne .dha_ready
+    mov rdi, dp_host_shm_path
+    mov rsi, 2                     ; O_RDWR
+    xor rdx, rdx
+    call sys_open
+    test rax, rax
+    js fail
+    mov [dp_host_shm_fd], rax
+    xor rdi, rdi
+    mov rsi, DP_HOST_SHM_BYTES
+    mov rdx, PROT_READ | PROT_WRITE
+    mov rcx, 1                     ; MAP_SHARED
+    mov r8, [dp_host_shm_fd]
+    xor r9, r9
+    call sys_mmap
+    test rax, rax
+    js fail
+    mov [dp_host_shm_ptr], rax
+.dha_ready:
+    ; memcpy host_ptr[0..bytes] -> my slot
+    mov rdi, [dp_host_shm_ptr]
+    add rdi, DP_HOST_SLOTS_OFF
+    mov rax, D24_DP_RANK
+    imul rax, DP_HOST_SLOT_BYTES
+    add rdi, rax
+    mov rsi, r12
+    mov rcx, r13
+    cld
+    rep movsb
+    call dp_host_barrier
+    ; add each other rank's slot into host_ptr (float add)
+    xor r14, r14
+.dha_rank:
+    cmp r14, D24_DP_WORLD
+    jge .dha_rank_done
+    cmp r14, D24_DP_RANK
+    je .dha_rank_next
+    mov rsi, [dp_host_shm_ptr]
+    add rsi, DP_HOST_SLOTS_OFF
+    mov rax, r14
+    imul rax, DP_HOST_SLOT_BYTES
+    add rsi, rax                   ; slot[r]
+    mov rdi, r12                   ; dst = host_ptr
+    mov rcx, r13
+    shr rcx, 2                     ; float count
+.dha_add:
+    test rcx, rcx
+    jz .dha_add_done
+    movss xmm0, [rdi]
+    addss xmm0, [rsi]
+    movss [rdi], xmm0
+    add rdi, 4
+    add rsi, 4
+    dec rcx
+    jmp .dha_add
+.dha_add_done:
+.dha_rank_next:
+    inc r14
+    jmp .dha_rank
+.dha_rank_done:
+    call dp_host_barrier
+    pop r14
+    pop r13
+    pop r12
     ret
 ; Sum this rank's local partial d_reduced across all DP ranks, in place. Called at the
 ; reduce finalize (d_reduced = local partial, d_reduce_scratch alive). dtoh each row to
@@ -16656,6 +16765,14 @@ backward_block_complete:
     cmp qword [train_microstep_count], 1
     je .adamw_mean_done
     cvtsi2ss xmm1, qword [train_microstep_count]
+%if D24_DP_WORLD > 1
+    ; DP: the AdamW mean must be over the GLOBAL microstep count (per-rank count * world),
+    ; not the per-rank count -- each rank folds its subset here, then dp_host_allreduce (below)
+    ; SUMS the 4 partial means across ranks -> sum of (rank_sum / (count*world)) = full mean.
+    mov rax, [train_microstep_count]
+    imul rax, D24_DP_WORLD
+    cvtsi2ss xmm1, rax
+%endif
     movss xmm0, [dec_one_f32]
     divss xmm0, xmm1
 %if D24_INRUNTIME_REDUCE
@@ -16736,6 +16853,22 @@ backward_block_complete:
     mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_scale
+%endif
+%if D24_DP_WORLD > 1
+    ; DP: SUM the 4 partial-mean host buffers across ranks (each already scaled by 1/(count*world)
+    ; above) -> the full-batch AdamW mean. All ranks then write the same file (harmless collision).
+    mov rdi, [adamw_x0_grad_accum]
+    mov rsi, RMS_PROBE_BYTES
+    call dp_host_allreduce
+    lea rdi, [adamw_transition_scalar_accum]
+    mov rsi, BACKWARD_TRANSITION_SCALAR_BYTES
+    call dp_host_allreduce
+    mov rdi, [adamw_value_stream_accum_ptr]
+    mov rsi, FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES
+    call dp_host_allreduce
+    mov rdi, [adamw_lm_head_grad_accum_ptr]
+    mov rsi, LM_HEAD_SAMPLE_BYTES
+    call dp_host_allreduce
 %endif
     WRITE_OUTPUT_KEEP_PTR backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
     WRITE_OUTPUT_KEEP transition_scalars_mean_output_file, adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_BYTES

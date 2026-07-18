@@ -34,7 +34,7 @@ build_rank () {
 }
 echo "=== build rank 0/1 (FUSE_PROFILE, no REUSE, K=$KVAL) ==="; build_rank 0; build_rank 1
 cp "$ROOT/dpg_plan_base.bin" "$PLAN"
-rm -f "$SHM"; truncate -s $((128 + WORLD*64)) "$SHM"
+rm -f "$SHM" /dev/shm/dp_host_allreduce_shm.bin; truncate -s $((128 + WORLD*64)) "$SHM"; truncate -s $((4096 + WORLD*268435456)) /dev/shm/dp_host_allreduce_shm.bin
 IFS=',' read -ra G <<< "$GPUS"
 echo "=== run 2-GPU DP (GPUs $GPUS, K=$KVAL) ==="
 CUDA_VISIBLE_DEVICES=$GPUS ./build/dp_rank0 > "$ROOT/dpp_run0.log" 2>&1 & P0=$!
