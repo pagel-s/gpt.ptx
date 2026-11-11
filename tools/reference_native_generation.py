@@ -1,22 +1,15 @@
-"""Verify an in-runtime generation record.
+"""Independent NumPy forward reference for native generation verification.
 
-The assembly runtime produced {prefix}_generated_tokens_i64.bin and the
-per-step final-row logits in {prefix}_generation_logits_f32.bin; this checker
-recomputes the greedy argmax per step and confirms the runtime's token
-selection. In KV-decode mode (manifest flags bit1) the per-step logits come
-from the runtime's incremental single-row pipeline, so this checker also
-recomputes the full growing-context forward in numpy from the same weight
-files and verifies every recorded logits row against it. It creates no state.
+This module reads a prepared runtime manifest and checkpoint weight files, then
+recomputes growing-context logits. It neither launches nor mutates the runtime.
+The native workflow oracle imports it after training and generation have exited.
 """
 
-import argparse
 import struct
-import sys
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, "tools")
 from gen_benchmark_schedule import LAYER_FORWARD_PLAN_FIELDS
 
 ROOT = Path("tests/benchmark_schedule")
@@ -207,90 +200,3 @@ def decode_reference_logits(prefix: str, tokens: np.ndarray, count: int, prompt_
         final_row = round_bf16(res2[length - 1]) if bf16 else res2[length - 1]
         reference[step] = (final_row @ lm_head.T).astype(np.float32)
     return reference
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--benchmark-prefix", default="nanochat_4080_local")
-    parser.add_argument("--max-new-tokens", type=int, required=True)
-    parser.add_argument("--padded-vocab", type=int, required=True)
-    args = parser.parse_args()
-    prefix = args.benchmark_prefix
-
-    manifest = (ROOT / f"{prefix}_generation_manifest.bin").read_bytes()
-    if len(manifest) != 64 or manifest[:8] != b"D24GENM3":
-        raise SystemExit("invalid generation manifest")
-    (
-        max_new_tokens,
-        argmax_vocab,
-        top_k,
-        temperature_bits,
-        rng_seed,
-        flags,
-        prompt_len,
-    ) = struct.unpack("<qqqqqqq", manifest[8:64])
-    sample = bool(flags & 1)
-    kv_decode = bool(flags & 2)
-    bf16 = bool(flags & 4)
-    if max_new_tokens != args.max_new_tokens:
-        raise SystemExit(
-            f"generation manifest max_new_tokens mismatch: {max_new_tokens} != {args.max_new_tokens}"
-        )
-
-    record = (ROOT / f"{prefix}_generated_tokens_i64.bin").read_bytes()
-    if len(record) < 16 or record[:8] != b"D24GENTK":
-        raise SystemExit("invalid generated token record")
-    count = struct.unpack("<q", record[8:16])[0]
-    if count != max_new_tokens or len(record) != 16 + count * 8:
-        raise SystemExit(f"generated token record shape mismatch: count={count} bytes={len(record)}")
-    tokens = np.frombuffer(record[16:], dtype=np.int64)
-
-    logits = np.fromfile(ROOT / f"{prefix}_generation_logits_f32.bin", dtype=np.float32)
-    if logits.size != count * args.padded_vocab:
-        raise SystemExit(
-            f"generation logits shape mismatch: {logits.size} != {count} * {args.padded_vocab}"
-        )
-    logits = logits.reshape(count, args.padded_vocab)
-    if kv_decode:
-        # the decode logits come from the incremental single-row pipeline;
-        # verify every recorded row against a full growing-context forward
-        window = np.fromfile(
-            ROOT / "d24_bounded_window_tokens_i32.bin", dtype=np.int32
-        )
-        prompt = window[window.size - prompt_len :].astype(np.int64)
-        context = np.concatenate((prompt, tokens))
-        reference = decode_reference_logits(
-            prefix, context, count, prompt_len, args.padded_vocab, bf16
-        )
-        scale = max(1.0, float(np.max(np.abs(reference))))
-        worst = float(np.max(np.abs(logits - reference)))
-        if worst > 2e-3 * scale:
-            raise SystemExit(
-                f"kv-decode logits mismatch: max_abs_diff={worst} scale={scale}"
-            )
-        print(f"kv_decode_logits_verified steps={count} max_abs_diff={worst:.6g}")
-    if sample:
-        # stochastic selection: every sampled token must come from that step's
-        # top-k candidate set over the real vocab
-        for step in range(count):
-            order = np.argsort(logits[step, :argmax_vocab], kind="stable")[::-1][:top_k]
-            if int(tokens[step]) not in set(int(t) for t in order):
-                raise SystemExit(
-                    f"sampled token outside top-{top_k}: step={step} token={int(tokens[step])} "
-                    f"candidates={order.tolist()}"
-                )
-    else:
-        expected = np.argmax(logits[:, :argmax_vocab], axis=1)
-        if not np.array_equal(tokens, expected):
-            raise SystemExit(
-                f"greedy selection mismatch: runtime={tokens.tolist()} expected={expected.tolist()}"
-            )
-    print(
-        f"nanochat generation verified; profile={prefix} tokens={tokens.tolist()} "
-        f"argmax_vocab={argmax_vocab} top_k={top_k} sample={int(sample)} "
-        f"temperature_bits={temperature_bits} seed={rng_seed}"
-    )
-
-
-if __name__ == "__main__":
-    main()

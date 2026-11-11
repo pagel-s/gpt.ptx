@@ -16,9 +16,6 @@ fi
 echo "Generating deterministic NumPy golden fixtures..."
 "$PYTHON" tools/gen_golden.py
 
-echo "Generating assembly test harness..."
-"$PYTHON" tools/gen_test_asm.py
-
 echo "Compiling test_all_ptx..."
 "$NASM" -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
 "$NASM" -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o

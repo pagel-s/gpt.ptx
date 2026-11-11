@@ -15,6 +15,7 @@ build/*
 *.meta
 tests/benchmark_schedule/*.txt
 tests/golden/*.txt
+tests/golden/*.npy
 tests/model/*.txt
 tests/tiny_transformer_training_loop/*.txt
 tests/**/*_fields.txt
@@ -25,4 +26,3 @@ tests/**/*_fields.txt
 strace.out
 core
 core.*
-ptx/test_bisect.ptx   # scratch output of tools/bisect_ptx.py

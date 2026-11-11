@@ -3,7 +3,6 @@
 `build/byte_tokens` converts raw bytes to flat **little-endian int32** token IDs
 and back. Every byte maps to one ID in `0..255`, so UTF-8 text round-trips
 exactly, including multibyte characters. It also preserves arbitrary binary data.
-This is byte tokenization; it does not implement GPT-2/BPE tokenization.
 
 ```bash
 bash build/build_native_byte_tokens.sh

@@ -3,8 +3,8 @@
 The training runtime's `D24DLMF2` dataloader mode reads each complete microbatch
 and next-token target directly from the concatenation of flat little-endian
 int32 shards. The start is `(step_cursor + plan_row_offset) % stream_length`;
-reads cross shard boundaries and wrap across the whole stream. The legacy
-generated-corpus fixture path remains available when no dataloader manifest exists.
+reads cross shard boundaries and wrap across the whole stream. The supported
+training launcher requires a native dataloader manifest and real token shards.
 
 `asm/token_shards.inc` supplies the shared syscall-only reader. It keeps shard
 descriptors open, bounds each contiguous read to 1 MiB, completes short reads,
@@ -14,8 +14,8 @@ manifest vocabulary must match the runtime's model vocabulary.
 
 The V2 manifest is exactly 4144 bytes: `D24DLMF2`, then five little-endian int64
 fields (`vocab`, `window`, `stride`, `initial_cursor`, `shard_count`), followed
-by sixteen 256-byte NUL-padded path slots. `window` remains diagnostic metadata;
-it does not limit the real tokens read into a microbatch. There are 1–16 shards.
+by sixteen 256-byte NUL-padded path slots. `window` is recorded metadata; the
+model's microbatch plan determines how many tokens are read. There are 1–16 shards.
 
 In a fused K-step training run, successful intermediate optimizer steps advance
 only the in-memory cursor by `stride`. Muon's final checkpoint-close success

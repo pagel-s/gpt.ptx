@@ -118,14 +118,12 @@ zero_placeholder "$((padded_vocab * dim * 4))" \
 
 export FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$steps FUSE_KLOOP_REAL_HEAD=1 FUSE_KLOOP_LOSS_TRACE=1
 export D24_FRONTIER_SEED_FROM_MICROBATCH=1
-export FUSE_RACE=1 D24_LEAN=1 D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1
+export FUSE_RACE=1 D24_LEAN=1 D24_INRUNTIME_REDUCE=1
 export D24_FORWARD_BF16=${D24_FORWARD_BF16:-0} D24_FRONTIER_BF16=${D24_FRONTIER_BF16:-0}
 export D24_DP_WORLD=1 D24_DP_RANK=0
-export D24_REUSE_D24_RUNTIME=1 D24_REUSE_D24_GRADIENTS=1
-export D24_ADAMW_RESIDENT_STEPS=1 MUON_RESIDENT_STEPS=1
-stage runtime env FUSE_MUON_BUILD=1 FUSE_ADAMW_CHAIN=1 bash build/build_test_d24_runtime_plan_skeleton.sh
-stage adamw env FUSE_ADAMW_CHAIN_BUILD=1 bash build/build_test_d24_adamw_optimizer.sh
-stage muon env FUSE_MUON_BUILD=1 bash build/build_test_d24_muon_gate_optimizer.sh
+stage runtime bash build/build_native_runtime.sh
+stage adamw bash build/build_native_adamw.sh
+stage muon bash build/build_native_muon.sh
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
 nasm -Iasm/ -f elf64 asm/cuda.asm -o build/cuda.o
 ld -z noexecstack build/sys.o build/cuda.o \
@@ -142,7 +140,7 @@ if [[ -n ${D24_DATALOADER_SHARDS:-} ]]; then
 elif [[ -n ${D24_DATALOADER_SHARD:-} ]]; then
   shards=("$D24_DATALOADER_SHARD")
 fi
-data_mode=synthetic_fixture
+data_mode=unconfigured
 if (( ${#shards[@]} > 0 )); then
   data_mode=native_token_shards
   ./build/native_manifest dataloader "${schedule}_dataloader_manifest.bin" "$vocab" \
@@ -185,7 +183,7 @@ fi
   echo "dataloader_manifest=${schedule}_dataloader_manifest.bin"
   for i in "${!shards[@]}"; do echo "shard_$i=${shards[$i]}"; done
   echo "runtime_manifest=${schedule}_runtime_manifest.bin"
-  echo "build_python=offline_schedule_and_existing_build_helpers"
+  echo "build_python=offline_schedule_generator_only"
   echo "training_python=none"
   echo "checkpoint_outputs=tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin"
   echo "working_directory=$PWD"

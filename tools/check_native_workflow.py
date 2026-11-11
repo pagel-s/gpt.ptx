@@ -10,7 +10,7 @@ import struct
 
 import numpy as np
 
-from check_nanochat_generation import decode_reference_logits
+from reference_native_generation import decode_reference_logits
 
 
 def check(profile: str, report: Path) -> None:

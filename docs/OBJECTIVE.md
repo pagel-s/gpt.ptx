@@ -17,7 +17,7 @@ and BLAS libraries are absent from the native model loop.
 The acceptance models are `native_byte_small` (4 layers, width 128, 32-byte
 context) and `native_byte_medium` (6 layers, width 192, 64-byte context). Both
 use a 256-token vocabulary, real token embeddings, an untied head and one GPU.
-Token IDs are raw bytes; GPT-2/BPE preprocessing remains an optional diagnostic.
+Token IDs are raw bytes.
 
 The runtime retains parameters and optimizer state across K steps in one process.
 The native launcher does not implement exact cross-process optimizer/schedule
@@ -60,16 +60,9 @@ quality remains outside this demonstration.
 
 ## Python boundary
 
-Remaining offline Python: schedule/topology/fixture generation, microbatch
-preparation, optional GPT-2 tokenization and independent checkers. Native paths
-cover byte tokenization, shard reading, cursor updates, manifest writing, full
-parameter initialization, optimization, promotion, generation control and sampling.
-Shell launchers configure and invoke the native programs.
-
-## Historical benchmark work
-
-The d24/nanochat speedrun campaign and corrected throughput measurements remain
-in `training_roadmap.md`, `OPEN_TASKS.md` and `SCOREBOARD.md`. Those chronological
-research logs contain superseded plans. Beating nanochat on 8×H100 is not a
-completion requirement for this native workflow. Subsystem parity does not
-establish a benchmark victory or a full train-to-quality result.
+`tools/gen_benchmark_schedule.py` prepares immutable model plans and initial
+assets offline. Other Python generators and checkers serve independent
+validation. Native paths cover byte tokenization, shard reading, cursor updates,
+manifest writing, full parameter initialization, optimization, promotion,
+generation control and sampling. Shell launchers configure and invoke the
+native programs.

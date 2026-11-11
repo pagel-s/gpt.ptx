@@ -15,6 +15,7 @@ unset D24_BOUNDED_TOKEN_ROWS_OVERRIDE D24_DEVICE_BATCH_SIZE_OVERRIDE D24_OVERRID
 unset D24_SUBSEQ_LEN D24_DATASET_TOKENS D24_DATALOADER_SHARD D24_DATALOADER_SHARDS
 unset D24_DATALOADER_WINDOW D24_DATALOADER_STRIDE D24_DATALOADER_INIT_CURSOR D24_DATALOADER_RESET
 unset FUSE_KLOOP_SKIP_VE_GATHER FUSE_KLOOP_SKIP_MIRROR_BUMP
+unset D24_RUNTIME_PLAN_REUSE_BUILD D24_SKIP_SCHEDULE_REGEN
 export D24_FORWARD_BF16=0 D24_FRONTIER_BF16=0 D24_BF16_ACT=0 D24_BLOCK_DIAG=0
 for tool in git tar strace awk od sha256sum; do command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 2; }; done
 [[ -x .venv/bin/python ]] || { echo 'offline preparation needs .venv/bin/python with NumPy' >&2; exit 2; }
@@ -42,13 +43,36 @@ trace_runtime() {
 }
 field() { awk -F= -v key="$2" '$1==key {print $2; found=1; exit} END {if(!found) exit 1}' "$1"; }
 qword() { od -An -v -tu8 -j"$2" -N8 "$1" | tr -d '[:space:]'; }
+assert_no_materialized_fixtures() {
+  local name
+  for name in train_corpus val_corpus corpus slice tokens_ref targets_ref; do
+    [[ ! -e tests/benchmark_schedule/d24_microbatch_${name}_i32.bin ]] || {
+      echo "native workflow unexpectedly materialized microbatch fixture: $name" >&2; exit 1;
+    }
+  done
+  [[ ! -e tests/benchmark_schedule/d24_microbatch_meta_i64.bin ]] || {
+    echo 'native workflow unexpectedly materialized microbatch metadata' >&2; exit 1;
+  }
+}
+assert_no_materialized_fixtures
 for profile in native_byte_small native_byte_medium; do
   echo "Preparing and verifying $profile (three real optimizer steps)."
-  if ! bash build/build_native_train.sh "$profile" 3 >"report/$profile.build.log" 2>&1; then
+  if ! strace -f -qq -s 4096 -e trace=execve -o "report/$profile.build.execve" \
+    bash build/build_native_train.sh "$profile" 3 >"report/$profile.build.log" 2>&1; then
     tail -60 "report/$profile.build.log" >&2; exit 1
   fi
+  awk '/execve\("([^"/]*\/)*python[^"/]*"/ && /= 0$/ {
+      if ($0 !~ /"tools\/gen_benchmark_schedule.py"/) exit 1
+      n++
+    } END {if(n!=1) exit 1}' "report/$profile.build.execve" || {
+    echo 'native build must execute Python exactly once, for schedule generation' >&2; exit 1;
+  }
+  assert_no_materialized_fixtures
   bash build/build_native_byte_tokens.sh >"report/$profile.tokens_build.log" 2>&1
   meta=build/native_train_${profile}.meta
+  [[ $(field "$meta" data_mode) == unconfigured && $(field "$meta" build_python) == offline_schedule_generator_only ]] || {
+    echo 'native build metadata must identify unconfigured real data and schedule-only Python' >&2; exit 1;
+  }
   rows=$(field "$meta" actual_context_rows)
   stride=$(field "$meta" actual_tokens_per_step)
   total=$((rows + 7))
@@ -103,6 +127,7 @@ for profile in native_byte_small native_byte_medium; do
   if [[ ${NATIVE_WORKFLOW_PYTHON_ORACLE:-1} == 1 ]]; then
     ./.venv/bin/python tools/check_native_workflow.py "$profile" report | tee "report/$profile.independent_oracle.log"
   fi
+  assert_no_materialized_fixtures
 done
 echo "NATIVE WORKFLOW VERIFIED: both model sizes, real K=3 training, cursor wrap, checkpoints/receipt, native promotion, decode/replay and no Python runtime execution."
 echo "Artifacts retained in $workspace/report"

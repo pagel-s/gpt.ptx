@@ -32,7 +32,7 @@ extern print_uint
 %endmacro
 
 ; Runtime manifest: frontier suffix state is selected at runtime from
-; {prefix}_runtime_manifest.bin (written by tools/gen_d24_runtime_manifest.py)
+; {prefix}_runtime_manifest.bin (written by build/native_manifest)
 ; instead of rebuilding with rewritten incbin paths. Layout:
 ;   8 bytes magic "D24RTMF1", 8 bytes entry count,
 ;   then 256-byte NUL-padded path entries (empty entry = keep incbin default):
@@ -62,7 +62,7 @@ extern print_uint
 %define MANIFEST_ENTRY(n) (manifest_buf + MANIFEST_HEADER_BYTES + (n) * MANIFEST_ENTRY_BYTES)
 
 ; Dataloader manifest: when {prefix}_dataloader_manifest.bin exists (written by
-; tools/gen_d24_dataloader_manifest.py), the runtime owns train dataloading: it
+; build/native_manifest), the runtime owns train dataloading: it
 ; reads every token/target directly from persistent binary shards at cursor +
 ; microbatch offset, and commits the advanced cursor after successful training.
 ; The fused loop advances only in memory until BOTH final optimizer checkpoints
@@ -80,7 +80,7 @@ extern print_uint
 %define DL_WINDOW_MAX 65536
 
 ; Generation manifest: when {prefix}_generation_manifest.bin exists (written by
-; tools/gen_d24_generation_manifest.py), the runtime owns the autoregressive
+; build/native_manifest), the runtime owns the autoregressive
 ; loop: after the LM head logits it selects the next token by greedy argmax,
 ; slides the bounded prompt window, and replays microbatch -> embedding ->
 ; frontier forward -> LM head inside this one process until max_new_tokens are

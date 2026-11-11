@@ -1,7 +1,6 @@
-"""The mask must match exactly; the finite entries only to the frontier bf16 tolerance.
+"""The mask must match exactly; finite scores allow bf16 rounding error.
 
-The tolerance is the same one check_d24_runtime_plan_skeleton.py floors every
-frontier comparison to under D24_FRONTIER_BF16: numpy's allclose criterion,
+Finite scores use NumPy's allclose criterion,
 |a - b| <= atol + rtol * |b|, with rtol 5e-3 and atol 5e-2. A bare max-relative
 error is meaningless here because a dot of two random unit-normal vectors passes
 arbitrarily close to zero.

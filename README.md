@@ -7,7 +7,6 @@ autoregressive token selection run in the native executable.
 
 The current objective is a usable, verifiable native training-to-inference
 workflow. [The objective](docs/OBJECTIVE.md) defines its acceptance criteria.
-The earlier nanochat performance campaign remains a separate research direction.
 
 ## Supported native models
 
@@ -21,7 +20,7 @@ value embeddings, learned residual scalars, an untied head and Muon/AdamW.
 Both have 256-token vocabularies. Byte tokenization preserves raw UTF-8 bytes
 exactly. A short demonstration run establishes the mechanics; useful text
 generation needs suitable data and training. These are the supported native
-profiles; older profiles remain research/diagnostic paths.
+profiles.
 
 ## Requirements
 
@@ -87,8 +86,8 @@ bash build/verify_native_backward.sh native_byte_medium
 ```
 
 The workflow command builds an isolated working copy and exercises both sizes
-with real split shards, three optimizer steps, cursor wrap, checkpoint receipts, native promotion
-and four generated tokens. It checks decode/replay agreement and traces process
+with real split shards, three optimizer steps, cursor wrap, checkpoint receipts,
+native promotion and four generated tokens. It checks decode/replay agreement and traces process
 execution to reject Python in runtime stages. The optional post-run NumPy oracle
 recomputes inference logits and inspects full checkpoint state, including
 token-indexed embedding moments. Reports are retained; successful exit is the
@@ -107,9 +106,24 @@ A separate 64-step small-model run reduced loss from `5.535273` to `3.790226`
 on a tiny repeated-text corpus, then promoted and generated 16 tokens natively.
 This demonstrates fitting that corpus; it is not a text-quality result.
 
-CPU component checks are `tests/test_native_byte_tokens.sh`,
-`build/build_test_token_shards.sh`, `tests/test_native_train.sh` and
-`tests/test_native_generate.sh`.
+Run CPU component checks with:
+
+```bash
+bash tests/test_native_byte_tokens.sh
+bash build/build_test_benchmark_schedule.sh
+bash build/build_test_token_shards.sh
+bash tests/test_native_train.sh
+bash tests/test_native_generate.sh
+./.venv/bin/python -m unittest discover -s tests -p 'test_native_*.py'
+```
+
+Independent GPU primitive checks remain available, including:
+
+```bash
+bash build/build_test_all_ptx.sh
+bash build/build_test_training_primitives.sh
+bash build/build_test_kv_cache_decode.sh
+```
 
 ## Code map and Python boundary
 
@@ -119,13 +133,17 @@ ptx/       Hand-written GPU kernels
 tests/     Assembly runtimes, subsystem tests and independent references
 build/     Offline preparation, native launchers and verification commands
 tools/     Native manifest/plan utilities, offline generators and checkers
-docs/      Current objective, native workflow and historical research logs
+docs/      Objective, native workflow, data formats and coding conventions
 ```
 
-Python remains in `gen_benchmark_schedule.py`,
-`gen_d24_microbatch_materialization.py` and optional reference tooling.
-Byte tokenization, corpus changes, runtime manifests, initialization, promotion
-and generation have native paths. `asm_tiny_cli.py` is an optional compatibility
-interface; its staged diagnostic is named `nanochat-staged-check`.
-Its `nanochat-train-loop` compatibility command requires explicit real-data
-`D24_DATALOADER_SHARD(S)` inputs; the shell launchers above are the supported path.
+`tools/gen_benchmark_schedule.py` is the only Python generator used to prepare
+the production model. It emits immutable plans and initial assets before the
+native loop runs. `build_native_runtime.sh`, `build_native_adamw.sh` and
+`build_native_muon.sh` build its three assembly components without running them.
+
+Native utilities handle byte tokenization, manifest writing, parameter
+initialization and plan inspection. The remaining Python fixture generators,
+checkers and `reference_native_generation.py` support independent validation.
+The all-PTX test harness is maintained directly in `tests/test_all_ptx.asm`.
+Training, corpus changes, promotion and generation use the native shell
+entrypoints shown above.

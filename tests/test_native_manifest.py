@@ -1,6 +1,7 @@
 """CPU-only protocol tests for the Python-free manifest executable.
 
-Build first: bash build/build_native_manifest.sh
+The default native executable is built automatically. NATIVE_MANIFEST_BIN can
+select an already-built executable instead.
 Run: python -m unittest discover -s tests -p test_native_manifest.py
 """
 
@@ -17,6 +18,11 @@ BIN = Path(os.environ.get("NATIVE_MANIFEST_BIN", ROOT / "build/native_manifest")
 
 
 class NativeManifestTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if "NATIVE_MANIFEST_BIN" not in os.environ:
+            subprocess.run(["bash", "build/build_native_manifest.sh"], cwd=ROOT, check=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="native-manifest-")
         self.addCleanup(self.temp.cleanup)
