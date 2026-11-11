@@ -1864,7 +1864,6 @@ section .data
     reduce_scalar_mul_kernel_name db "scalar_mul", 0
 %ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
     token_scatter_kernel_name db "token_embedding_scatter_ordered_f32", 0
-    token_map_kernel_name db "token_embedding_ordered_map_i32", 0
 %endif
     reduce_accum_kernel_name db "accum_add_div_f32", 0
     reduce_scale_accum_kernel_name db "scale_accum_f32", 0
@@ -2367,8 +2366,6 @@ section .bss
     cu_func_scalar_mul resq 1
 %ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
     cu_func_token_scatter resq 1
-    cu_func_token_map resq 1
-    token_map_rows resq 1
     d_token_accum resq 1
     d_token_map resq 1
     token_accum_attempted resq 1
@@ -2376,6 +2373,7 @@ section .bss
     token_scatter_src resq 1
     token_scatter_dim resq 1
     token_scatter_vocab resq 1
+    token_map_host resd (D24_VOCAB_SIZE + D24_BOUNDED_TOKEN_ROWS)
 %endif
     cu_func_accum resq 1
     cu_func_scale_accum resq 1
@@ -7056,10 +7054,6 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [token_scatter_kernel_name]
     call cuda_module_get_function
-    lea rdi, [cu_func_token_map]
-    mov rsi, [cu_module]
-    lea rdx, [token_map_kernel_name]
-    call cuda_module_get_function
 %endif
     lea rdi, [cu_func_accum]
     mov rsi, [cu_module]
@@ -7790,14 +7784,6 @@ generation_reforward:
     lea rsi, [microbatch_host]
     mov rdx, MICRO_SLICE_BYTES
     call cuda_memcpy_htod
-%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
-    cmp byte [gen_active], 0
-    jne .token_map_ready
-    cmp byte [val_active], 0
-    jne .token_map_ready
-    call prepare_device_token_accum
-.token_map_ready:
-%endif
     mov dword [microbatch_base_step], 0
     mov eax, [microbatch_plan_in + r13 + MICRO_DEVICE_BATCH_SIZE * 8]
     mov [microbatch_batch_size], eax
@@ -13972,6 +13958,9 @@ generation_reforward:
     rep movsq
     jmp generation_cleanup
 .train_loss_committed:
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    call prepare_device_token_accum
+%endif
 
     lea rax, [d_lm_head_logits]
     mov [kernel_args + 0 * 8], rax
@@ -20389,7 +20378,14 @@ kloop_reenter:
     call cuda_mem_set_d8
 .token_accum_reset_done:
 %endif
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    cmp qword [runtime_wte_mean_device], 0
+    jne .token_host_x0_zero_done
+%endif
     ZERO_ADAMW_ACCUM_PTR adamw_x0_grad_accum, ADAMW_X0_ACCUM_VALUES
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+.token_host_x0_zero_done:
+%endif
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
 %ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     cmp qword [d_transition_scalar_accum], 0
@@ -20400,7 +20396,14 @@ kloop_reenter:
     call cuda_mem_set_d8
 .kloop_transition_scalar_accum_reset_done:
 %endif
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    cmp qword [runtime_ve_mean_device], 0
+    jne .token_host_ve_zero_done
+%endif
     ZERO_ADAMW_ACCUM_PTR adamw_value_stream_accum_ptr, ADAMW_VE_ACCUM_VALUES
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+.token_host_ve_zero_done:
+%endif
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     cmp qword [d_value_stream_accum], 0
     je .kloop_value_stream_accum_reset_done
@@ -20909,8 +20912,8 @@ scatter_value_embedding_gradients:
 TOKEN_EMBEDDING_SCATTER_IMPLEMENTATION
 
 %ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
-; Build ordered token lists from the already uploaded input slice. Each warp
-; owns one vocabulary row and visits token tiles in reverse, preserving order.
+; One ordered linked list per vocabulary row. Reverse construction makes the
+; GPU walk duplicate occurrences in increasing token order, exactly like SSE2.
 prepare_device_token_accum:
     sub rsp, 8
     cmp qword [token_accum_attempted], 0
@@ -20938,30 +20941,26 @@ prepare_device_token_accum:
 .allocated:
     cmp qword [d_token_accum], 0
     je .done
-    mov qword [token_map_rows], D24_BOUNDED_TOKEN_ROWS
-    mov qword [token_scatter_vocab], D24_VOCAB_SIZE
-    lea rax, [d_microbatch_slice]
-    mov [kernel_args], rax
-    lea rax, [d_token_map]
-    mov [kernel_args + 8], rax
-    lea rax, [token_map_rows]
-    mov [kernel_args + 16], rax
-    lea rax, [token_scatter_vocab]
-    mov [kernel_args + 24], rax
-    mov rdi, [cu_func_token_map]
-    mov esi, (D24_VOCAB_SIZE + 3) / 4
-    mov edx, 1
-    mov ecx, 1
-    mov r8d, 128
-    mov r9d, 1
-    push 0
-    lea rax, [kernel_args]
-    push rax
-    push 0
-    push 0
-    push 1
-    call cuda_launch_kernel
-    add rsp, 40
+    cld
+    lea rdi, [token_map_host]
+    mov ecx, D24_VOCAB_SIZE
+    mov eax, -1
+    rep stosd
+    mov ecx, D24_BOUNDED_TOKEN_ROWS
+.row:
+    dec ecx
+    mov eax, [gen_window_buf + rcx * 4]
+    cmp eax, D24_VOCAB_SIZE
+    jae fail
+    mov edx, [token_map_host + rax * 4]
+    mov [token_map_host + D24_VOCAB_SIZE * 4 + rcx * 4], edx
+    mov [token_map_host + rax * 4], ecx
+    test ecx, ecx
+    jnz .row
+    mov rdi, [d_token_map]
+    lea rsi, [token_map_host]
+    mov rdx, TOKEN_MAP_BYTES
+    call cuda_memcpy_htod
 .done:
     add rsp, 8
     ret
