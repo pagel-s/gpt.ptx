@@ -32,21 +32,21 @@
 %endmacro
 
 %macro MUON_POLAR_ITER 8
-%if (%8 * %7 + (1 - %8) * %6) >= 512
+%if (%8 * %7 + (1 - %8) * %6) >= 64 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0 && ((%8 * %6 + (1 - %8) * %7) % 128) = 0
     SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, %1
-    SET_PTR_ARG 16, 64
-%if %8 = 1
-    PUSH_ARG 40, %7
-    PUSH_ARG 32, %7
-    PUSH_ARG 24, %6
-    LAUNCH f_gram_tall64, ((%7 + 63) / 64), ((%7 + 63) / 64), 16, 16, 24
+    SET_PTR_ARG 8, 88
+    PUSH_ARG 32, %8
+    PUSH_ARG 24, %7
+    PUSH_ARG 16, %6
+%if (%8 * %7 + (1 - %8) * %6) <= 128
+    LAUNCH f_gram_split4_small, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
 %else
-    PUSH_ARG 40, %6
-    PUSH_ARG 32, %7
-    PUSH_ARG 24, %6
-    LAUNCH f_gram64, ((%6 + 63) / 64), ((%6 + 63) / 64), 16, 16, 24
+    LAUNCH f_gram_split4, (((%8 * %7 + (1 - %8) * %6) + 63) / 64), ((((%8 * %7 + (1 - %8) * %6) + 63) / 64) * 4), 16, 8, 24
 %endif
+    SET_PTR_ARG 0, 88
+    SET_PTR_ARG 8, 64
+    PUSH_ARG 16, ((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6))
+    LAUNCH f_gram_reduce4, ((((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6)) + 255) / 256), 1, 256, 1, 8
 %else
     SET_PTR_ARG 0, %1
     SET_PTR_ARG 8, 64
