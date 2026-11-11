@@ -69357,3 +69357,47 @@ $L_f64x32_store:
     @%p4 st.global.f32 [%d5], %f16;
     ret;
 }
+
+// Copy two or three equal activation slices without a host copy call per slice.
+// The runtime supplies 16-byte-aligned pointers and N divisible by four.
+.visible .entry copy_cached_activation_slices_f32(
+    .param .u64 A0, .param .u64 A1, .param .u64 A2,
+    .param .u64 B0, .param .u64 B1, .param .u64 B2,
+    .param .u32 N
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<6>;
+    .reg .f32 %f<4>;
+    ld.param.u32 %r0, [N];
+    mov.u32 %r1, %ctaid.x;
+    mov.u32 %r2, %tid.x;
+    mad.lo.u32 %r3, %r1, 256, %r2;
+    shl.b32 %r3, %r3, 2;
+    setp.ge.u32 %p0, %r3, %r0;
+    @%p0 bra CCAS_DONE;
+    mov.u32 %r4, %ctaid.y;
+    setp.eq.u32 %p1, %r4, 0;
+    setp.eq.u32 %p2, %r4, 1;
+    @%p1 bra CCAS_FIRST;
+    @%p2 bra CCAS_SECOND;
+    ld.param.u64 %rd0, [A2];
+    ld.param.u64 %rd1, [B2];
+    bra CCAS_COPY;
+CCAS_FIRST:
+    ld.param.u64 %rd0, [A0];
+    ld.param.u64 %rd1, [B0];
+    bra CCAS_COPY;
+CCAS_SECOND:
+    ld.param.u64 %rd0, [A1];
+    ld.param.u64 %rd1, [B1];
+CCAS_COPY:
+    mul.wide.u32 %rd2, %r3, 4;
+    add.u64 %rd3, %rd0, %rd2;
+    add.u64 %rd4, %rd1, %rd2;
+    ld.global.v4.f32 {%f0,%f1,%f2,%f3}, [%rd3];
+    st.global.v4.f32 [%rd4], {%f0,%f1,%f2,%f3};
+CCAS_DONE:
+    ret;
+}
