@@ -1278,7 +1278,13 @@ section .data
     matmul_transb_mma_tiled_f32a_kernel_name db "matmul_transb_mma_tiled_f32a", 0
     matmul_transb_mma_tiled_f32both_kernel_name db "matmul_transb_mma_tiled_f32both", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
+    matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64", 0
+    matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16", 0
+    matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
+    matmul_transb_backward_b_tile64_kernel_name db "matmul_transb_backward_b_tile64", 0
+    matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16", 0
+    matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
@@ -2082,7 +2088,13 @@ section .bss
     cu_func_matmul_transb_mma_tiled_f32a resq 1
     cu_func_matmul_transb_mma_tiled_f32both resq 1
     cu_func_f32_to_bf16 resq 1
+    cu_func_matmul_transb_backward_a_tile64 resq 1
+    cu_func_matmul_transb_backward_a_tile16 resq 1
+    cu_func_matmul_transb_backward_a_tile32 resq 1
     cu_func_matmul_transb_backward_a resq 1
+    cu_func_matmul_transb_backward_b_tile64 resq 1
+    cu_func_matmul_transb_backward_b_tile16 resq 1
+    cu_func_matmul_transb_backward_b_tile32 resq 1
     cu_func_matmul_transb_backward_b resq 1
     cu_func_matmul_transb_backward_a_tiled64 resq 1
     cu_func_matmul_transb_backward_b_tiled64 resq 1
@@ -3705,6 +3717,45 @@ extern adamw_packed_parameter_offset
     jne fail
 %endmacro
 
+; Select enough independent backward tiles for short-context matrix products.
+; Inputs are the canonical M/K/N kernel arguments; output grids match the tile.
+%macro SELECT_BACKWARD_F32_TILE 1
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+%ifidni %1, a
+    mov rax, [kernel_args + 3 * 8]
+%else
+    mov rax, [kernel_args + 5 * 8]
+%endif
+    mov edx, [rax]
+    mov rax, rsi
+    imul rax, rdx
+    cmp rax, 262144
+    jae %%tile64
+    cmp rax, 32768
+    ja %%tile32
+    mov rdi, [cu_func_matmul_transb_backward_%1_tile16]
+    add rsi, 15
+    shr rsi, 4
+    add rdx, 15
+    shr rdx, 4
+    jmp %%selected
+%%tile32:
+    mov rdi, [cu_func_matmul_transb_backward_%1_tile32]
+    add rsi, 31
+    shr rsi, 5
+    add rdx, 31
+    shr rdx, 5
+    jmp %%selected
+%%tile64:
+    mov rdi, [cu_func_matmul_transb_backward_%1_tile64]
+    add rsi, 63
+    shr rsi, 6
+    add rdx, 63
+    shr rdx, 6
+%%selected:
+%endmacro
+
 %macro RUN_BACKWARD_PROJECTION 8
     mov r10, [backward_plan_offset]
     mov rax, [backward_plan_in + r10 + %4 * 8]
@@ -3776,11 +3827,7 @@ extern adamw_packed_parameter_offset
     jmp %%bwd_a_done
 %%bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -3866,11 +3913,7 @@ extern adamw_packed_parameter_offset
     jmp %%bwd_b_done
 %%bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE b
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -6959,9 +7002,33 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [f32_to_bf16_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_tile64]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_tile64_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_tile16]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_tile16_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_tile32]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_tile32_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_a]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_a_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile64]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile64_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile16]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile16_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile32]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile32_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b]
     mov rsi, [cu_module]
@@ -13545,9 +13612,7 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb_backward_a_tiled64]
-    mov rsi, LM_HEAD_K_BLOCKS64
-    mov rdx, LM_HEAD_TOKEN_BLOCKS64
+    SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -13583,9 +13648,7 @@ generation_reforward:
     mov [kernel_args + 4 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 5 * 8], rax
-    mov rdi, [cu_func_matmul_transb_backward_b_tiled64]
-    mov rsi, LM_HEAD_K_BLOCKS64
-    mov rdx, LM_HEAD_VOCAB_BLOCKS64
+    SELECT_BACKWARD_F32_TILE b
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14278,11 +14341,7 @@ run_backward_block:
     jmp .mlpproj_bwd_a_done
 .mlpproj_bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14377,11 +14436,7 @@ run_backward_block:
     jmp .mlpproj_bwd_b_done
 .mlpproj_bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE b
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14597,13 +14652,7 @@ run_backward_block:
     jmp .mlpfc_bwd_a_done
 .mlpfc_bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14700,13 +14749,7 @@ run_backward_block:
     jmp .mlpfc_bwd_b_done
 .mlpfc_bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE b
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15121,11 +15164,7 @@ run_backward_block:
     jmp .attnout_bwd_a_done
 .attnout_bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15217,11 +15256,7 @@ run_backward_block:
     jmp .attnout_bwd_b_done
 .attnout_bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    SELECT_BACKWARD_F32_TILE b
     mov rcx, 1
     mov r8, 16
     mov r9, 16
