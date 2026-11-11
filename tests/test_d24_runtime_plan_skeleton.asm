@@ -4615,6 +4615,20 @@ extern adamw_packed_parameter_offset
 %endif
 %endmacro
 
+; Register-only softmax rows have no inter-warp barriers or shared state.
+; Pack four independent rows into each block; larger/non-warp launches retain
+; their original one-row block and general reduction fallback.
+%macro GROUP_REGISTER_SOFTMAX_ROWS 1
+    cmp r8, 32
+    jne %%done
+    cmp qword [%1], 2048
+    ja %%done
+    add rsi, 3
+    shr rsi, 2
+    mov r9, 4
+%%done:
+%endmacro
+
 %macro RUN_FORWARD_ATTENTION_VALUE 2
     ; Generation-only padding is excluded before every real forward/replay
     ; softmax. Training sees the original scores without an extra launch.
@@ -4637,6 +4651,7 @@ extern adamw_packed_parameter_offset
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
+    GROUP_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -8518,6 +8533,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
+    GROUP_REGISTER_SOFTMAX_ROWS all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -10841,6 +10857,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [attention_value_in + VALUE_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
+    GROUP_REGISTER_SOFTMAX_ROWS attention_value_in + VALUE_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -10986,6 +11003,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [layer3_attention_value_in + VALUE_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
+    GROUP_REGISTER_SOFTMAX_ROWS layer3_attention_value_in + VALUE_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15902,6 +15920,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
+    GROUP_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax

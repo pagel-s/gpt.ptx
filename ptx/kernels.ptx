@@ -3772,12 +3772,17 @@ $L_ln_ret:
     .reg .b32 %lr<6>;
     .reg .b64 %ld<6>;
     .reg .f32 %lf<132>;
+    .reg .b32 %grow<2>;
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [C_out];
     ld.param.u32 %r1, [R];
     ld.param.u32 %r2, [C];
 
-    mov.u32 %r3, %ctaid.x; // row
+    // Each warp may own an independent row in a multi-row block.
+    mov.u32 %grow0, %ntid.y;
+    mov.u32 %grow1, %tid.y;
+    mov.u32 %r3, %ctaid.x;
+    mad.lo.u32 %r3, %r3, %grow0, %grow1; // row
     mov.u32 %r4, %ntid.x;
     mov.u32 %r5, %tid.x;
 
@@ -8464,13 +8469,18 @@ $L_lnwg_ret:
     .reg .b32 %lr<6>;
     .reg .b64 %ld<6>;
     .reg .f32 %lf<132>;
+    .reg .b32 %grow<2>;
     ld.param.u64 %rd1, [probs];
     ld.param.u64 %rd2, [d_probs];
     ld.param.u64 %rd3, [d_scores];
     ld.param.u32 %r1, [R];
     ld.param.u32 %r2, [C];
 
+    // Each warp may own an independent row in a multi-row block.
+    mov.u32 %grow0, %ntid.y;
+    mov.u32 %grow1, %tid.y;
     mov.u32 %r3, %ctaid.x;
+    mad.lo.u32 %r3, %r3, %grow0, %grow1;
     mov.u32 %r4, %ntid.x;
     mov.u32 %r5, %tid.x;
     setp.ge.u32 %p1, %r3, %r1;
@@ -28683,6 +28693,7 @@ $L_rmsbr_ret:
     .reg .b32 %lr<6>;
     .reg .b64 %ld<6>;
     .reg .f32 %lf<132>;
+    .reg .b32 %grow<2>;
     ld.param.u64 %rd1, [probs];
     ld.param.u64 %rd2, [d_probs];
     ld.param.u64 %rd3, [d_scores];
@@ -28691,7 +28702,11 @@ $L_rmsbr_ret:
     ld.param.u32 %rmask0, [Window];
     ld.param.f32 %fscale, [Scale];
 
+    // Each warp may own an independent row in a multi-row block.
+    mov.u32 %grow0, %ntid.y;
+    mov.u32 %grow1, %tid.y;
     mov.u32 %r3, %ctaid.x;
+    mad.lo.u32 %r3, %r3, %grow0, %grow1;
     rem.u32 %rmask1, %r3, %r2;
     mov.u32 %r4, %ntid.x;
     mov.u32 %r5, %tid.x;
