@@ -32,6 +32,30 @@ extern print_uint
     %1: incbin SCHED_INCBIN_PATH
 %endmacro
 
+; The register products use the same 16x64 grid, with 64 threads. Their
+; coalesced staging requires complete reduction chunks and head-dimension tiles.
+; Keep the generic and BF16 entries for all other shapes and representations.
+%macro ATTENTION_REGISTER_PRODUCT_DISPATCH 0
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    cmp rax, 128
+    jb %%done
+    test rax, 31
+    jnz %%done
+    test qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8], 63
+    jnz %%done
+    cmp rdi, [cu_func_attention_value_tiled]
+    je %%value
+    cmp rdi, [cu_func_attention_backward_colreduce_tiled]
+    jne %%done
+    mov rdi, [cu_func_attention_colreduce_register]
+    jmp %%selected
+%%value:
+    mov rdi, [cu_func_attention_value_register]
+%%selected:
+    mov r8, 64
+%%done:
+%endmacro
+
 ; Runtime manifest: frontier suffix state is selected at runtime from
 ; {prefix}_runtime_manifest.bin (written by build/manifest)
 ; instead of rebuilding with rewritten incbin paths. Layout:
@@ -1291,6 +1315,8 @@ section .data
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
     attention_scores_kernel_name db "attention_scores_f32", 0
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled", 0
+    attention_value_register_kernel_name db "attention_value_register_f32", 0
+    attention_colreduce_register_kernel_name db "attention_colreduce_register_f32", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled", 0
     attention_value_mma_kernel_name db "attention_value_mma", 0
     softmax_kernel_name db "softmax", 0
@@ -2131,6 +2157,8 @@ section .bss
     kloop_gather_rows resq 1
     kloop_gather_src resq 1
     kloop_gather_dst resq 1
+    cu_func_attention_value_register resq 1
+    cu_func_attention_colreduce_register resq 1
     cu_func_attention_value_tiled resq 1
     cu_func_attention_value_mma resq 1
     cu_func_softmax resq 1
@@ -4832,6 +4860,7 @@ extern adamw_packed_parameter_offset
     shr rdx, 4
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
+    ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -7175,6 +7204,14 @@ _start:
     lea rdi, [cu_func_attention_value]
     mov rsi, [cu_module]
     lea rdx, [attention_value_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_value_register]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_colreduce_register]
+    mov rsi, [cu_module]
+    lea rdx, [attention_colreduce_register_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value_tiled]
     mov rsi, [cu_module]
@@ -15607,6 +15644,7 @@ run_backward_block:
     shr rdx, 4
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
+    ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -15954,6 +15992,7 @@ run_backward_block:
     shr rdx, 4
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
+    ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -16316,6 +16355,7 @@ run_backward_block:
     shr rdx, 4
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
+    ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -16380,6 +16420,7 @@ run_backward_block:
     shr rdx, 4
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
+    ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
     push 0
     lea rax, [kernel_args]
