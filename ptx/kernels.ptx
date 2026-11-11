@@ -45411,6 +45411,7 @@ $L_mgsk64_ret:
 )
 {
     .reg .pred %p<10>;
+    .reg .f32 %tri_f;
     .reg .b32 %r<48>;
     .reg .b64 %rd<20>;
     .reg .f32 %f<48>;
@@ -45423,14 +45424,25 @@ $L_mgsk64_ret:
     setp.ne.u32 %p7, %r30, 0;
     selp.u32 %r1, %r29, %r28, %p7;
     selp.u32 %r2, %r28, %r29, %p7;
-    add.u32 %r41, %r1, 63;
-    shr.u32 %r41, %r41, 6;
+    // Enumerate only the upper triangle; y selects the unchanged K partition.
     mov.u32 %r40, %ctaid.y;
-    rem.u32 %r5, %r40, %r41;
-    div.u32 %r40, %r40, %r41;
     mov.u32 %r4, %ctaid.x;
+    cvt.rn.f32.u32 %tri_f, %r4;
+    fma.rn.f32 %tri_f, %tri_f, 0f41000000, 0f3f800000;
+    sqrt.approx.f32 %tri_f, %tri_f;
+    fma.rn.f32 %tri_f, %tri_f, 0f3f000000, 0fBF000000;
+    cvt.rzi.u32.f32 %r5, %tri_f;
+    add.u32 %r41, %r5, 1;
+    mul.lo.u32 %r42, %r5, %r41;
+    shr.u32 %r42, %r42, 1;
+    // Correct either rounding direction before forming the integer column.
+    setp.gt.u32 %p8, %r42, %r4;
+    @%p8 sub.u32 %r42, %r42, %r5;
+    @%p8 sub.u32 %r5, %r5, 1;
+    sub.u32 %r4, %r4, %r42;
     setp.gt.u32 %p8, %r4, %r5;
-    @%p8 bra $L_mgsa64_ret;
+    @%p8 add.u32 %r5, %r5, 1;
+    @%p8 sub.u32 %r4, %r4, %r5;
     setp.ne.u32 %p8, %r4, %r5;
     shl.b32 %r4, %r4, 6;
     shl.b32 %r5, %r5, 6;
@@ -49901,6 +49913,7 @@ $L_mps32async_store:
 )
 {
     .reg .pred %p<10>;
+    .reg .f32 %tri_f;
     .reg .b32 %r<48>;
     .reg .b64 %rd<20>;
     .reg .f32 %f<28>;
@@ -49913,14 +49926,45 @@ $L_mps32async_store:
     setp.ne.u32 %p7, %r30, 0;
     selp.u32 %r1, %r29, %r28, %p7;
     selp.u32 %r2, %r28, %r29, %p7;
+    // Fold an (n+1)-by-(n/2) rectangle onto the symmetric triangle.
+    // The four K partitions are interleaved in the low y bits.
     add.u32 %r41, %r1, 31;
     shr.u32 %r41, %r41, 5;
-    mov.u32 %r40, %ctaid.y;
-    rem.u32 %r5, %r40, %r41;
-    div.u32 %r40, %r40, %r41;
+    and.b32 %r42, %r41, 1;
+    setp.ne.u32 %p8, %r42, 0;
+    @%p8 bra $L_mgsa32_triangle_odd;
     mov.u32 %r4, %ctaid.x;
+    mov.u32 %r40, %ctaid.y;
+    shr.u32 %r5, %r40, 2;
+    and.b32 %r40, %r40, 3;
     setp.gt.u32 %p8, %r4, %r5;
-    @%p8 bra $L_mgsa32_ret;
+    sub.u32 %r42, %r41, %r4;
+    sub.u32 %r43, %r41, 1;
+    sub.u32 %r43, %r43, %r5;
+    selp.u32 %r4, %r42, %r4, %p8;
+    selp.u32 %r5, %r43, %r5, %p8;
+    bra $L_mgsa32_triangle_ready;
+$L_mgsa32_triangle_odd:
+    // Enumerate only the upper triangle; y selects the unchanged K partition.
+    mov.u32 %r40, %ctaid.y;
+    mov.u32 %r4, %ctaid.x;
+    cvt.rn.f32.u32 %tri_f, %r4;
+    fma.rn.f32 %tri_f, %tri_f, 0f41000000, 0f3f800000;
+    sqrt.approx.f32 %tri_f, %tri_f;
+    fma.rn.f32 %tri_f, %tri_f, 0f3f000000, 0fBF000000;
+    cvt.rzi.u32.f32 %r5, %tri_f;
+    add.u32 %r41, %r5, 1;
+    mul.lo.u32 %r42, %r5, %r41;
+    shr.u32 %r42, %r42, 1;
+    // Correct either rounding direction before forming the integer column.
+    setp.gt.u32 %p8, %r42, %r4;
+    @%p8 sub.u32 %r42, %r42, %r5;
+    @%p8 sub.u32 %r5, %r5, 1;
+    sub.u32 %r4, %r4, %r42;
+    setp.gt.u32 %p8, %r4, %r5;
+    @%p8 add.u32 %r5, %r5, 1;
+    @%p8 sub.u32 %r4, %r4, %r5;
+$L_mgsa32_triangle_ready:
     setp.ne.u32 %p8, %r4, %r5;
     shl.b32 %r4, %r4, 5;
     shl.b32 %r5, %r5, 5;
