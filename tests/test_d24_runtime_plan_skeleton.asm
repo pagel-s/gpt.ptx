@@ -1122,11 +1122,11 @@ extern print_uint
 %define ADAMW_VE_ACCUM_BYTES (ADAMW_VE_ACCUM_VALUES * 4)
 %define RMS_PROBE_BYTES (RMS_PROBE_VALUES * 4)
 ; Small resident F32 training shapes can retain each layer's input hidden state.
-; Bound the optional cache at 8 MiB; larger workloads keep frontier replay.
+; Bound the optional cache at 64 MiB; larger workloads keep frontier replay.
 %ifdef FUSE_KLOOP
 %ifdef FUSE_RACE
 %ifndef D24_BF16_ACT
-%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (8 * 1024 * 1024))
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (64 * 1024 * 1024))
 %define FUSE_RACE_HIDDEN_CACHE 1
 %endif
 %endif
@@ -1138,7 +1138,7 @@ extern print_uint
 %define ACTIVATION_CACHE_PROBS_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_BOUNDED_TOKEN_ROWS * D24_HEAD_COUNT * 4)
 ; Probability tails can leave a layer extent eight bytes off vector alignment.
 %define ACTIVATION_CACHE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
-%if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= (64 * 1024 * 1024)
+%if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= (512 * 1024 * 1024)
 %define FUSE_RACE_ACTIVATION_CACHE 1
 %endif
 %endif
