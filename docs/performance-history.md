@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | After five agents ms | After eleven agents ms | Latest speedup |
+| Layers × width | Parameters | Original ms | After five agents ms | After fourteen agents ms | Latest speedup |
 |---|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.63 | 3.02× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 6.58 | 3.47× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 11.70 | 3.95× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 31.77 | 4.30× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 67.88 | 4.94× |
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.25 | 3.37× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.67 | 4.03× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 9.39 | 4.93× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 24.65 | 5.55× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 49.11 | 6.83× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -49,6 +49,18 @@ setup and prompt prefill. Generated tokens matched, with maximum logit differenc
 `2.62e-6`. Kernel checks also covered context lengths through 2,048 and partial
 matrix dimensions. These samples and their source revisions are in the raw
 history record.
+
+The fourteen-agent milestone is `80d5682`. Vector forward tiles, bounded hidden
+snapshots and SSE2 gradient loops reduce repeated work. Attention kernels use
+vector staging and register reductions; split-K matrix products and measured
+Gram dispatch accelerate Muon. Hidden snapshots use at most 8 MiB and retain
+the replay path for larger footprints. All five numerical gates, all 32 CPU
+tests and all three production workflows passed on the combined revision.
+Independent checks passed 414 finite-difference probes on the merged cache path
+and another 96 at context 37 on the attention patch. Split-product checks over
+41 steps retained identical final loss records; maximum per-tensor relative L2
+state difference was `1.44e-5` against the earlier control. The split changes
+F32 summation grouping.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and
