@@ -1310,6 +1310,7 @@ section .data
     attention_scores_f32_bdiag_kernel_name db "attention_scores_f32_bdiag", 0
 %endif
     relu_squared_backward_kernel_name db "relu_squared_backward_f32", 0
+    residual_rmsnorm_kernel_name db "residual_rmsnorm_f32", 0
     rmsnorm_backward_residual_kernel_name db "rmsnorm_backward_residual_f32", 0
     softmax_backward_mask_kernel_name db "softmax_backward_mask_f32", 0
     rmsnorm_backward_kernel_name db "rmsnorm_backward_f32", 0
@@ -2109,6 +2110,7 @@ section .bss
     cu_func_relu_squared_backward resq 1
     cu_func_rmsnorm_backward resq 1
     cu_func_rmsnorm_backward_residual resq 1
+    cu_func_residual_rmsnorm resq 1
     cu_func_softmax_backward_mask resq 1
     cu_func_residual_add resq 1
     cu_func_interlayer_blend resq 1
@@ -2276,7 +2278,7 @@ section .bss
     d_race_act4 resq 1
     d_race_act5 resq 1
 %endif
-    kernel_args resq 12
+    kernel_args resq 16 ; paired rotary backward needs thirteen arguments
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1 in-runtime gradient reduction state (resident across passes)
     cu_func_scalar_mul resq 1
@@ -5000,11 +5002,28 @@ extern adamw_packed_parameter_offset
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 3 * 8], rax
 
+%ifdef FUSE_RACE
+    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
+    lea rax, [d_ptrs + r10]
+    mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov [kernel_args + 4 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
+    mov [kernel_args + 5 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_NORM_EPSILON_F32_BITS * 8]
+    mov [kernel_args + 6 * 8], rax
+    mov rdi, [cu_func_residual_rmsnorm]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_NORM_GRID_BLOCKS * 8]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_NORM_THREAD_COUNT * 8]
+%else
     mov rdi, [cu_func_residual_add]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_RESIDUAL_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_RESIDUAL_THREAD_COUNT * 8]
+%endif
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -5082,6 +5101,7 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 %macro RUN_FORWARD_MLP 0
+%ifndef FUSE_RACE
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -5112,6 +5132,7 @@ extern adamw_packed_parameter_offset
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%endif
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -7045,6 +7066,10 @@ _start:
     lea rdi, [cu_func_relu_squared_backward]
     mov rsi, [cu_module]
     lea rdx, [relu_squared_backward_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_residual_rmsnorm]
+    mov rsi, [cu_module]
+    lea rdx, [residual_rmsnorm_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_rmsnorm_backward_residual]
     mov rsi, [cu_module]

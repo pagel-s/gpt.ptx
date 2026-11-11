@@ -25060,3 +25060,146 @@ $L_rotary_pair_bwd_scale:
 $L_rotary_pair_bwd_ret:
     ret;
 }
+
+// Preserve the residual tensor and normalize its rounded F32 sum in one launch.
+.visible .entry residual_rmsnorm_f32(
+    .param .u64 A,
+    .param .u64 B,
+    .param .u64 Residual,
+    .param .u64 C_out,
+    .param .u32 R,
+    .param .u32 C,
+    .param .f32 eps
+)
+{
+    .reg .b64 %resptr<4>;
+    .reg .f32 %resval;
+    .reg .pred %pwarp<2>;
+    .reg .b32 %rwarp<2>;
+    .reg .f32 %fwarp;
+    .reg .pred %p<16>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<16>;
+    .shared .align 4 .b8 resrms_smem[1024];
+
+    ld.param.u64 %resptr0, [B];
+    ld.param.u64 %resptr1, [Residual];
+    ld.param.u64 %rd1, [A];
+    ld.param.u64 %rd2, [C_out];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    ld.param.f32 %f1, [eps];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra $L_resrms_ret;
+
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd3, %r6, 4;
+    add.s64 %rd1, %rd1, %rd3;
+    add.s64 %rd2, %rd2, %rd3;
+    add.s64 %resptr0, %resptr0, %rd3;
+    add.s64 %resptr1, %resptr1, %rd3;
+
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r7, %r5;
+$L_resrms_sum_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_resrms_sum_done;
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    add.s64 %resptr2, %resptr0, %rd4;
+    ld.global.f32 %resval, [%resptr2];
+    add.f32 %f3, %f3, %resval;
+    add.s64 %resptr3, %resptr1, %rd4;
+    st.global.f32 [%resptr3], %f3;
+    fma.rn.f32 %f2, %f3, %f3, %f2;
+    add.u32 %r7, %r7, %r4;
+    bra $L_resrms_sum_loop;
+$L_resrms_sum_done:
+
+    mov.u32 %r8, resrms_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f2;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_resrms_reduce:
+    setp.eq.u32 %pwarp0, %r11, 16;
+    @%pwarp0 bra $L_resrms_reduce_warp;
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_resrms_scale;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_resrms_reduce_sync;
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f2, [%r10];
+    ld.shared.f32 %f3, [%r14];
+    add.f32 %f2, %f2, %f3;
+    st.shared.f32 [%r10], %f2;
+$L_resrms_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_resrms_reduce;
+
+// The descending 16,8,4,2,1 tree is identical to the shared path.
+$L_resrms_reduce_warp:
+    setp.ge.u32 %pwarp0, %r5, 32;
+    @%pwarp0 bra $L_resrms_reduce_warp_sync;
+    ld.shared.f32 %f2, [%r10];
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 16, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 8, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 4, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 2, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 1, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    setp.eq.u32 %pwarp1, %r5, 0;
+    @%pwarp1 st.shared.f32 [%r10], %f2;
+$L_resrms_reduce_warp_sync:
+    bar.sync 0;
+    bra $L_resrms_scale;
+
+$L_resrms_scale:
+    ld.shared.f32 %f2, [resrms_smem];
+    cvt.rn.f32.u32 %f3, %r2;
+    div.full.f32 %f2, %f2, %f3;
+    add.f32 %f2, %f2, %f1;
+    sqrt.rn.f32 %f2, %f2;
+    rcp.rn.f32 %f2, %f2;
+
+    mov.u32 %r7, %r5;
+$L_resrms_apply_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_resrms_ret;
+    mul.wide.u32 %rd4, %r7, 4;
+    add.s64 %rd5, %resptr1, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    mul.f32 %f3, %f3, %f2;
+    add.s64 %rd6, %rd2, %rd4;
+    st.global.f32 [%rd6], %f3;
+    add.u32 %r7, %r7, %r4;
+    bra $L_resrms_apply_loop;
+
+$L_resrms_ret:
+    ret;
+}
