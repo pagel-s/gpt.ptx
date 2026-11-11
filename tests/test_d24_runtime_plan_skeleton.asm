@@ -2372,6 +2372,17 @@ section .bss
     probe_out resd PROBE_OUT_VALUES
     microbatch_frontier_seed_host resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
     d_replay_embedding_seed resq 1        ; borrowed from the live replay workspace
+    backward_mlp_preactivation_ptr resq 1 ; read-only FC input for the derivative
+    backward_mlp_res1_ptr resq 1
+    backward_mlp_ln2_ptr resq 1
+    backward_mlp_activated_ptr resq 1
+    backward_attention_ln1_ptr resq 1
+    backward_attention_value_ptr resq 1
+    backward_attention_output_ptr resq 1
+    backward_attention_q_rotary_ptr resq 1
+    backward_attention_k_rotary_ptr resq 1
+    backward_attention_q_projection_ptr resq 1
+    backward_attention_k_projection_ptr resq 1
 %ifdef FUSE_RACE_FORWARD_GRAPH
     frontier_forward_graph resq 1
     frontier_forward_graph_active resq 1
@@ -4235,7 +4246,7 @@ extern adamw_packed_parameter_offset
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [%1]
     mov [kernel_args + 1 * 8], rax
@@ -4251,7 +4262,7 @@ extern adamw_packed_parameter_offset
     cmp qword [forward_projection_frontier_mode], 0
     je %%bwd_b_f32
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [%1]
     mov [kernel_args + 1 * 8], rax
@@ -14756,7 +14767,13 @@ recompute_backward_row:
     je .recompute_cached_gate_ready
     RELOAD_BACKWARD_PARAMETER_BIND 6, 6
 .recompute_cached_gate_ready:
-    COPY_BLOCK_ACTIVATIONS 1
+    ; The backward MLP reads its three retained inputs directly. Only the
+    ; current probability binding needs to be restored here.
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, 10 * RMS_PROBE_BYTES
+    mov [d_attention_probs], rax
     jmp .recompute_forward_done
 .recompute_activation_uncached:
 %endif
@@ -15154,6 +15171,61 @@ run_backward_transition:
 
 run_backward_block:
     sub rsp, 8
+    mov rax, [d_frontier_norm]
+    mov [backward_attention_ln1_ptr], rax
+    mov rax, [BW_ACT5]
+    mov [backward_attention_value_ptr], rax
+    mov rax, [BW_ACT4]
+    mov [backward_attention_output_ptr], rax
+    mov rax, [BW_ACT2]
+    mov [backward_attention_q_rotary_ptr], rax
+    mov rax, [BW_ACT3]
+    mov [backward_attention_k_rotary_ptr], rax
+    mov rax, [BW_ACT2]
+    mov [backward_attention_q_projection_ptr], rax
+    mov rax, [BW_ACT3]
+    mov [backward_attention_k_projection_ptr], rax
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .attention_read_views_ready
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, ACTIVATION_CACHE_BASE_LAYER_BYTES
+    mov [backward_attention_output_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_ln1_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_value_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_q_projection_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_k_projection_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_q_rotary_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_k_rotary_ptr], rax
+.attention_read_views_ready:
+%endif
+    mov rax, [BW_ACT0]
+    mov [backward_mlp_res1_ptr], rax
+    mov rax, [d_frontier_norm]
+    mov [backward_mlp_ln2_ptr], rax
+    mov rax, [BW_ACT2]
+    mov [backward_mlp_activated_ptr], rax
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .mlp_read_views_ready
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    mov [backward_mlp_res1_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_mlp_ln2_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_mlp_activated_ptr], rax
+.mlp_read_views_ready:
+%endif
     ALLOC_ONCE_DEVICE_PTR d_backward_mlp_activation, MLP_PROBE_BYTES
     mov r13, [backward_forward_plan_offset]
     ALLOC_ONCE_DEVICE_PTR d_backward_mlp_weight, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_WEIGHT_BYTE_COUNT * 8]
@@ -15261,7 +15333,7 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_mlp_output_file, probe_out, MLP_PROBE_BYTES
 %endif
 
-    lea rax, [BW_ACT2]
+    lea rax, [backward_mlp_activated_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_res2]
     mov [kernel_args + 1 * 8], rax
@@ -15287,7 +15359,7 @@ run_backward_block:
     ; BW_ACT2 (input) stays f32; backward_b_f32both converts it in-kernel
     ; d_backward_res2 (grad) stays f32; backward_b_f32both converts it in-kernel
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT2]
+    lea rax, [backward_mlp_activated_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_res2]
     mov [kernel_args + 1 * 8], rax
@@ -15360,10 +15432,18 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_mlp_weight_output_file, probe_out, MLP_WEIGHT_SAMPLE_BYTES
 %endif
 
+    ; The derivative only reads the FC preactivation. Borrow the retained
+    ; slice directly instead of copying all four hidden widths into scratch.
+    mov rax, [BW_ACT1]
+    mov [backward_mlp_preactivation_ptr], rax
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_fc_preactivation_uncached
-    RESTORE_BACKWARD_ACTIVATION BW_ACT1, (6 * RMS_PROBE_BYTES), MLP_PROBE_BYTES
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, 6 * RMS_PROBE_BYTES
+    mov [backward_mlp_preactivation_ptr], rax
     jmp .backward_fc_preactivation_ready
 .backward_fc_preactivation_uncached:
 %endif
@@ -15429,7 +15509,7 @@ run_backward_block:
 %endif
     ; Convert d(MLP activation) to d(FC pre-activation) in place.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT1]
+    lea rax, [backward_mlp_preactivation_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 1 * 8], rax
@@ -15585,7 +15665,7 @@ run_backward_block:
 
     ; FC parameter gradient into the generated terminal scratch slot.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_mlp_ln2_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 1 * 8], rax
@@ -15610,7 +15690,7 @@ run_backward_block:
     mov [frontier_proj_weight_count], rax
     ; mlp-fc backward_b inputs stay f32; f32both converts both in-kernel
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_mlp_ln2_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 1 * 8], rax
@@ -15686,7 +15766,7 @@ run_backward_block:
 
     ; Route dLN2 through RMSNorm and add the residual branch gradient.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT0]
+    lea rax, [backward_mlp_res1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -15767,7 +15847,7 @@ run_backward_block:
 %ifdef FUSE_RACE_QKV_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_value_inputs_uncached
-    COPY_CACHED_ACTIVATION_SLICES 1, 3, d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES
+    ; LN1, residual V and attention output remain read-only cached views.
     ; Keep parameter aliases live for the later projection/gate derivatives.
     RELOAD_BACKWARD_PARAMETER_BIND 2, 2
     mov r13, [backward_forward_plan_offset]
@@ -15784,7 +15864,7 @@ run_backward_block:
     add rbx, 7
     lea rax, [frontier_ptrs + rbx * 8]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 2 * 8], rax
@@ -15813,7 +15893,7 @@ run_backward_block:
 
     ; Recompute projected V into physical buffer 5.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 2 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -15877,7 +15957,7 @@ run_backward_block:
     mov rdx, RMS_PROBE_BYTES
     COPY_VALUE_STREAM_SEED_TO_RDI qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16128,7 +16208,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT4]
+    lea rax, [backward_attention_output_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -16150,7 +16230,7 @@ run_backward_block:
     mov [frontier_proj_weight_count], rax
     ; attn-out backward_b inputs stay f32; f32both converts both in-kernel
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT4]
+    lea rax, [backward_attention_output_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -16231,7 +16311,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_backward_attention]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [BW_ACT5]
+    lea rax, [backward_attention_value_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_probs]
     mov [kernel_args + 2 * 8], rax
@@ -16473,12 +16553,12 @@ run_backward_block:
 %ifdef FUSE_RACE_QKV_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_rotary_inputs_uncached
-    COPY_CACHED_ACTIVATION_SLICES 1, 2, BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), BW_ACT3, 0
+    ; These cached Q/K inputs are read-only throughout their derivative.
     jmp .backward_rotary_inputs_ready
 .backward_rotary_inputs_uncached:
 %endif
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 0 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16533,7 +16613,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 1 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16676,7 +16756,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [BW_ACT3]
+    lea rax, [backward_attention_k_rotary_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_q]
     mov [kernel_args + 2 * 8], rax
@@ -16741,7 +16821,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [BW_ACT2]
+    lea rax, [backward_attention_q_rotary_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 2 * 8], rax
@@ -16807,12 +16887,12 @@ run_backward_block:
 %ifdef FUSE_RACE_QKV_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_projection_inputs_uncached
-    COPY_CACHED_ACTIVATION_SLICES 1, 2, BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES), BW_ACT3, 0
+    ; These cached Q/K inputs are read-only throughout their derivative.
     jmp .backward_projection_inputs_ready
 .backward_projection_inputs_uncached:
 %endif
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 0 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16867,7 +16947,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 1 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16925,7 +17005,7 @@ run_backward_block:
 .backward_projection_inputs_ready:
 %endif
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT2]
+    lea rax, [backward_attention_q_projection_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_q]
     mov [kernel_args + 1 * 8], rax
@@ -16946,7 +17026,7 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_SCALE_F32_BITS * 8]
     mov [kernel_args + 9 * 8], rax
 %ifdef FUSE_RACE
-    lea rax, [BW_ACT3]
+    lea rax, [backward_attention_k_projection_ptr]
     mov [kernel_args + 10 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 11 * 8], rax
@@ -16998,7 +17078,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT3]
+    lea rax, [backward_attention_k_projection_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 1 * 8], rax
@@ -17160,7 +17240,7 @@ run_backward_block:
     jne fail
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -17279,7 +17359,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_gate_logits]
     mov [kernel_args + 1 * 8], rax
@@ -17338,7 +17418,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
