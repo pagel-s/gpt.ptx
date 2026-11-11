@@ -3776,11 +3776,16 @@ extern adamw_packed_parameter_offset
     jmp %%bwd_a_done
 %%bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_a_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 3 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -3866,11 +3871,16 @@ extern adamw_packed_parameter_offset
     jmp %%bwd_b_done
 %%bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_PROJECTION_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_b_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 5 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14278,11 +14288,16 @@ run_backward_block:
     jmp .mlpproj_bwd_a_done
 .mlpproj_bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_a_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 3 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14377,11 +14392,16 @@ run_backward_block:
     jmp .mlpproj_bwd_b_done
 .mlpproj_bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_b_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 5 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14597,13 +14617,16 @@ run_backward_block:
     jmp .mlpfc_bwd_a_done
 .mlpfc_bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_a_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 3 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14700,13 +14723,16 @@ run_backward_block:
     jmp .mlpfc_bwd_b_done
 .mlpfc_bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rsi, 15
-    shr rsi, 4
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_DIM * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_b_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 5 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15121,11 +15147,16 @@ run_backward_block:
     jmp .attnout_bwd_a_done
 .attnout_bwd_a_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_a]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_a_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 3 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15217,11 +15248,16 @@ run_backward_block:
     jmp .attnout_bwd_b_done
 .attnout_bwd_b_f32:
 %endif
-    mov rdi, [cu_func_matmul_transb_backward_b]
-    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_MATMUL_GRID_X * 8]
-    mov rdx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
-    add rdx, 15
-    shr rdx, 4
+    ; Preserve scalar FMA order while sharing the backward matrix tiles.
+    mov rdi, [cu_func_matmul_transb_backward_b_tiled64]
+    mov rax, [kernel_args + 4 * 8]
+    mov esi, [rax]
+    add rsi, 63
+    shr rsi, 6
+    mov rax, [kernel_args + 5 * 8]
+    mov edx, [rax]
+    add rdx, 63
+    shr rdx, 6
     mov rcx, 1
     mov r8, 16
     mov r9, 16
