@@ -8,6 +8,10 @@ extern sys_close
 extern sys_print
 
 section .data
+    muon_momentum_bits dd 0x3f59999a
+    muon_beta2_bits dd 0x3f666666
+    muon_weight_decay_bits dd 0x3d23d70a
+    muon_lr_bits dd 0x3ca3d70a
     msg_ok db "Muon tall/wide/square training step completed", 10
     msg_ok_len equ $ - msg_ok
     msg_loaded db "Muon PTX loaded", 10
@@ -18,14 +22,18 @@ section .data
     db 0
 
     momentum_name db "muon_momentum_nesterov_f32", 0
-    row_square_name db "muon_row_square_sum_f32", 0
-    reduce_name db "reduce_sum", 0
+    row_square_name db "muon_row_square_warp_f32", 0
+    reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
-    gram_name db "muon_gram_f32", 0
-    matmul_name db "naive_matmul", 0
+    gram_name db "muon_gram32_f32", 0
+    gram64_name db "muon_gram_wide64_f32", 0
+    gram_tall64_name db "muon_gram_tall64_f32", 0
+    matmul_name db "muon_product32_f32", 0
+    matmul64_name db "muon_product64_f32", 0
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
+    variance_row_name db "muon_factored_variance_row_f32", 0
     variance_update_name db "muon_variance_update_f32", 0
     apply_variance_name db "muon_apply_variance_f32", 0
     cautious_name db "muon_cautious_update_f32", 0
@@ -65,10 +73,14 @@ section .bss
     f_reduce resq 1
     f_normalize resq 1
     f_gram resq 1
+    f_gram64 resq 1
+    f_gram_tall64 resq 1
     f_matmul resq 1
+    f_matmul64 resq 1
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
+    f_variance_row resq 1
     f_variance_update resq 1
     f_apply_variance resq 1
     f_cautious resq 1
@@ -155,59 +167,7 @@ global _start
     WRITE_OUTPUT %1, h_out, %3
 %endmacro
 
-; current, next, a_bits, b_bits, c_bits, M, N, tall
-%macro POLAR_ITER 8
-    SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, 64
-    PUSH_ARG 32, %8
-    PUSH_ARG 24, %7
-    PUSH_ARG 16, %6
-    LAUNCH f_gram, (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), 1, 1, 24
-
-    SET_PTR_ARG 0, 64
-    SET_PTR_ARG 8, 64
-    SET_PTR_ARG 16, 72
-    PUSH_ARG 40, (%8 * %7 + (1 - %8) * %6)
-    PUSH_ARG 32, (%8 * %7 + (1 - %8) * %6)
-    PUSH_ARG 24, (%8 * %7 + (1 - %8) * %6)
-    LAUNCH f_matmul, (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), 1, 1, 24
-
-    SET_PTR_ARG 0, 64
-    SET_PTR_ARG 8, 72
-    SET_PTR_ARG 16, 80
-    mov eax, %5
-    PUSH_ARG 40, rax
-    mov eax, %4
-    PUSH_ARG 32, rax
-    PUSH_ARG 24, ((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6))
-    LAUNCH f_combine, (((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6) + 63) / 64), 1, 64, 1, 24
-
-%if %8 = 1
-    SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, 80
-    SET_PTR_ARG 16, 88
-    PUSH_ARG 40, %7
-    PUSH_ARG 32, %7
-    PUSH_ARG 24, %6
-    LAUNCH f_matmul, %7, %6, 1, 1, 24
-%else
-    SET_PTR_ARG 0, 80
-    SET_PTR_ARG 8, %1
-    SET_PTR_ARG 16, 88
-    PUSH_ARG 40, %7
-    PUSH_ARG 32, %6
-    PUSH_ARG 24, %6
-    LAUNCH f_matmul, %7, %6, 1, 1, 24
-%endif
-
-    SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, 88
-    SET_PTR_ARG 16, %2
-    mov eax, %3
-    PUSH_ARG 32, rax
-    PUSH_ARG 24, (%6 * %7)
-    LAUNCH f_polar_update, ((%6 * %7 + 63) / 64), 1, 64, 1, 16
-%endmacro
+%include "muon.inc"
 
 ; M, N, polar_tall, variance_tall, param, grad, momentum, second, outputs...
 %macro RUN_CASE 12
@@ -228,77 +188,7 @@ global _start
     ALLOC_EMPTY 112, 4
     ALLOC_EMPTY 120, 4
 
-    SET_PTR_ARG 0, 8
-    SET_PTR_ARG 8, 16
-    SET_PTR_ARG 16, 32
-    mov eax, 0x3f59999a
-    PUSH_ARG 32, rax
-    PUSH_ARG 24, (%1 * %2)
-    LAUNCH f_momentum, ((%1 * %2 + 63) / 64), 1, 64, 1, 16
-
-    SET_PTR_ARG 0, 32
-    SET_PTR_ARG 8, 48
-    PUSH_ARG 24, %2
-    PUSH_ARG 16, %1
-    LAUNCH f_row_square, %1, 1, 1, 1, 16
-    SET_PTR_ARG 0, 48
-    SET_PTR_ARG 8, 56
-    PUSH_ARG 24, %1
-    PUSH_ARG 16, 1
-    LAUNCH f_reduce, 1, 1, 1, 1, 16
-    SET_PTR_ARG 0, 32
-    SET_PTR_ARG 8, 56
-    SET_PTR_ARG 16, 32
-    PUSH_ARG 24, (%1 * %2)
-    LAUNCH f_normalize, ((%1 * %2 + 63) / 64), 1, 64, 1, 8
-
-    POLAR_ITER 32, 40, 0x4102813f, 0xc1b3ddc9, 0x417e0f71, %1, %2, %3
-    POLAR_ITER 40, 32, 0x40815faf, 0xc033c54e, 0x3f00012b, %1, %2, %3
-    POLAR_ITER 32, 40, 0x40791116, 0xc0317061, 0x3f018d77, %1, %2, %3
-    POLAR_ITER 40, 32, 0x405249ca, 0xc0178f6f, 0x3eedd1aa, %1, %2, %3
-    POLAR_ITER 32, 40, 0x40162dbc, 0xbfdada2a, 0x3ed8b253, %1, %2, %3
-
-    SET_PTR_ARG 0, 40
-    SET_PTR_ARG 8, 96
-    PUSH_ARG 32, %4
-    PUSH_ARG 24, %2
-    PUSH_ARG 16, %1
-    LAUNCH f_variance, (%4 * %1 + (1 - %4) * %2), 1, 1, 1, 24
-    SET_PTR_ARG 0, 96
-    SET_PTR_ARG 8, 112
-    PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
-    PUSH_ARG 16, 1
-    LAUNCH f_reduce, 1, 1, 1, 1, 16
-    SET_PTR_ARG 0, 96
-    SET_PTR_ARG 8, 24
-    SET_PTR_ARG 16, 104
-    mov eax, 0x3f666666
-    PUSH_ARG 40, rax
-    PUSH_ARG 32, (%4 * %2 + (1 - %4) * %1)
-    PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
-    LAUNCH f_variance_update, (((%4 * %1 + (1 - %4) * %2) + 63) / 64), 1, 64, 1, 24
-    SET_PTR_ARG 0, 104
-    SET_PTR_ARG 8, 120
-    PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
-    PUSH_ARG 16, 1
-    LAUNCH f_reduce, 1, 1, 1, 1, 16
-    SET_PTR_ARG 0, 40
-    SET_PTR_ARG 8, 24
-    SET_PTR_ARG 16, 112
-    SET_PTR_ARG 24, 120
-    PUSH_ARG 56, (%4 * %2 + (1 - %4) * %1)
-    PUSH_ARG 48, %4
-    PUSH_ARG 40, %2
-    PUSH_ARG 32, %1
-    LAUNCH f_apply_variance, ((%1 * %2 + 63) / 64), 1, 64, 1, 32
-    SET_PTR_ARG 0, 0
-    SET_PTR_ARG 8, 40
-    mov eax, 0x3d23d70a
-    PUSH_ARG 32, rax
-    mov eax, 0x3ca3d70a
-    PUSH_ARG 24, rax
-    PUSH_ARG 16, (%1 * %2)
-    LAUNCH f_cautious, ((%1 * %2 + 63) / 64), 1, 64, 1, 24
+    MUON_RUN_STEP %1, %2, %3, %4
 
     DUMP_DEV %9, 0, (%1 * %2 * 4)
     DUMP_DEV %10, 16, (%1 * %2 * 4)
@@ -335,10 +225,14 @@ _start:
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
+    GET_FUNC f_gram64, gram64_name
+    GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
+    GET_FUNC f_matmul64, matmul64_name
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name
+    GET_FUNC f_variance_row, variance_row_name
     GET_FUNC f_variance_update, variance_update_name
     GET_FUNC f_apply_variance, apply_variance_name
     GET_FUNC f_cautious, cautious_name

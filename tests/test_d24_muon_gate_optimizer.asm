@@ -110,14 +110,18 @@ section .data
     db 0
 
     momentum_name db "muon_momentum_nesterov_f32", 0
-    row_square_name db "muon_row_square_sum_f32", 0
-    reduce_name db "reduce_sum", 0
+    row_square_name db "muon_row_square_warp_f32", 0
+    reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
-    gram_name db "muon_gram_tiled_f32", 0
-    matmul_name db "tiled_matmul_f32", 0
+    gram_name db "muon_gram32_f32", 0
+    gram64_name db "muon_gram_wide64_f32", 0
+    gram_tall64_name db "muon_gram_tall64_f32", 0
+    matmul_name db "muon_product32_f32", 0
+    matmul64_name db "muon_product64_f32", 0
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
+    variance_row_name db "muon_factored_variance_row_f32", 0
     variance_update_name db "muon_variance_update_f32", 0
     apply_variance_name db "muon_apply_variance_f32", 0
     cautious_name db "muon_cautious_update_f32", 0
@@ -157,10 +161,14 @@ section .bss
     f_reduce resq 1
     f_normalize resq 1
     f_gram resq 1
+    f_gram64 resq 1
+    f_gram_tall64 resq 1
     f_matmul resq 1
+    f_matmul64 resq 1
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
+    f_variance_row resq 1
     f_variance_update resq 1
     f_apply_variance resq 1
     f_cautious resq 1
@@ -289,7 +297,9 @@ global _start
     call cuda_launch_kernel
     add rsp, 40
     add rsp, %6
+%ifndef FUSE_MUON
     call cuda_ctx_synchronize
+%endif
 %endmacro
 
 %macro WRITE_OUTPUT 3
@@ -452,10 +462,14 @@ _start:
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
+    GET_FUNC f_gram64, gram64_name
+    GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
+    GET_FUNC f_matmul64, matmul64_name
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name
+    GET_FUNC f_variance_row, variance_row_name
     GET_FUNC f_variance_update, variance_update_name
     GET_FUNC f_apply_variance, apply_variance_name
     GET_FUNC f_cautious, cautious_name
