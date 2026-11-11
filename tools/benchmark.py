@@ -114,6 +114,8 @@ class Prepared:
             shape = tuple(map(int, plan[10:12]))
             label = f"layer{layer}." + ("q", "k", "v", "attn_out", "mlp_fc", "mlp_proj", "ve_gate")[stage]
             self.weights.append(Weight(label, read_f32(source, row[8], count_values, shape), "muon", int(plan[12]), plan, (layer, stage)))
+        require(len({weight.key for weight in self.weights}) == len(self.weights), "duplicate parameter key")
+        require(sum(weight.values.size for weight in self.weights) == int(self.meta["total_params"]), "incomplete parameter set")
 
 
 def _torch_model(torch, prepared, device="cuda"):
