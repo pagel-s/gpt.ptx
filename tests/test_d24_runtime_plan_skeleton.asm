@@ -36,10 +36,11 @@ extern print_uint
 %endmacro
 
 ; Sparse score/dP tiles are safe only when their next consumer is the masked
-; masked F32 register softmax. General, BF16, diagnostic and block-diagonal paths keep
+; F32 register softmax. General, BF16, diagnostic and block-diagonal paths keep
 ; their complete output buffers. The full matrix indexing is unchanged.
 %macro SELECT_WINDOW_SCORE_TILES 1
 %ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
 %ifndef D24_BF16_ACT
 %ifndef D24_BLOCK_DIAG
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 128
@@ -55,6 +56,7 @@ extern print_uint
     cmova rsi, rax
     mov rdi, [cu_func_%1]
 %%done:
+%endif
 %endif
 %endif
 %endif
@@ -4837,6 +4839,7 @@ extern adamw_packed_parameter_offset
     cmp qword [%1], 128
     jbe %%group_short
 %ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
 %ifndef D24_BLOCK_DIAG
     cmp rdi, [cu_func_softmax]
     jne %%medium_backward
@@ -4846,6 +4849,7 @@ extern adamw_packed_parameter_offset
     cmp rdi, [cu_func_softmax_backward_mask]
     jne %%done
     mov rdi, [cu_func_softmax_backward_window_register]
+%endif
 %endif
 %endif
     jmp %%done
@@ -4859,10 +4863,12 @@ extern adamw_packed_parameter_offset
 %endif
 %endmacro
 
-; Only frontier attention and its backward use windowed tiled consumers.
+; Only F32 frontier attention and its backward use 32-row tiled consumers.
+; BF16 MMA consumers stage 64-row tiles and require full softmax outputs.
 ; Startup scalar attention/probes retain their complete probability matrices.
 %macro SELECT_WINDOW_SOFTMAX_STORES 0
 %ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
 %ifndef D24_BF16_ACT
 %ifndef D24_BLOCK_DIAG
     cmp rdi, [cu_func_softmax_long_register]
@@ -4874,6 +4880,7 @@ extern adamw_packed_parameter_offset
     jne %%done
     mov rdi, [cu_func_softmax_backward_window_stores]
 %%done:
+%endif
 %endif
 %endif
 %endif
