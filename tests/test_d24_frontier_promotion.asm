@@ -118,7 +118,9 @@ section .bss
     row_buf resq STREAM_FIELDS
 
     in_source_fd resq 1
+    in_source_bytes resq 1
     muon_ckpt_fd resq 1
+    muon_ckpt_bytes resq 1
     out_source_fd resq 1
     out_stream_fd resq 1
     adamw_ckpt_fd resq 1
@@ -386,9 +388,15 @@ _start:
     mov rdi, MANIFEST_ENTRY(0)
     call open_ro
     mov [in_source_fd], rax
+    mov rdi, rax
+    call file_size
+    mov [in_source_bytes], rax
     mov rdi, MANIFEST_ENTRY(3)
     call open_ro
     mov [muon_ckpt_fd], rax
+    mov rdi, rax
+    call file_size
+    mov [muon_ckpt_bytes], rax
     mov rdi, MANIFEST_ENTRY(1)
     mov rsi, STREAM_ROW_BYTES
     call map_plan_table
@@ -413,17 +421,58 @@ _start:
     imul r13, STREAM_ROW_BYTES
     add r13, [stream_ptr]
     mov rax, [r13 + STREAM_PROBE_VALUES * 8]
+    test rax, rax
+    jle fail
+    mov rdx, rax
+    shr rdx, 61             ; count * sizeof(f32) must fit a signed offset
+    jnz fail
     shl rax, 2
     cmp rax, [r13 + STREAM_PROBE_BYTE_COUNT * 8]
     jne fail
+    mov rdx, [r13 + STREAM_SOURCE_BYTE_OFFSET * 8]
+    test rdx, rdx
+    js fail
+    test dl, 3
+    jnz fail
+    add rdx, rax
+    jo fail
+    cmp rdx, [in_source_bytes]
+    ja fail
     mov rax, [r13 + STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    test rax, rax
+    js fail
+    test al, 3
+    jnz fail
     add rax, [r13 + STREAM_PROBE_BYTE_COUNT * 8]
+    jo fail
+    cmp rax, [muon_ckpt_bytes]
+    ja fail
     cmp rax, [required_bytes]
     jle .extent_kept
     mov [required_bytes], rax
 .extent_kept:
+    ; Distinct matrices must not alias even partially in the promoted file.
+    ; All earlier rows have validated, positive, non-overflowing extents.
+    mov rbx, [r13 + STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    xor r14, r14
+.extent_scan:
+    cmp r14, r12
+    jge .extent_checked
+    mov rdx, r14
+    imul rdx, STREAM_ROW_BYTES
+    add rdx, [stream_ptr]
+    mov rcx, [rdx + STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    cmp rcx, rax
+    jae .extent_next
+    add rcx, [rdx + STREAM_PROBE_BYTE_COUNT * 8]
+    cmp rbx, rcx
+    jb fail
+.extent_next:
+    inc r14
+    jmp .extent_scan
+.extent_checked:
     ; the stream row's topology must map to exactly one Muon row with the
-    ; same parameter count
+    ; same parameter count and checkpoint destination
     mov rbx, [r13 + STREAM_TOPOLOGY_ROW * 8]
     mov r15, -1
     xor r14, r14
@@ -446,6 +495,9 @@ _start:
     je fail
     mov rax, [r13 + STREAM_PROBE_VALUES * 8]
     cmp rax, [r15 + MUON_PARAMETER_COUNT * 8]
+    jne fail
+    mov rax, [r13 + STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    cmp rax, [r15 + MUON_UPDATED_BYTE_OFFSET * 8]
     jne fail
     inc r12
     jmp .stream_check_loop
