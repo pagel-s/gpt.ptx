@@ -3075,6 +3075,20 @@ extern adamw_packed_parameter_offset
 %%done:
 %endmacro
 
+%macro ADVANCE_BACKWARD_TRANSITION 0
+%ifdef FUSE_RACE
+    mov rax, [d_backward_res2]
+    mov rbx, [d_backward_transition_res2]
+    mov [d_backward_res2], rbx
+    mov [d_backward_transition_res2], rax
+%else
+    FREE_DEVICE_PTR d_backward_res2
+    mov rax, [d_backward_transition_res2]
+    mov [d_backward_res2], rax
+    mov qword [d_backward_transition_res2], 0
+%endif
+%endmacro
+
 %ifdef FUSE_KLOOP
 ; Zero an f32 accumulator buffer (%1 = label, %2 = value count) so each outer
 ; training step re-accumulates the AdamW-side gradient means from scratch.
@@ -14150,21 +14164,9 @@ replay_backward_prefix:
 
 run_backward_transition:
     sub rsp, 8
-    lea rdi, [d_backward_transition_res2]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_res2], 0
-    je fail
-    lea rdi, [d_backward_transition_x0]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_x0], 0
-    je fail
-    lea rdi, [d_backward_transition_scalars]
-    mov rsi, 8
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_scalars], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
 
     mov r13, [backward_transition_predecessor]
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -16674,21 +16676,9 @@ run_backward_block:
 
 backward_block_complete:
     ; Reverse the layer-22 to layer-23 residual/x0 transition.
-    lea rdi, [d_backward_transition_res2]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_res2], 0
-    je fail
-    lea rdi, [d_backward_transition_x0]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_x0], 0
-    je fail
-    lea rdi, [d_backward_transition_scalars]
-    mov rsi, 8
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_scalars], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
 
     mov r13, (FORWARD_RESIDENCY_ROWS - 2) * LAYER_FORWARD_PLAN_ROW_BYTES
     lea rax, [d_backward_ln1]
@@ -16858,12 +16848,8 @@ backward_block_complete:
     SET_BACKWARD_ROW FORWARD_RESIDENCY_ROWS - 2
     call recompute_backward_row
 
-    mov rdi, [d_backward_transition_scalars]
-    call cuda_mem_free
-    mov qword [d_backward_transition_scalars], 0
-    mov rdi, [d_backward_transition_x0]
-    call cuda_mem_free
-    mov qword [d_backward_transition_x0], 0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_scalars
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_x0
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln1
 
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_weight
@@ -16883,16 +16869,13 @@ backward_block_complete:
 %ifndef FUSE_RACE
     inc qword [summary_buf + 1080 * 8]
 %endif
-    mov rdi, [d_backward_res2]
-    call cuda_mem_free
-    mov qword [d_backward_res2], 0
+    ; The next transition can overwrite the old incoming gradient after this
+    ; block's kernels. Null-stream ordering makes the two buffers reusable.
+    ADVANCE_BACKWARD_TRANSITION
     inc qword [summary_buf + 1080 * 8]
 
     ; Consume the transition gradient as row 22's dRes2 and execute the same
     ; complete-block implementation with diagnostics suppressed.
-    mov rax, [d_backward_transition_res2]
-    mov [d_backward_res2], rax
-    mov qword [d_backward_transition_res2], 0
     cld
     lea rsi, [summary_buf]
     lea rdi, [backward_summary_backup]
@@ -16956,13 +16939,9 @@ backward_block_complete:
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln2
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_weight
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_activation
-    FREE_DEVICE_PTR d_backward_res2
-
-    mov rax, [d_backward_transition_res2]
-    mov [d_backward_res2], rax
-    mov qword [d_backward_transition_res2], 0
-    FREE_DEVICE_PTR d_backward_transition_x0
-    FREE_DEVICE_PTR d_backward_transition_scalars
+    ADVANCE_BACKWARD_TRANSITION
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_x0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_scalars
 
     mov r12, [backward_transition_predecessor]
     SET_BACKWARD_ROW r12
@@ -17143,6 +17122,9 @@ backward_block_complete:
     ; RACE builds keep row-local backward scratch resident across the step's
     ; microsteps to avoid thousands of alloc/free calls, but release it before
     ; reduce/optimizer handoff so peak optimizer memory stays unchanged.
+    FREE_DEVICE_PTR_IF_RACE d_backward_transition_res2
+    FREE_DEVICE_PTR_IF_RACE d_backward_transition_x0
+    FREE_DEVICE_PTR_IF_RACE d_backward_transition_scalars
     FREE_DEVICE_PTR_IF_RACE d_backward_value_stream
     FREE_DEVICE_PTR_IF_RACE d_backward_gate_weight
     FREE_DEVICE_PTR_IF_RACE d_backward_gate_ln1
