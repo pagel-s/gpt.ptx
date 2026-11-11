@@ -71,6 +71,15 @@ dimensions, shard input, schedules and sampling. Generation writes completion
 bytes to stdout. Incremental KV decode handles requests that fit the cache,
 and replay slides the context for longer requests.
 
+For the 8-layer, width-256 model, set `profile=custom` and use this build command
+before the same training, promotion and generation commands:
+
+```bash
+profile=custom
+MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
+  bash build/build_train.sh "$profile" "$steps"
+```
+
 ## Training performance
 
 <!-- Measured training results and docs/training-performance.svg go here. -->

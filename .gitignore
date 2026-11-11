@@ -3,6 +3,9 @@ __pycache__/
 *.py[cod]
 .venv/
 
+# Local datasets, prompts and generated text.
+data/
+
 # Compiled artifacts: assembled objects, linked executables, generated asm.
 # build/ keeps only shell build scripts in git; everything else is generated.
 *.o
