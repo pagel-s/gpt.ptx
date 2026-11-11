@@ -14,9 +14,15 @@ extern print_uint
 ; Correctness dims sit off the 16/32 tile boundaries with short staging and
 ; reduction tails. BM/BK/BN override the subsequent benchmark shape.
 
+%ifndef MM
 %define MM 37
+%endif
+%ifndef KK
 %define KK 45
+%endif
+%ifndef NN
 %define NN 70
+%endif
 %define DC_BYTES (MM * NN * 4)
 %define B_BYTES  (NN * KK * 4)
 %define A_BYTES  (MM * KK * 4)
