@@ -17,6 +17,7 @@ HELP
 fi
 (( $# <= 1 )) || { echo 'see --help' >&2; exit 2; }
 origin=$PWD
+git diff --quiet && git diff --cached --quiet || { echo 'commit tracked source changes before recording a benchmark revision' >&2; exit 2; }
 python=${BENCHMARK_PYTHON:-$origin/.venv/bin/python}
 [[ $python == /* ]] || python=$origin/$python
 [[ -x $python ]] || { echo 'set BENCHMARK_PYTHON to the benchmark environment executable' >&2; exit 2; }
@@ -55,6 +56,8 @@ unset D24_DATASET_TOKENS D24_BOUNDED_TOKEN_ROWS_OVERRIDE D24_DEVICE_BATCH_SIZE_O
 export D24_FORWARD_BF16=0 D24_FRONTIER_BF16=0 D24_BF16_ACT=0 D24_BLOCK_DIAG=0 INIT_SEED=42
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv > "$output/hardware.csv"
 printf 'revision=%s\nworkspace=%s\n' "$revision" "$workspace" > "$output/run.txt"
+lscpu > "$output/cpu.txt"
+uname -a > "$output/system.txt"
 bash build/build_tokens.sh > "$output/logs/tokens.log" 2>&1
 pattern=('\307' '\121' '\351' '\052' '\307' '\263' '\121' '\015' '\351' '\263' '\052')
 for ((i=0; i<context; i++)); do printf '%b' "${pattern[i % ${#pattern[@]}]}"; done > "$output/corpus.bin"
