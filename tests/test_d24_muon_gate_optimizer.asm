@@ -117,7 +117,7 @@ section .data
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
-    matmul64_name db "muon_product64_f32", 0
+    matmul64_name db "muon_product64x32_f32", 0
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
