@@ -70,7 +70,7 @@ for profile in native_byte_small native_byte_medium; do
   rm -f "$receipt" "$adamw" "$muon" "$cursor" "${cursor}.tmp"
   trace_runtime "$profile.train" env D24_DATALOADER_INIT_CURSOR="$initial" D24_DATALOADER_STRIDE="$stride" \
     bash build/run_native_train.sh "$profile" "report/$profile.shard1.bin" "report/$profile.shard2.bin"
-  [[ $(grep -Ec "execve\(\"\./build/native_train_${profile}\".*= 0" "report/$profile.train.execve") == 1 ]] || { echo 'training must execute exactly one native ELF' >&2; exit 1; }
+  [[ $(grep -Ec "execve\(\"([^\"]*/)?build/native_train_${profile}\".*= 0" "report/$profile.train.execve") == 1 ]] || { echo 'training must execute exactly one native ELF' >&2; exit 1; }
   awk '$1=="KLOOP_STEP_CE_x1e6" {if(NF!=2 || $2!~/^[0-9]+$/ || $2>1e12) exit 1; n++; sum+=$2} END {if(n!=3) exit 1; printf "mean_native_train_ce=%.9g\n",sum/n/1e6}' "report/$profile.train.log"
   [[ -s $adamw && -s $muon && $(stat -c %s "$receipt") == 312 && $(dd if="$receipt" bs=1 count=8 status=none) == BMCNAT01 && $(qword "$receipt" 8) == 3 ]] || { echo 'missing/faulty fresh checkpoints or receipt' >&2; exit 1; }
   cmp -s <(dd if="$receipt" bs=1 skip=16 count=256 status=none) <(printf '%s' "$profile"; head -c "$((256-${#profile}))" /dev/zero)
@@ -90,7 +90,7 @@ for profile in native_byte_small native_byte_medium; do
   for mode in decode replay; do
     trace_runtime "$profile.$mode" env NATIVE_GENERATION_MODE="$mode" \
       bash build/run_native_generate.sh "$profile" "report/$profile.prompt.bin" 4 verified3
-    [[ $(grep -Ec "execve\(\"\./build/native_train_${profile}\".*= 0" "report/$profile.$mode.execve") == 1 ]] || { echo 'generation must execute exactly one native ELF' >&2; exit 1; }
+    [[ $(grep -Ec "execve\(\"([^\"]*/)?build/native_train_${profile}\".*= 0" "report/$profile.$mode.execve") == 1 ]] || { echo 'generation must execute exactly one native ELF' >&2; exit 1; }
     [[ $(wc -c <"report/$profile.$mode.stdout") == 4 ]] || { echo 'generation did not emit four raw bytes' >&2; exit 1; }
     cp "${base}_generated_tokens_i64.bin" "report/$profile.$mode.tokens.bin"
     cp "${base}_generation_logits_f32.bin" "report/$profile.$mode.logits.bin"

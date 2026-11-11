@@ -3365,6 +3365,12 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 %macro COPY_INTERLAYER_X0_SEED_TO_RDI 0
+%ifdef NATIVE_EMBEDDINGS
+    ; Every residual blend and backward recomputation uses this window's
+    ; original token embeddings, not the diagnostic positional x0 fixture.
+    mov rsi, [microbatch_frontier_seed_host]
+    call cuda_memcpy_htod
+%else
 %ifdef FUSE_RACE
     mov rsi, [d_interlayer_x0_seed]
     test rsi, rsi
@@ -3373,6 +3379,7 @@ extern adamw_packed_parameter_offset
 %else
     lea rsi, [interlayer_x0_seed_in]
     call cuda_memcpy_htod
+%endif
 %endif
 %endmacro
 
