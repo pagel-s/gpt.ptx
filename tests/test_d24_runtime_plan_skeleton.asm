@@ -1242,6 +1242,8 @@ section .data
     value_residual_kernel_name db "value_embed_residual_probe", 0
     rmsnorm_kernel_name db "rmsnorm_f32", 0
     rotary_qk_kernel_name db "rotary_qk_rmsnorm_f32", 0
+    rotary_qk_pair_kernel_name db "rotary_qk_rmsnorm_pair_f32", 0
+    rotary_qk_backward_pair_kernel_name db "rotary_qk_rmsnorm_backward_pair_f32", 0
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
     attention_scores_kernel_name db "attention_scores_f32", 0
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled", 0
@@ -2039,6 +2041,8 @@ section .bss
     cu_func_rmsnorm resq 1
     cu_func_rotary_qk resq 1
     cu_func_rotary_qk_backward resq 1
+    cu_func_rotary_qk_pair resq 1
+    cu_func_rotary_qk_backward_pair resq 1
     cu_func_attention_scores resq 1
     cu_func_attention_scores_tiled resq 1
     cu_func_attention_scores_mma resq 1
@@ -4149,6 +4153,11 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 %macro RUN_FORWARD_ROTARY 3
+%ifdef FUSE_RACE
+%if %2 == 1
+    jmp %%rotary_post_launch
+%endif
+%endif
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -4176,9 +4185,20 @@ extern adamw_packed_parameter_offset
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_SCALE_F32_BITS * 8]
     mov [kernel_args + 7 * 8], rax
 
+%ifdef FUSE_RACE
+    mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
+    lea rax, [d_ptrs + r10]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_rotary_qk_pair]
+%else
     mov rdi, [cu_func_rotary_qk]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_GRID_BLOCKS * 8]
+%ifdef FUSE_RACE
+    mov rdx, 2
+%else
     mov rdx, 1
+%endif
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_THREAD_COUNT * 8]
     mov r9, 1
@@ -4191,6 +4211,7 @@ extern adamw_packed_parameter_offset
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%%rotary_post_launch:
 
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -6761,6 +6782,14 @@ _start:
     lea rdi, [cu_func_rotary_qk]
     mov rsi, [cu_module]
     lea rdx, [rotary_qk_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_rotary_qk_pair]
+    mov rsi, [cu_module]
+    lea rdx, [rotary_qk_pair_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_rotary_qk_backward_pair]
+    mov rsi, [cu_module]
+    lea rdx, [rotary_qk_backward_pair_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_rotary_qk_backward]
     mov rsi, [cu_module]
@@ -15651,9 +15680,19 @@ run_backward_block:
     mov [kernel_args + 6 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_SCALE_F32_BITS * 8]
     mov [kernel_args + 7 * 8], rax
+%ifdef FUSE_RACE
+    lea rax, [BW_ACT3]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_rotary_qk_pair]
+%else
     mov rdi, [cu_func_rotary_qk]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_GRID_BLOCKS * 8]
+%ifdef FUSE_RACE
+    mov rdx, 2
+%else
     mov rdx, 1
+%endif
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_THREAD_COUNT * 8]
     mov r9, 1
@@ -15666,6 +15705,8 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
+
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [BW_ACT3]
@@ -15699,6 +15740,8 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+
+%endif
 
     ALLOC_ONCE_DEVICE_PTR d_backward_q, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_k, RMS_PROBE_BYTES
@@ -15963,9 +16006,22 @@ run_backward_block:
     mov [kernel_args + 8 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_SCALE_F32_BITS * 8]
     mov [kernel_args + 9 * 8], rax
+%ifdef FUSE_RACE
+    lea rax, [BW_ACT3]
+    mov [kernel_args + 10 * 8], rax
+    lea rax, [d_backward_k]
+    mov [kernel_args + 11 * 8], rax
+    mov [kernel_args + 12 * 8], rax
+    mov rdi, [cu_func_rotary_qk_backward_pair]
+%else
     mov rdi, [cu_func_rotary_qk_backward]
+%endif
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_GRID_BLOCKS * 8]
+%ifdef FUSE_RACE
+    mov rdx, 2
+%else
     mov rdx, 1
+%endif
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_THREAD_COUNT * 8]
     mov r9, 1
@@ -15978,6 +16034,8 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifndef FUSE_RACE
+
 %ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_q]
@@ -16056,6 +16114,8 @@ run_backward_block:
     mov [summary_buf + 1139 * 8], rbx
     mov qword [summary_buf + 1140 * 8], 1
     WRITE_OUTPUT frontier_backward_k_projection_output_file, probe_out, RMS_PROBE_BYTES
+%endif
+
 %endif
 
     ; Route Q/K/V projection gradients through one reusable parameter scratch.

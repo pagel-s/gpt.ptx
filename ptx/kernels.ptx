@@ -24674,3 +24674,389 @@ $L_smbm_out_loop:
 $L_smbm_ret:
     ret;
 }
+
+// Two independent Q/K arrays share one launch, with the original per-head math.
+.visible .entry rotary_qk_rmsnorm_pair_f32(
+    .param .u64 X,
+    .param .u64 Cos,
+    .param .u64 Sin,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .f32 Eps,
+    .param .f32 Scale,
+    .param .u64 X2
+)
+{
+    .reg .pred %pairp;
+    .reg .u32 %pairy;
+    .reg .pred %pwarp<2>;
+    .reg .b32 %rwarp<2>;
+    .reg .f32 %fwarp;
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<24>;
+    .shared .align 4 .b8 rotary_values[1024];
+    .shared .align 4 .b8 rotary_sums[1024];
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [Cos];
+    ld.param.u64 %rd3, [Sin];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.f32 %f1, [Eps];
+    ld.param.f32 %f2, [Scale];
+
+    mov.u32 %pairy, %ctaid.y;
+    setp.ne.u32 %pairp, %pairy, 0;
+    @%pairp ld.param.u64 %rd1, [X2];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r4, %r7;
+    @%p1 bra $L_rotary_pair_qk_ret;
+    setp.ge.u32 %p2, %r6, %r3;
+    @%p2 bra $L_rotary_pair_qk_ret;
+
+    div.u32 %r8, %r4, %r2;
+    rem.u32 %r9, %r4, %r2;
+    shr.u32 %r10, %r3, 1;
+    setp.lt.u32 %p3, %r6, %r10;
+    selp.u32 %r11, %r6, 0, %p3;
+    @!%p3 sub.u32 %r11, %r6, %r10;
+
+    mul.lo.u32 %r12, %r8, %r2;
+    add.u32 %r12, %r12, %r9;
+    mul.lo.u32 %r12, %r12, %r3;
+    add.u32 %r13, %r12, %r11;
+    add.u32 %r14, %r13, %r10;
+
+    mul.wide.u32 %rd4, %r13, 4;
+    mul.wide.u32 %rd5, %r14, 4;
+    add.s64 %rd6, %rd1, %rd4;
+    add.s64 %rd7, %rd1, %rd5;
+    ld.global.f32 %f3, [%rd6];
+    ld.global.f32 %f4, [%rd7];
+
+    mul.lo.u32 %r15, %r8, %r10;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd8, %r15, 4;
+    add.s64 %rd9, %rd2, %rd8;
+    add.s64 %rd10, %rd3, %rd8;
+    ld.global.f32 %f5, [%rd9];
+    ld.global.f32 %f6, [%rd10];
+
+    @%p3 mul.f32 %f8, %f4, %f6;
+    @%p3 fma.rn.f32 %f7, %f3, %f5, %f8;
+    @!%p3 mul.f32 %f8, %f4, %f5;
+    @!%p3 neg.f32 %f9, %f3;
+    @!%p3 fma.rn.f32 %f7, %f9, %f6, %f8;
+
+    mov.u32 %r16, rotary_values;
+    mov.u32 %r17, rotary_sums;
+    mul.lo.u32 %r18, %r6, 4;
+    add.u32 %r19, %r16, %r18;
+    add.u32 %r20, %r17, %r18;
+    st.shared.f32 [%r19], %f7;
+    mul.f32 %f10, %f7, %f7;
+    st.shared.f32 [%r20], %f10;
+    bar.sync 0;
+
+    shr.u32 %r21, %r5, 1;
+$L_rotary_pair_qk_reduce:
+    setp.eq.u32 %pwarp0, %r21, 16;
+    @%pwarp0 bra $L_rotary_pair_qk_reduce_warp;
+    setp.eq.u32 %p4, %r21, 0;
+    @%p4 bra $L_rotary_pair_qk_scale;
+    setp.ge.u32 %p5, %r6, %r21;
+    @%p5 bra $L_rotary_pair_qk_reduce_sync;
+    add.u32 %r22, %r6, %r21;
+    mul.lo.u32 %r23, %r22, 4;
+    add.u32 %r24, %r17, %r23;
+    ld.shared.f32 %f10, [%r20];
+    ld.shared.f32 %f11, [%r24];
+    add.f32 %f10, %f10, %f11;
+    st.shared.f32 [%r20], %f10;
+$L_rotary_pair_qk_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r21, %r21, 1;
+    bra $L_rotary_pair_qk_reduce;
+
+// The descending 16,8,4,2,1 tree is identical to the shared path.
+$L_rotary_pair_qk_reduce_warp:
+    setp.ge.u32 %pwarp0, %r6, 32;
+    @%pwarp0 bra $L_rotary_pair_qk_reduce_warp_sync;
+    ld.shared.f32 %f10, [%r20];
+    mov.b32 %rwarp0, %f10;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 16, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f10, %f10, %fwarp;
+    mov.b32 %rwarp0, %f10;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 8, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f10, %f10, %fwarp;
+    mov.b32 %rwarp0, %f10;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 4, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f10, %f10, %fwarp;
+    mov.b32 %rwarp0, %f10;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 2, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f10, %f10, %fwarp;
+    mov.b32 %rwarp0, %f10;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 1, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f10, %f10, %fwarp;
+    setp.eq.u32 %pwarp1, %r6, 0;
+    @%pwarp1 st.shared.f32 [%r20], %f10;
+$L_rotary_pair_qk_reduce_warp_sync:
+    bar.sync 0;
+    bra $L_rotary_pair_qk_scale;
+
+$L_rotary_pair_qk_scale:
+    ld.shared.f32 %f10, [rotary_sums];
+    cvt.rn.f32.u32 %f11, %r3;
+    div.full.f32 %f10, %f10, %f11;
+    add.f32 %f10, %f10, %f1;
+    sqrt.rn.f32 %f10, %f10;
+    rcp.rn.f32 %f10, %f10;
+    mul.f32 %f10, %f10, %f2;
+    ld.shared.f32 %f7, [%r19];
+    mul.f32 %f7, %f7, %f10;
+
+    add.u32 %r25, %r12, %r6;
+    mul.wide.u32 %rd11, %r25, 4;
+    add.s64 %rd12, %rd1, %rd11;
+    st.global.f32 [%rd12], %f7;
+
+$L_rotary_pair_qk_ret:
+    ret;
+}
+
+// Two independent Q/K arrays share one launch, with the original per-head math.
+.visible .entry rotary_qk_rmsnorm_backward_pair_f32(
+    .param .u64 X,
+    .param .u64 dY,
+    .param .u64 Cos,
+    .param .u64 Sin,
+    .param .u64 dX,
+    .param .u32 TokenRows,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .f32 Eps,
+    .param .f32 Scale,
+    .param .u64 X2,
+    .param .u64 dY2,
+    .param .u64 dX2
+)
+{
+    .reg .pred %pairp;
+    .reg .u32 %pairy;
+    .reg .pred %pwarp<2>;
+    .reg .b32 %rwarp<2>;
+    .reg .f32 %fwarp;
+    .reg .pred %p<16>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<32>;
+    .shared .align 4 .b8 rotary_bwd_values[1024];
+    .shared .align 4 .b8 rotary_bwd_sumsq[1024];
+    .shared .align 4 .b8 rotary_bwd_dot[1024];
+
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [dY];
+    ld.param.u64 %rd3, [Cos];
+    ld.param.u64 %rd4, [Sin];
+    ld.param.u64 %rd5, [dX];
+    ld.param.u32 %r1, [TokenRows];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.f32 %f1, [Eps];
+    ld.param.f32 %f2, [Scale];
+
+    mov.u32 %pairy, %ctaid.y;
+    setp.ne.u32 %pairp, %pairy, 0;
+    @%pairp ld.param.u64 %rd1, [X2];
+    @%pairp ld.param.u64 %rd2, [dY2];
+    @%pairp ld.param.u64 %rd5, [dX2];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r4, %r7;
+    @%p1 bra $L_rotary_pair_bwd_ret;
+    setp.ge.u32 %p2, %r6, %r3;
+    @%p2 bra $L_rotary_pair_bwd_ret;
+
+    div.u32 %r8, %r4, %r2; // token
+    rem.u32 %r9, %r4, %r2; // head
+    shr.u32 %r10, %r3, 1;
+    setp.lt.u32 %p3, %r6, %r10;
+    selp.u32 %r11, %r6, 0, %p3;
+    @!%p3 sub.u32 %r11, %r6, %r10;
+
+    mul.lo.u32 %r12, %r8, %r2;
+    add.u32 %r12, %r12, %r9;
+    mul.lo.u32 %r12, %r12, %r3;
+    add.u32 %r13, %r12, %r11;
+    add.u32 %r14, %r13, %r10;
+    mul.wide.u32 %rd6, %r13, 4;
+    mul.wide.u32 %rd7, %r14, 4;
+    add.s64 %rd8, %rd1, %rd6;
+    add.s64 %rd9, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];
+    ld.global.f32 %f4, [%rd9];
+
+    mul.lo.u32 %r15, %r8, %r10;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd10, %r15, 4;
+    add.s64 %rd11, %rd3, %rd10;
+    add.s64 %rd12, %rd4, %rd10;
+    ld.global.f32 %f5, [%rd11];
+    ld.global.f32 %f6, [%rd12];
+    @%p3 mul.f32 %f8, %f4, %f6;
+    @%p3 fma.rn.f32 %f7, %f3, %f5, %f8;
+    @!%p3 mul.f32 %f8, %f4, %f5;
+    @!%p3 neg.f32 %f9, %f3;
+    @!%p3 fma.rn.f32 %f7, %f9, %f6, %f8; // rotated u
+
+    add.u32 %r16, %r12, %r6;
+    mul.wide.u32 %rd13, %r16, 4;
+    add.s64 %rd14, %rd2, %rd13;
+    ld.global.f32 %f10, [%rd14]; // dy
+
+    mov.u32 %r17, rotary_bwd_values;
+    mov.u32 %r18, rotary_bwd_sumsq;
+    mov.u32 %r19, rotary_bwd_dot;
+    mul.lo.u32 %r20, %r6, 4;
+    add.u32 %r21, %r17, %r20;
+    add.u32 %r22, %r18, %r20;
+    add.u32 %r23, %r19, %r20;
+    st.shared.f32 [%r21], %f7;
+    mul.f32 %f11, %f7, %f7;
+    st.shared.f32 [%r22], %f11;
+    mul.f32 %f12, %f7, %f10;
+    st.shared.f32 [%r23], %f12;
+    bar.sync 0;
+
+    shr.u32 %r24, %r5, 1;
+$L_rotary_pair_bwd_reduce:
+    setp.eq.u32 %pwarp0, %r24, 16;
+    @%pwarp0 bra $L_rotary_pair_bwd_reduce_warp;
+    setp.eq.u32 %p4, %r24, 0;
+    @%p4 bra $L_rotary_pair_bwd_scale;
+    setp.ge.u32 %p5, %r6, %r24;
+    @%p5 bra $L_rotary_pair_bwd_reduce_sync;
+    add.u32 %r25, %r6, %r24;
+    mul.lo.u32 %r26, %r25, 4;
+    add.u32 %r27, %r18, %r26;
+    add.u32 %r28, %r19, %r26;
+    ld.shared.f32 %f11, [%r22];
+    ld.shared.f32 %f13, [%r27];
+    add.f32 %f11, %f11, %f13;
+    st.shared.f32 [%r22], %f11;
+    ld.shared.f32 %f12, [%r23];
+    ld.shared.f32 %f13, [%r28];
+    add.f32 %f12, %f12, %f13;
+    st.shared.f32 [%r23], %f12;
+$L_rotary_pair_bwd_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r24, %r24, 1;
+    bra $L_rotary_pair_bwd_reduce;
+
+// The descending 16,8,4,2,1 tree is identical to the shared path.
+$L_rotary_pair_bwd_reduce_warp:
+    setp.ge.u32 %pwarp0, %r6, 32;
+    @%pwarp0 bra $L_rotary_pair_bwd_reduce_warp_sync;
+    ld.shared.f32 %f11, [%r22];
+    ld.shared.f32 %f12, [%r23];
+    mov.b32 %rwarp0, %f11;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 16, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f11, %f11, %fwarp;
+    mov.b32 %rwarp0, %f12;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 16, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f12, %f12, %fwarp;
+    mov.b32 %rwarp0, %f11;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 8, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f11, %f11, %fwarp;
+    mov.b32 %rwarp0, %f12;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 8, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f12, %f12, %fwarp;
+    mov.b32 %rwarp0, %f11;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 4, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f11, %f11, %fwarp;
+    mov.b32 %rwarp0, %f12;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 4, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f12, %f12, %fwarp;
+    mov.b32 %rwarp0, %f11;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 2, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f11, %f11, %fwarp;
+    mov.b32 %rwarp0, %f12;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 2, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f12, %f12, %fwarp;
+    mov.b32 %rwarp0, %f11;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 1, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f11, %f11, %fwarp;
+    mov.b32 %rwarp0, %f12;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 1, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f12, %f12, %fwarp;
+    setp.eq.u32 %pwarp1, %r6, 0;
+    @%pwarp1 st.shared.f32 [%r22], %f11;
+    @%pwarp1 st.shared.f32 [%r23], %f12;
+$L_rotary_pair_bwd_reduce_warp_sync:
+    bar.sync 0;
+    bra $L_rotary_pair_bwd_scale;
+
+$L_rotary_pair_bwd_scale:
+    ld.shared.f32 %f11, [rotary_bwd_sumsq];
+    ld.shared.f32 %f12, [rotary_bwd_dot];
+    cvt.rn.f32.u32 %f13, %r3;
+    div.full.f32 %f11, %f11, %f13;
+    add.f32 %f11, %f11, %f1;
+    sqrt.rn.f32 %f11, %f11;
+    rcp.rn.f32 %f11, %f11; // inv_rms
+    div.full.f32 %f12, %f12, %f13;
+    mul.f32 %f14, %f11, %f11;
+    mul.f32 %f12, %f12, %f14;
+    neg.f32 %f15, %f12;
+    fma.rn.f32 %f10, %f7, %f15, %f10;
+    mul.f32 %f10, %f10, %f11;
+    mul.f32 %f10, %f10, %f2; // du
+    st.shared.f32 [%r21], %f10;
+    bar.sync 0;
+
+    mul.lo.u32 %r29, %r11, 4;
+    add.u32 %r30, %r17, %r29;
+    shl.b32 %r32, %r10, 2;
+    add.u32 %r31, %r30, %r32;
+    ld.shared.f32 %f16, [%r30]; // du first half
+    ld.shared.f32 %f17, [%r31]; // du second half
+    @!%p3 mul.f32 %f19, %f16, %f6;
+    @!%p3 fma.rn.f32 %f19, %f17, %f5, %f19;
+
+    // First half: c*du0 - s*du1. Second half: s*du0 + c*du1.
+    @%p3 mul.f32 %f19, %f17, %f6;
+    @%p3 neg.f32 %f19, %f19;
+    @%p3 fma.rn.f32 %f19, %f16, %f5, %f19;
+    mul.wide.u32 %rd15, %r16, 4;
+    add.s64 %rd16, %rd5, %rd15;
+    st.global.f32 [%rd16], %f19;
+
+$L_rotary_pair_bwd_ret:
+    ret;
+}
