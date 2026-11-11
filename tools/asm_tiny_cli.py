@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Thin local CLI for the assembly/PTX tiny runtime.
 
-The model forward/training work is done by NASM + PTX binaries. This helper
-only writes the flat prompt token file, launches the assembly executables, and
-decodes the flat logits file for a human-facing prompt loop.
+The model forward/training work and autoregressive generation are done by
+NASM + PTX binaries. This helper prepares inputs, launches the executables,
+and displays their outputs. It never selects the next generated token.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import math
 import os
-import random
 import re
 import shutil
 import struct
@@ -657,21 +656,6 @@ def launch_asm_infer(tokens: list[int], *, rebuild: bool, verbose: bool) -> tupl
 
 def top_k(logits: list[float], count: int) -> list[tuple[int, float]]:
     return sorted(enumerate(logits), key=lambda item: item[1], reverse=True)[:count]
-
-
-def sample_from_logits(logits: list[float], temperature: float, k: int) -> int:
-    choices = top_k(logits, k if k > 0 else len(logits))
-    scale = max(temperature, 1e-6)
-    max_logit = max(logit for _, logit in choices)
-    weights = [math.exp((logit - max_logit) / scale) for _, logit in choices]
-    total = sum(weights)
-    threshold = random.random() * total
-    acc = 0.0
-    for (token, _), weight in zip(choices, weights):
-        acc += weight
-        if acc >= threshold:
-            return token
-    return choices[-1][0]
 
 
 def cmd_train(_: argparse.Namespace) -> None:
@@ -1598,7 +1582,6 @@ def cmd_nanochat_prompt(args: argparse.Namespace) -> None:
         f"for {args.benchmark_prefix}. "
         "/quit exits."
     )
-    built_for_session = False
     while True:
         try:
             text = input("nanochat> ")
@@ -1608,30 +1591,8 @@ def cmd_nanochat_prompt(args: argparse.Namespace) -> None:
         if text.strip() in {"/q", "/quit", "quit", "exit"}:
             return
         tokens = encode_nanochat_text(text, args.tokenizer)
-        generated: list[int] = []
-        for step in range(args.max_new_tokens):
-            window, logits = launch_nanochat_infer(
-                tokens + generated,
-                benchmark_prefix=args.benchmark_prefix,
-                frontier_source_suffix=args.frontier_source_suffix,
-                verbose=args.verbose,
-                reuse_build=built_for_session,
-                skip_reference_checks=args.skip_reference_checks,
-                context_mode=args.context_mode,
-            )
-            built_for_session = True
-            logits = valid_nanochat_logits(logits, args.benchmark_prefix)
-            if args.sample:
-                token = sample_from_logits(logits, args.temperature, args.top_k)
-            else:
-                token = top_k(logits, 1)[0][0]
-            generated.append(token)
-            if args.show_steps:
-                piece = decode_nanochat_tokens([token], args.tokenizer)
-                print(
-                    f"step={step} bounded_prompt_tokens={window} "
-                    f"token={token:05d} text={piece!r}"
-                )
+        _, generated = run_nanochat_generation(args, tokens)
+        show_nanochat_generation_steps(args, generated)
         print("tokens=" + ",".join(str(token) for token in generated))
         print("text=" + decode_nanochat_tokens(generated, args.tokenizer))
 
@@ -1658,11 +1619,38 @@ def launch_nanochat_generate(
     top_k: int = 1,
     temperature: float = 1.0,
     seed: int = 42,
-    kv_decode: bool = False,
+    kv_decode: bool | None = None,
     bf16: bool = False,
+    context_mode: str = "bounded",
+    skip_reference_checks: bool = False,
 ) -> tuple[list[int], list[int]]:
+    if max_new_tokens < 1:
+        raise SystemExit("--max-new-tokens must be >= 1")
+    if not math.isfinite(temperature) or temperature <= 0.0:
+        raise SystemExit("--temperature must be finite and positive")
+    if sample and not 1 <= top_k <= 64:
+        raise SystemExit("--top-k must be 1..64 for runtime sampling")
     validate_nanochat_tokens_for_profile(tokens, benchmark_prefix, "prompt")
     bounded_rows = nanochat_bounded_prompt_rows(benchmark_prefix)
+    decode_fits = bool(tokens) and len(tokens) + max_new_tokens <= bounded_rows
+    if context_mode == "full" and not decode_fits:
+        raise SystemExit(
+            f"--context-mode full requires the prompt plus generated tokens to fit "
+            f"in {bounded_rows} rows; got {len(tokens)} + {max_new_tokens}"
+        )
+    # Incremental decode keeps its fixed-capacity cache for the entire request.
+    # Longer bounded requests use the runtime's sliding-window replay loop.
+    # Both modes own the whole token loop and selection inside one executable.
+    if kv_decode is None:
+        kv_decode = decode_fits
+    if kv_decode and not decode_fits:
+        raise SystemExit(
+            f"--kv-decode requires a non-empty prompt and prompt plus generated "
+            f"tokens <= {bounded_rows}; got {len(tokens)} + {max_new_tokens}. "
+            "Use --kv-cache for native sliding-window replay."
+        )
+    if bf16 and not kv_decode:
+        raise SystemExit("--bf16 requires a request that fits incremental KV decode")
     window = bounded_token_window(tokens, bounded_rows)
     env = os.environ.copy()
     env["BENCHMARK_PREFIX"] = benchmark_prefix
@@ -1673,11 +1661,9 @@ def launch_nanochat_generate(
     env["D24_GENERATION_SAMPLE"] = "1" if sample else "0"
     env["D24_GENERATION_TEMPERATURE"] = str(temperature)
     env["D24_GENERATION_SEED"] = str(seed)
-    if kv_decode:
-        env["D24_GENERATION_KV_DECODE"] = "1"
-        env["D24_GENERATION_PROMPT_LEN"] = str(min(len(tokens), bounded_rows))
-        if bf16:
-            env["D24_GENERATION_BF16"] = "1"
+    env["D24_GENERATION_KV_DECODE"] = "1" if kv_decode else "0"
+    env["D24_GENERATION_PROMPT_LEN"] = str(min(len(tokens), bounded_rows))
+    env["D24_GENERATION_BF16"] = "1" if bf16 else "0"
     # generation replays accumulate summary counters, so the single-pass
     # reference checks do not apply; the generation checker verifies instead
     env["D24_SKIP_REFERENCE_CHECKS"] = "1"
@@ -1689,19 +1675,49 @@ def launch_nanochat_generate(
     if runtime_bin.exists():
         env["D24_RUNTIME_PLAN_REUSE_BUILD"] = "1"
     run(["bash", "build/build_test_d24_runtime_plan_skeleton.sh"], env=env, capture=not verbose)
-    run(
-        [
-            "./.venv/bin/python",
-            "tools/check_nanochat_generation.py",
-            "--benchmark-prefix",
-            benchmark_prefix,
-            "--max-new-tokens",
-            str(max_new_tokens),
-            "--padded-vocab",
-            str(padded_nanochat_profile_vocab_size(benchmark_prefix)),
-        ]
-    )
+    if not skip_reference_checks:
+        run(
+            [
+                "./.venv/bin/python",
+                "tools/check_nanochat_generation.py",
+                "--benchmark-prefix",
+                benchmark_prefix,
+                "--max-new-tokens",
+                str(max_new_tokens),
+                "--padded-vocab",
+                str(padded_nanochat_profile_vocab_size(benchmark_prefix)),
+            ]
+        )
     return window, read_d24_generated_tokens(benchmark_prefix)
+
+
+def run_nanochat_generation(
+    args: argparse.Namespace, tokens: list[int]
+) -> tuple[list[int], list[int]]:
+    decode = {"auto": None, "decode": True, "replay": False}[args.generation_mode]
+    return launch_nanochat_generate(
+        tokens,
+        benchmark_prefix=args.benchmark_prefix,
+        frontier_source_suffix=args.frontier_source_suffix,
+        max_new_tokens=args.max_new_tokens,
+        verbose=args.verbose,
+        sample=args.sample,
+        top_k=args.top_k,
+        temperature=args.temperature,
+        seed=args.seed,
+        kv_decode=decode,
+        bf16=args.bf16,
+        context_mode=args.context_mode,
+        skip_reference_checks=args.skip_reference_checks,
+    )
+
+
+def show_nanochat_generation_steps(args: argparse.Namespace, generated: list[int]) -> None:
+    if args.show_steps:
+        # Display the completed runtime result; this loop never feeds model state.
+        for step, token in enumerate(generated):
+            piece = decode_nanochat_tokens([token], args.tokenizer)
+            print(f"step={step} token={token:05d} text={piece!r}")
 
 
 def cmd_nanochat_generate(args: argparse.Namespace) -> None:
@@ -1711,56 +1727,15 @@ def cmd_nanochat_generate(args: argparse.Namespace) -> None:
         if args.tokens is not None
         else encode_nanochat_text(args.prompt, args.tokenizer)
     )
-    if args.kv_cache or args.kv_decode:
-        window, generated = launch_nanochat_generate(
-            tokens,
-            benchmark_prefix=args.benchmark_prefix,
-            frontier_source_suffix=args.frontier_source_suffix,
-            max_new_tokens=args.max_new_tokens,
-            verbose=args.verbose,
-            sample=args.sample,
-            top_k=args.top_k,
-            temperature=args.temperature,
-            seed=args.seed,
-            kv_decode=args.kv_decode,
-            bf16=args.bf16,
-        )
-        selection = (
-            f"top-{args.top_k} sampling at temperature {args.temperature}"
-            if args.sample
-            else "greedy selection"
-        )
-        print(f"bounded_prompt_tokens={window}")
-        print(f"note=multi-token loop and {selection} ran inside one assembly/PTX invocation")
-        print("prompt_tokens=" + ",".join(str(token) for token in tokens))
-        print("generated_tokens=" + ",".join(str(token) for token in generated))
-        print("generated_text=" + decode_nanochat_tokens(generated, args.tokenizer))
-        return
-    generated: list[int] = []
-    built_for_session = False
-    for step in range(args.max_new_tokens):
-        window, logits = launch_nanochat_infer(
-            tokens + generated,
-            benchmark_prefix=args.benchmark_prefix,
-            frontier_source_suffix=args.frontier_source_suffix,
-            verbose=args.verbose,
-            reuse_build=built_for_session,
-            skip_reference_checks=args.skip_reference_checks,
-            context_mode=args.context_mode,
-        )
-        built_for_session = True
-        logits = valid_nanochat_logits(logits, args.benchmark_prefix)
-        if args.sample:
-            token = sample_from_logits(logits, args.temperature, args.top_k)
-        else:
-            token = top_k(logits, 1)[0][0]
-        generated.append(token)
-        if args.show_steps:
-            piece = decode_nanochat_tokens([token], args.tokenizer)
-            print(
-                f"step={step} bounded_prompt_tokens={window} "
-                f"token={token:05d} text={piece!r}"
-            )
+    window, generated = run_nanochat_generation(args, tokens)
+    selection = (
+        f"top-{args.top_k} sampling at temperature {args.temperature}"
+        if args.sample
+        else "greedy selection"
+    )
+    print(f"bounded_prompt_tokens={window}")
+    print(f"note=multi-token loop and {selection} ran inside one assembly/PTX invocation")
+    show_nanochat_generation_steps(args, generated)
     print("prompt_tokens=" + ",".join(str(token) for token in tokens))
     print("generated_tokens=" + ",".join(str(token) for token in generated))
     print("generated_text=" + decode_nanochat_tokens(generated, args.tokenizer))
@@ -1810,32 +1785,31 @@ def cmd_infer(args: argparse.Namespace) -> None:
         print(f"token={token:02d} char={token_to_char(token)!r} logit={logit:.6f}")
 
 
-def cmd_prompt(args: argparse.Namespace) -> None:
-    require_cuda_preflight("tiny prompt loop")
-    print("Assembly/PTX prompt loop. Use /quit or Ctrl-D to exit.")
-    while True:
-        try:
-            text = input("> ")
-        except EOFError:
-            print()
-            return
-        if text.strip() in {"/q", "/quit", "quit", "exit"}:
-            return
-        tokens = text_to_tokens(text)
-        generated: list[int] = []
-        for step in range(args.max_new_tokens):
-            _, logits = launch_asm_infer(
-                tokens + generated,
-                rebuild=args.rebuild and step == 0,
-                verbose=args.verbose,
-            )
-            if args.sample:
-                token = sample_from_logits(logits, args.temperature, args.top_k)
-            else:
-                token = top_k(logits, 1)[0][0]
-            generated.append(token)
-        print("tokens=" + ",".join(str(token) for token in generated))
-        print("text=" + "".join(token_to_char(token) for token in generated))
+def add_nanochat_generation_mode(parser: argparse.ArgumentParser) -> None:
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--kv-cache",
+        dest="generation_mode",
+        action="store_const",
+        const="replay",
+        help="use native sliding-window replay, including requests longer than the cache",
+    )
+    mode.add_argument(
+        "--kv-decode",
+        dest="generation_mode",
+        action="store_const",
+        const="decode",
+        help="require incremental KV decode; prompt plus generated tokens must fit the cache",
+    )
+    parser.set_defaults(generation_mode="auto")
+    parser.add_argument(
+        "--bf16",
+        action="store_true",
+        help="use bf16 resident weights with incremental KV decode (fp32 accumulation)",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=42, help="xorshift64* seed for runtime sampling"
+    )
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -2248,8 +2222,10 @@ def make_parser() -> argparse.ArgumentParser:
 
     nanochat_prompt = sub.add_parser(
         "nanochat-prompt",
-        help="interactive bounded prompt loop over nanochat assembly/PTX inference",
+        aliases=["prompt"],
+        help="interactive native generation; auto-decodes when the request fits the cache",
     )
+    add_nanochat_generation_mode(nanochat_prompt)
     nanochat_prompt.add_argument("--max-new-tokens", type=int, default=1)
     nanochat_prompt.add_argument("--top-k", type=int, default=5)
     nanochat_prompt.add_argument("--temperature", type=float, default=1.0)
@@ -2278,8 +2254,9 @@ def make_parser() -> argparse.ArgumentParser:
 
     nanochat_generate = sub.add_parser(
         "nanochat-generate",
-        help="non-interactive autoregressive nanochat assembly/PTX generation",
+        help="native generation; auto-decodes when the request fits the cache",
     )
+    add_nanochat_generation_mode(nanochat_generate)
     nanochat_generate.add_argument("--prompt", default="hi")
     nanochat_generate.add_argument(
         "--tokens",
@@ -2287,33 +2264,9 @@ def make_parser() -> argparse.ArgumentParser:
         help="comma-separated exact token IDs for the prompt",
     )
     nanochat_generate.add_argument("--max-new-tokens", type=int, default=1)
-    nanochat_generate.add_argument(
-        "--kv-cache",
-        action="store_true",
-        help="generate all tokens inside one assembly/PTX process invocation "
-        "with runtime-owned greedy selection and per-layer KV cache sidecars",
-    )
-    nanochat_generate.add_argument(
-        "--kv-decode",
-        action="store_true",
-        help="incremental KV-cache decode: prefill the prompt once, then one "
-        "single-row forward per new token (implies --kv-cache)",
-    )
-    nanochat_generate.add_argument(
-        "--bf16",
-        action="store_true",
-        help="with --kv-decode: bf16 resident weights and matmuls "
-        "(fp32 accumulation), halving per-token weight bandwidth",
-    )
     nanochat_generate.add_argument("--top-k", type=int, default=5)
     nanochat_generate.add_argument("--temperature", type=float, default=1.0)
     nanochat_generate.add_argument("--sample", action="store_true")
-    nanochat_generate.add_argument(
-        "--seed",
-        type=int,
-        default=42,
-        help="xorshift64* seed for in-runtime stochastic sampling with --kv-cache",
-    )
     nanochat_generate.add_argument("--show-steps", action="store_true")
     nanochat_generate.add_argument(
         "--tokenizer",
@@ -2344,14 +2297,6 @@ def make_parser() -> argparse.ArgumentParser:
     infer.add_argument("--verbose", action="store_true")
     infer.set_defaults(func=cmd_infer)
 
-    prompt = sub.add_parser("prompt", help="interactive prompt loop over assembly/PTX inference")
-    prompt.add_argument("--max-new-tokens", type=int, default=8)
-    prompt.add_argument("--top-k", type=int, default=8)
-    prompt.add_argument("--temperature", type=float, default=1.0)
-    prompt.add_argument("--sample", action="store_true")
-    prompt.add_argument("--rebuild", action="store_true")
-    prompt.add_argument("--verbose", action="store_true")
-    prompt.set_defaults(func=cmd_prompt)
     return parser
 
 
