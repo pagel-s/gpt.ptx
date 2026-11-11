@@ -22575,11 +22575,14 @@ $L_mgt64_ret:
     // Complete aligned tiles stage 16-byte vectors into row-major double buffers.
     // Eight output columns and sixteen rows per warp group keep stride-36
     // shared reads conflict free; partial shapes retain the bounded original path.
-    and.b32 %asr1, %r1, 31;
+    // A partial final row tile must not disable complete earlier tiles.
+    mov.u32 %asr1, %ctaid.y;
+    mad.lo.u32 %asr1, %asr1, 32, 32;
+    setp.gt.u32 %asp1, %asr1, %r1;
     or.b32 %asr2, %r2, %r3;
     and.b32 %asr2, %asr2, 31;
-    or.b32 %asr1, %asr1, %asr2;
-    setp.ne.u32 %asp1, %asr1, 0;
+    setp.ne.u32 %asp2, %asr2, 0;
+    or.pred %asp1, %asp1, %asp2;
     setp.eq.u32 %asp2, %r2, 0;
     or.pred %asp1, %asp1, %asp2;
     @%asp1 bra $L_ms_async_fallback;
@@ -24690,11 +24693,14 @@ $L_ms_prefetch_compute:
     // Complete aligned tiles stage 16-byte vectors into row-major double buffers.
     // Eight output columns and sixteen rows per warp group keep stride-36
     // shared reads conflict free; partial shapes retain the bounded original path.
-    and.b32 %asr1, %r1, 15;
+    // A partial final row tile must not disable complete earlier tiles.
+    mov.u32 %asr1, %ctaid.y;
+    mad.lo.u32 %asr1, %asr1, 16, 16;
+    setp.gt.u32 %asp1, %asr1, %r1;
     or.b32 %asr2, %r2, %r3;
     and.b32 %asr2, %asr2, 31;
-    or.b32 %asr1, %asr1, %asr2;
-    setp.ne.u32 %asp1, %asr1, 0;
+    setp.ne.u32 %asp2, %asr2, 0;
+    or.pred %asp1, %asp1, %asp2;
     setp.eq.u32 %asp2, %r2, 0;
     or.pred %asp1, %asp1, %asp2;
     @%asp1 bra $L_ms16_async_fallback;
@@ -27057,11 +27063,15 @@ $L_resrms_ret:
     ld.param.u32 %r1, [M];
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
-    or.b32 %r29, %r1, %r2;
-    and.b32 %r29, %r29, 15;
+    // Only the final incomplete M tile needs bounded scalar staging.
+    and.b32 %r29, %r2, 15;
     and.b32 %r30, %r3, 31;
     or.b32 %r29, %r29, %r30;
     setp.eq.u32 %p6, %r29, 0;
+    mov.u32 %r30, %ctaid.y;
+    mad.lo.u32 %r30, %r30, 16, 16;
+    setp.le.u32 %p7, %r30, %r1;
+    and.pred %p6, %p6, %p7;
     setp.ne.u32 %p7, %r3, 0;
     and.pred %p6, %p6, %p7;
     @%p6 bra $L_bta16async_begin;
@@ -27534,11 +27544,15 @@ $L_bta16async_store:
     ld.param.u32 %r1, [M];
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
-    or.b32 %r29, %r1, %r2;
-    and.b32 %r29, %r29, 31;
+    // Only the final incomplete M tile needs bounded scalar staging.
+    and.b32 %r29, %r2, 31;
     and.b32 %r30, %r3, 31;
     or.b32 %r29, %r29, %r30;
     setp.eq.u32 %p6, %r29, 0;
+    mov.u32 %r30, %ctaid.y;
+    mad.lo.u32 %r30, %r30, 32, 32;
+    setp.le.u32 %p7, %r30, %r1;
+    and.pred %p6, %p6, %p7;
     setp.ne.u32 %p7, %r3, 0;
     and.pred %p6, %p6, %p7;
     @%p6 bra $L_bta32async_begin;
@@ -29540,11 +29554,15 @@ $L_btb32_store:
     ld.param.u32 %r1, [M];
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N_mat];
-    or.b32 %r29, %r1, %r2;
-    and.b32 %r29, %r29, 63;
+    // Only the final incomplete M tile needs bounded scalar staging.
+    and.b32 %r29, %r2, 63;
     and.b32 %r30, %r3, 31;
     or.b32 %r29, %r29, %r30;
     setp.eq.u32 %p6, %r29, 0;
+    mov.u32 %r30, %ctaid.y;
+    mad.lo.u32 %r30, %r30, 64, 64;
+    setp.le.u32 %p7, %r30, %r1;
+    and.pred %p6, %p6, %p7;
     setp.ne.u32 %p7, %r3, 0;
     and.pred %p6, %p6, %p7;
     @%p6 bra $L_bta64async_begin;
