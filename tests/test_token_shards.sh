@@ -2,7 +2,7 @@
 # Pure native tests: Bash/coreutils and the syscall-only byte-token utility.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bash build/build_native_byte_tokens.sh >/dev/null
+bash build/build_tokens.sh >/dev/null
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 BIN="$PWD/build/test_token_shards"

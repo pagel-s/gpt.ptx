@@ -1,4 +1,4 @@
-; Native model/schedule float assets. Included by tools/native_schedule.asm.
+; Native model/schedule float assets. Included by tools/schedule.asm.
 ; All recipe constants are shared across geometries; no profile arrays.
 ; SSE rounds explicit NumPy float32 intermediates. x87 supplies transcendental
 ; functions without libm; libm implementations can differ by one float32 ULP.

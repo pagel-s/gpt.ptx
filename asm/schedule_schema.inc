@@ -1,6 +1,6 @@
 ; Binary-plan schema and bounded native generator contract.
-%ifndef NATIVE_SCHEDULE_SCHEMA_INC
-%define NATIVE_SCHEDULE_SCHEMA_INC 1
+%ifndef SCHEDULE_SCHEMA_INC
+%define SCHEDULE_SCHEMA_INC 1
 %define SCHEDULE_MAX_DEPTH 32
 %define SCHEDULE_MAX_DIM 1024
 %define SCHEDULE_MAX_CONTEXT 2048
@@ -1093,7 +1093,7 @@
 %define ADAMW_SOURCE_BACKWARD_VALUE_STREAM 2
 %define ADAMW_SOURCE_BACKWARD_LM_HEAD 3
 
-; Globals supplied by tools/native_schedule.asm:
+; Globals supplied by tools/schedule.asm:
 ; cfg_depth, cfg_dim, cfg_context (cfg_rows alias), cfg_heads, cfg_head_dim,
 ; cfg_vocab, cfg_aspect_ratio, cfg_iterations, cfg_warmup, cfg_warmdown.
 ; cfg_* are qwords. layout_generate sets iterations/warmup/warmdown and counts.
