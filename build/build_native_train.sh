@@ -142,7 +142,7 @@ if [[ -n ${D24_DATALOADER_SHARDS:-} ]]; then
 elif [[ -n ${D24_DATALOADER_SHARD:-} ]]; then
   shards=("$D24_DATALOADER_SHARD")
 fi
-data_mode=synthetic_fixture
+data_mode=unconfigured
 if (( ${#shards[@]} > 0 )); then
   data_mode=native_token_shards
   ./build/native_manifest dataloader "${schedule}_dataloader_manifest.bin" "$vocab" \
@@ -185,7 +185,7 @@ fi
   echo "dataloader_manifest=${schedule}_dataloader_manifest.bin"
   for i in "${!shards[@]}"; do echo "shard_$i=${shards[$i]}"; done
   echo "runtime_manifest=${schedule}_runtime_manifest.bin"
-  echo "build_python=offline_schedule_and_existing_build_helpers"
+  echo "build_python=offline_schedule_generator_only"
   echo "training_python=none"
   echo "checkpoint_outputs=tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin"
   echo "working_directory=$PWD"

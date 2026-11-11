@@ -162,8 +162,10 @@ if [ "${D24_RUNTIME_PLAN_REUSE_BUILD}" = "1" ]; then
     exit 1
   fi
 
-  echo "Regenerating ${BENCHMARK_PREFIX} D24 microbatch corpus..."
-  BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" ./.venv/bin/python tools/gen_d24_microbatch_materialization.py
+  if [ "${NATIVE_EMBEDDINGS:-0}" != "1" ]; then
+    echo "Regenerating ${BENCHMARK_PREFIX} D24 microbatch corpus..."
+    BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" ./.venv/bin/python tools/gen_d24_microbatch_materialization.py
+  fi
 
   echo "Running reused ${BENCHMARK_PREFIX} runtime plan skeleton..."
   write_runtime_manifest
@@ -195,8 +197,12 @@ fi
 NATIVE_BUILD_VALUES=$(bash tools/native_build_info.sh runtime "${BENCHMARK_PREFIX}")
 eval "${NATIVE_BUILD_VALUES}"
 
-echo "Generating D24 microbatch corpus..."
-BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" ./.venv/bin/python tools/gen_d24_microbatch_materialization.py
+# Native training reads real shards directly. The generated corpora and
+# reference arrays belong to the legacy diagnostic path, not the native ELF.
+if [ "${NATIVE_EMBEDDINGS:-0}" != "1" ]; then
+  echo "Generating D24 microbatch corpus..."
+  BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" ./.venv/bin/python tools/gen_d24_microbatch_materialization.py
+fi
 
 nasm_retry() {
   local output="$1"
