@@ -20,25 +20,34 @@
     PUSH_ARG 48, %7
     PUSH_ARG 40, %6
     PUSH_ARG 32, %5
-%if %5 = %7 && %5 >= 512 && (%5 % 64) = 0 && (%6 % 32) = 0
+%if %1 = 64 && %2 = 64 && %5 = %6 && %6 = %7 && (%5 % 32) = 0
+    ; Only the Gram-square polynomial input is guaranteed symmetric.
+    PUSH_ARG 72, 1
+    LAUNCH f_matmul_async32, (%7 / 32), (%5 / 32), 16, 8, 48
+%elif %5 = %7 && %5 >= 512 && (%5 % 64) = 0 && (%6 % 32) = 0
     LAUNCH f_matmul_square64, (%7 / 64), (%5 / 64), 16, 8, 40
 %elif %5 != %7 && %5 >= 384 && %7 >= 384 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 128) = 0
     LAUNCH f_matmul128, (%7 / 128), (%5 / 32), 16, 8, 40
 %elif %5 >= 256 && %7 >= 256 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 64) = 0
     LAUNCH f_matmul64, (%7 / 64), (%5 / 32), 16, 8, 40
+%elif (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 32) = 0
+    PUSH_ARG 72, 0
+    LAUNCH f_matmul_async32, (%7 / 32), (%5 / 32), 16, 8, 48
 %else
     LAUNCH f_matmul, ((%7 + 31) / 32), ((%5 + 31) / 32), 16, 8, 40
 %endif
 %endmacro
 
 %macro MUON_POLAR_ITER 8
-%if (%8 * %7 + (1 - %8) * %6) >= 64 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0 && ((%8 * %6 + (1 - %8) * %7) % 128) = 0
+%if (%8 * %7 + (1 - %8) * %6) >= 64 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0 && ((%8 * %6 + (1 - %8) * %7) % 32) = 0 && (%8 * %6 + (1 - %8) * %7) >= 128
     SET_PTR_ARG 0, %1
     SET_PTR_ARG 8, 88
     PUSH_ARG 32, %8
     PUSH_ARG 24, %7
     PUSH_ARG 16, %6
-%if (%8 * %7 + (1 - %8) * %6) <= 128
+%if ((%8 * %6 + (1 - %8) * %7) % 128) != 0
+    LAUNCH f_gram_split4_tail, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
+%elif (%8 * %7 + (1 - %8) * %6) <= 128
     LAUNCH f_gram_split4_small, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
 %else
     LAUNCH f_gram_split4, (((%8 * %7 + (1 - %8) * %6) + 63) / 64), ((((%8 * %7 + (1 - %8) * %6) + 63) / 64) * 4), 16, 8, 24
@@ -71,7 +80,13 @@
     SET_PTR_ARG 16, 32
 %ifdef MUON_FUSED_POINTWISE
     SET_PTR_ARG 24, 48
+%ifdef MUON_STEP_GRAPH
+    lea rax, [d_muon_step_schedule]
+    mov [kernel_args + 56], rax
+    mov rax, [d_muon_group_schedule]
+%else
     mov eax, [muon_momentum_bits]
+%endif
     PUSH_ARG 48, rax
     PUSH_ARG 40, %2
     PUSH_ARG 32, %1
@@ -117,7 +132,7 @@
     SET_PTR_ARG 8, 56
     SET_PTR_ARG 16, 32
     PUSH_ARG 24, (%1 * %2)
-    LAUNCH f_normalize, ((%1 * %2 + 63) / 64), 1, 64, 1, 8
+    LAUNCH f_normalize, ((%1 * %2 + 255) / 256), 1, 256, 1, 8
 
     MUON_POLAR_ITER 32, 40, 0x4102813f, 0xc1b3ddc9, 0x417e0f71, %1, %2, %3
     MUON_POLAR_ITER 40, 32, 0x40815faf, 0xc033c54e, 0x3f00012b, %1, %2, %3
@@ -132,6 +147,8 @@
     PUSH_ARG 16, %1
 %if %4 = 1
     LAUNCH f_variance_row, ((%1 + 3) / 4), 1, 128, 1, 24
+%elif %1 >= 128 && %2 >= 32
+    LAUNCH f_variance_columns, ((%2 + 31) / 32), 1, 32, 8, 24
 %else
     ; Each lane owns a column: accesses across lanes are contiguous.
     LAUNCH f_variance, ((%2 + 63) / 64), 1, 64, 1, 24
@@ -150,7 +167,11 @@
     SET_PTR_ARG 0, 96
     SET_PTR_ARG 8, 24
     SET_PTR_ARG 16, 104
+%ifdef MUON_STEP_GRAPH
+    mov rax, [d_muon_group_schedule]
+%else
     mov eax, [muon_beta2_bits]
+%endif
     PUSH_ARG 40, rax
     PUSH_ARG 32, (%4 * %2 + (1 - %4) * %1)
     PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
@@ -168,7 +189,11 @@
     SET_PTR_ARG 64, 0
     mov eax, [muon_weight_decay_bits]
     PUSH_ARG 80, rax
+%ifdef MUON_STEP_GRAPH
+    mov rax, [d_muon_group_schedule]
+%else
     mov eax, [muon_lr_bits]
+%endif
     PUSH_ARG 72, rax
 %endif
     PUSH_ARG 56, (%4 * %2 + (1 - %4) * %1)
