@@ -1,3 +1,4 @@
+; Maintained assembly harness; NumPy generates only the independent fixtures.
 %include "sys.inc"
 %include "cuda.inc"
 

@@ -14,15 +14,14 @@ extern sys_print
 
 ; Frontier post-step checkpoint promotion.
 ;
-; Replaces tools/apply_nanochat_frontier_step.py in the runtime path: reads
-; Muon/AdamW optimizer checkpoints and writes the next suffixed frontier
+; Reads Muon/AdamW optimizer checkpoints and writes the next suffixed frontier
 ; parameter source, the next frontier stream manifest, and the bounded
 ; AdamW-owned runtime seed files. All state values come from checkpoint and
 ; plan files; the launcher only supplies file paths through the promotion
-; manifest. A Python checker verifies the promoted artifacts afterwards.
+; manifest. Independent verification runs outside production promotion.
 ;
 ; Promotion manifest (tests/benchmark_schedule/d24_frontier_promotion_manifest.bin,
-; written by tools/gen_d24_frontier_promotion_manifest.py):
+; written by build/native_manifest):
 ;   8 bytes magic "D24PROM2", 8 bytes entry count = 17 + depth,
 ;   8 bytes completed step number, 64 bytes NUL-padded output suffix,
 ;   then 256-byte NUL-padded path entries:

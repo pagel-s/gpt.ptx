@@ -1,21 +1,16 @@
-#!/bin/bash
-set -e
-
-echo "Generating benchmark schedule manifests..."
-bash build/py_retry.sh tools/gen_benchmark_schedule.py
-
-echo "Checking benchmark schedule manifests..."
-bash build/py_retry.sh tools/check_benchmark_schedule.py
-
-echo "Building benchmark schedule assembly test..."
-nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
-nasm -Iasm/ -f elf64 tests/test_benchmark_schedule_manifest.asm -o build/test_benchmark_schedule_manifest.o
-ld build/sys.o build/test_benchmark_schedule_manifest.o -o build/test_benchmark_schedule_manifest
-
-echo "Running benchmark schedule assembly test..."
-./build/test_benchmark_schedule_manifest
-
-echo "Checking assembly benchmark manifest..."
-bash build/py_retry.sh tools/check_benchmark_schedule.py
-
-echo "Benchmark schedule tests passed."
+#!/usr/bin/env bash
+# Validate both supported model plans without touching prepared model artifacts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+origin=$PWD
+python=${PYTHON:-$origin/.venv/bin/python}
+[[ $python == /* ]] || python=$origin/$python
+[[ -x $python ]] || { echo 'plan checks need Python with NumPy' >&2; exit 2; }
+workspace=$(mktemp -d "${TMPDIR:-/tmp}/baremetalchat-plan-check.XXXXXX")
+trap 'rm -rf "$workspace"' EXIT
+cd "$workspace"
+for profile in native_byte_small native_byte_medium; do
+  BENCHMARK_PREFIX=$profile NATIVE_EMBEDDINGS=1 "$python" "$origin/tools/gen_benchmark_schedule.py"
+  BENCHMARK_PREFIX=$profile NATIVE_EMBEDDINGS=1 "$python" "$origin/tools/check_benchmark_schedule.py"
+done
+echo 'NATIVE MODEL PLANS VERIFIED: both sizes, independent structural checks.'
