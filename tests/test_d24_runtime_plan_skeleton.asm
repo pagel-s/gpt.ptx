@@ -78,9 +78,33 @@ extern print_uint
     cmp rdi, [cu_func_attention_backward_colreduce_tiled]
     jne %%done
     mov rdi, [cu_func_attention_colreduce_register]
+%ifdef D24_BATCHED_TRAINING
+%if (D24_BATCH_SIZE <= 4) && ((D24_BATCH_SIZE * D24_HEAD_COUNT) <= 16)
+    ; Long full-window columns amortize the doubled shared-memory footprint.
+    cmp rax, 2048
+    jne %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8], 64
+    jne %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8], 2047
+    jb %%selected
+    mov rdi, [cu_func_attention_colreduce_pipeline]
+%endif
+%endif
     jmp %%selected
 %%value:
     mov rdi, [cu_func_attention_value_register]
+%ifdef D24_BATCHED_TRAINING
+%if (D24_BATCH_SIZE <= 8) && ((D24_BATCH_SIZE * D24_HEAD_COUNT) <= 32)
+    ; Keep short windows and high-CTA batches on the smaller shared buffers.
+    cmp rax, 2048
+    ja %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8], 64
+    jne %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8], 127
+    jb %%selected
+    mov rdi, [cu_func_attention_value_pipeline]
+%endif
+%endif
 %%selected:
     mov r8, 64
 %%done:
@@ -1484,6 +1508,8 @@ section .data
     attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled_batch", 0
 %endif
     attention_value_register_kernel_name db "attention_value_register_f32_batch", 0
+    attention_value_pipeline_kernel_name db "attention_value_register_f32_batch_pipeline", 0
+    attention_colreduce_pipeline_kernel_name db "attention_colreduce_register_f32_batch_pipeline", 0
     attention_colreduce_register_kernel_name db "attention_colreduce_register_f32_batch", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled_batch", 0
 %else
@@ -2202,6 +2228,10 @@ section .bss
     kloop_gather_dst resq 1
     cu_func_attention_value_register resq 1
     cu_func_attention_colreduce_register resq 1
+%ifdef D24_BATCHED_TRAINING
+    cu_func_attention_value_pipeline resq 1
+    cu_func_attention_colreduce_pipeline resq 1
+%endif
     cu_func_attention_value_tiled resq 1
     cu_func_attention_value_mma resq 1
     cu_func_softmax resq 1
@@ -7743,6 +7773,16 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [attention_colreduce_register_kernel_name]
     call cuda_module_get_function
+%ifdef D24_BATCHED_TRAINING
+    lea rdi, [cu_func_attention_value_pipeline]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_pipeline_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_colreduce_pipeline]
+    mov rsi, [cu_module]
+    lea rdx, [attention_colreduce_pipeline_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_attention_value_tiled]
     mov rsi, [cu_module]
     lea rdx, [attention_value_tiled_kernel_name]
