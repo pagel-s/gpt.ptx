@@ -78,9 +78,33 @@ extern print_uint
     cmp rdi, [cu_func_attention_backward_colreduce_tiled]
     jne %%done
     mov rdi, [cu_func_attention_colreduce_register]
+%ifdef D24_BATCHED_TRAINING
+%if (D24_BATCH_SIZE <= 4) && ((D24_BATCH_SIZE * D24_HEAD_COUNT) <= 16)
+    ; Long full-window columns amortize the doubled shared-memory footprint.
+    cmp rax, 2048
+    jne %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8], 64
+    jne %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8], 2047
+    jb %%selected
+    mov rdi, [cu_func_attention_colreduce_pipeline]
+%endif
+%endif
     jmp %%selected
 %%value:
     mov rdi, [cu_func_attention_value_register]
+%ifdef D24_BATCHED_TRAINING
+%if (D24_BATCH_SIZE <= 8) && ((D24_BATCH_SIZE * D24_HEAD_COUNT) <= 32)
+    ; Keep short windows and high-CTA batches on the smaller shared buffers.
+    cmp rax, 2048
+    ja %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8], 64
+    jne %%selected
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8], 127
+    jb %%selected
+    mov rdi, [cu_func_attention_value_pipeline]
+%endif
+%endif
 %%selected:
     mov r8, 64
 %%done:
@@ -1301,12 +1325,12 @@ extern print_uint
 %endif
 %endif
 %endif
-; Small resident F32 training shapes can retain each layer's input hidden state.
-; Bound the optional cache at 64 MiB; larger workloads keep frontier replay.
+; Resident F32 training shapes can retain each layer's input hidden state.
+; Bound the optional cache at 128 MiB; newly admitted sizes reserve headroom.
 %ifdef FUSE_KLOOP
 %ifdef FUSE_RACE
 %ifndef D24_BF16_ACT
-%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (64 * 1024 * 1024))
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (128 * 1024 * 1024))
 %define FUSE_RACE_HIDDEN_CACHE 1
 %endif
 %endif
@@ -1314,7 +1338,9 @@ extern print_uint
 %endif
 %ifdef FUSE_RACE_HIDDEN_CACHE
 ; Snapshot the backward inputs that would otherwise require a full block replay.
-; Keep a bounded cache; larger F32 geometries retain the existing recomputation.
+; Physical batches can retain at most 3 GiB. Larger optional allocations
+; require a separate free-memory reserve before any backward workspaces grow.
+%define ACTIVATION_CACHE_LIMIT_BYTES (3 * 1024 * 1024 * 1024)
 %ifdef D24_BATCHED_TRAINING
 %define ACTIVATION_CACHE_PROBS_BYTES (D24_BATCH_SIZE * D24_SEQ_LEN * D24_SEQ_LEN * D24_HEAD_COUNT * 4)
 %else
@@ -1326,15 +1352,15 @@ extern print_uint
 ; Retain the forward attention output when its extension fits the same
 ; budget. Add LN1, residual V and pre/post-rotary Q/K only when all seven
 ; slices fit; otherwise retain the smaller cache and recomputation policy.
-%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_ATTENTION_CACHE 1
 %define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES)
-%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_QKV_CACHE 1
 %define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES)
 %endif
 %endif
-%if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_ACTIVATION_CACHE 1
 %endif
 %endif
@@ -1482,6 +1508,8 @@ section .data
     attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled_batch", 0
 %endif
     attention_value_register_kernel_name db "attention_value_register_f32_batch", 0
+    attention_value_pipeline_kernel_name db "attention_value_register_f32_batch_pipeline", 0
+    attention_colreduce_pipeline_kernel_name db "attention_colreduce_register_f32_batch_pipeline", 0
     attention_colreduce_register_kernel_name db "attention_colreduce_register_f32_batch", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled_batch", 0
 %else
@@ -2200,6 +2228,10 @@ section .bss
     kloop_gather_dst resq 1
     cu_func_attention_value_register resq 1
     cu_func_attention_colreduce_register resq 1
+%ifdef D24_BATCHED_TRAINING
+    cu_func_attention_value_pipeline resq 1
+    cu_func_attention_colreduce_pipeline resq 1
+%endif
     cu_func_attention_value_tiled resq 1
     cu_func_attention_value_mma resq 1
     cu_func_softmax resq 1
@@ -2299,6 +2331,10 @@ section .bss
     d_frontier_norm resq 1
 %ifdef FUSE_RACE_HIDDEN_CACHE
     d_forward_hidden_cache resq 1
+%if (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES) > (64 * 1024 * 1024)
+    hidden_cache_free_bytes resq 1
+    hidden_cache_total_bytes resq 1
+%endif
 %endif
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     d_attention_probs_owned resq 1
@@ -2307,6 +2343,10 @@ section .bss
     activation_cache_copy_ptrs resq 8
     activation_cache_copy_counts resq 2
     d_forward_activation_cache resq 1
+%if (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES) > (1024 * 1024 * 1024)
+    activation_cache_free_bytes resq 1
+    activation_cache_total_bytes resq 1
+%endif
     forward_activation_snapshot_active resq 1
 %endif
     d_transition_resid resq 1
@@ -7737,6 +7777,16 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [attention_colreduce_register_kernel_name]
     call cuda_module_get_function
+%ifdef D24_BATCHED_TRAINING
+    lea rdi, [cu_func_attention_value_pipeline]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_pipeline_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_colreduce_pipeline]
+    mov rsi, [cu_module]
+    lea rdx, [attention_colreduce_pipeline_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_attention_value_tiled]
     mov rsi, [cu_module]
     lea rdx, [attention_value_tiled_kernel_name]
@@ -13986,12 +14036,32 @@ generation_reforward:
     jne .hidden_cache_allocation_ready
     ; Cache allocations are optional: memory pressure keeps the original
     ; prefix replay and per-layer reconstruction paths available.
+%if (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES) > (64 * 1024 * 1024)
+    ; Keep 4 GiB free before admitting a newly eligible hidden cache.
+    ; Existing <=64 MiB allocations retain their original policy.
+    lea rdi, [hidden_cache_free_bytes]
+    lea rsi, [hidden_cache_total_bytes]
+    call cuda_mem_get_info
+    mov rax, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES + 4 * 1024 * 1024 * 1024)
+    cmp [hidden_cache_free_bytes], rax
+    jb .hidden_cache_allocation_ready
+%endif
     lea rdi, [d_forward_hidden_cache]
     mov rsi, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     call cuda_mem_alloc_optional
     cmp qword [d_forward_hidden_cache], 0
     je .hidden_cache_allocation_ready
 %ifdef FUSE_RACE_ACTIVATION_CACHE
+%if (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES) > (1024 * 1024 * 1024)
+    ; Leave 4 GiB free for later mandatory backward/optimizer allocations.
+    ; Existing <=1 GiB cache allocations retain their original policy.
+    lea rdi, [activation_cache_free_bytes]
+    lea rsi, [activation_cache_total_bytes]
+    call cuda_mem_get_info
+    mov rax, (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES + 4 * 1024 * 1024 * 1024)
+    cmp [activation_cache_free_bytes], rax
+    jb .hidden_cache_allocation_ready
+%endif
     lea rdi, [d_forward_activation_cache]
     mov rsi, (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES)
     call cuda_mem_alloc_optional

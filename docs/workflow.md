@@ -65,6 +65,8 @@ coverage includes the two presets and the custom example above: 8 layers, width
 16-layer/width-512 configurations at context 128. Other configurations need GPU
 verification and sufficient memory.
 
+Available GPU memory affects large-batch throughput: eligible runs retain more forward activations, and the runtime recomputes them when caching is unavailable.
+
 ## Set the training budget
 
 Choose a number of optimizer steps, such as this example budget:
@@ -263,7 +265,15 @@ additional verification.
 
 ## Recorded verification
 
-Current performance source `7eb16b2` passes 34 CPU tests, three B3/A2/K3
+Current performance source `3285b90` follows PR21 merge `c26e927`.
+Source `3285b90` passes 34 CPU tests, 17 fully independent training cases and 3 B3/A2/K3 production workflows through promotion, decode/replay and independent logits. Seven paired K41 comparisons preserve complete gradients and optimizer
+state; the independent coverage includes 4/1024/S2048/B2/K1 and
+16/512/S2048/B1/K1, plus 16/512/S512/B8/K1. The inherited strict `8/256/S256/B8/A1/K3` failure remains recorded: four gradient and nine parameter elements exceed unchanged tolerances, with byte-identical native states and losses against the retained control. It is excluded from positive counts.
+At `8/256/S513/B16`, the compiled PyTorch reference fails the unchanged gradient gate in fifteen tensors, so its timing is excluded. Native prechecks, the eager reference and the separate fully independent native training case pass; native and eager timings remain available.
+[Follow-up validation](batch-followup-validation.json) records the current checks and
+[scaling](scaling.md) separates current measurements from earlier evidence.
+
+At the first-five milestone, performance source `7eb16b2` passed 34 CPU tests, three B3/A2/K3
 production workflows and fourteen fully independent training checks. Seven paired
 41-update comparisons preserve exact native gradients and optimizer states.
 An inherited strict `8/256/S256/B8/A1/K3` failure remains recorded with unchanged

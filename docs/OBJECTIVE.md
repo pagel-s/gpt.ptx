@@ -61,7 +61,19 @@ The complete workflows passed on Linux/RTX 4080 on 2026-11-11. All three
 configurations completed preparation, three real optimizer steps, checkpoint
 promotion, decode/replay and independent inference checks.
 
-Current source `7eb16b2` passes 34 CPU tests, fourteen fully independent
+Current source `3285b90` completes the one-context follow-up to `c26e927`.
+One further Astra Ultra context evaluated 5 candidates and selected 4 assembly/PTX commits after the first 5 contexts selected 17 of 25 candidates.
+Source `3285b90` passes 34 CPU tests, 17 fully independent training cases and 3 B3/A2/K3 production workflows through promotion, decode/replay and independent logits. Seven K41 native pairs preserve complete states. Fresh training
+comparisons cover five core sizes and 19 scaling geometries; four
+incremental inference comparisons preserve all token/logit bits and pass short
+F32/generation-BF16 references. The inherited strict `8/256/S256/B8/A1/K3` failure remains recorded: four gradient and nine parameter elements exceed unchanged tolerances, with byte-identical native states and losses against the retained control. It is excluded from positive counts.
+The training publication retains 71 valid timing records
+(15 core and 56 scaling), each with ninety samples. At `8/256/S513/B16`, the compiled PyTorch reference fails the unchanged gradient gate in fifteen tensors, so its timing is excluded. Native prechecks, the eager reference and the separate fully independent native training case pass; native and eager timings remain available.
+[Follow-up validation](batch-followup-validation.json) records this round; the [scaling report](scaling.md) gives measured
+gains, regressions or near-neutral results with their timing boundaries.
+Compiler bounds remain broader than the verified configurations.
+
+At the first-five milestone, source `7eb16b2` passed 34 CPU tests, fourteen fully independent
 training checks and three B3/A2/K3 production workflows through promotion and
 both inference modes. Seven paired 41-update comparisons retain exact native
 gradient and optimizer images. Fresh comparisons cover five model sizes and

@@ -3,11 +3,11 @@
   "passed": true,
   "root": "/tmp/baremetalchat",
   "requested_revisions": {
-    "base": "bee6122",
-    "candidate": "7eb16b2f1965e0c465800dcf8e2a04e90569799b"
+    "base": "c26e927435a2c3df08459877991019833097f0b1",
+    "candidate": "3285b9052d0db86f0a3de656f44e80b7b9435277"
   },
   "harness_sha256": "8f0a01dc84decf0b764b9c3b639a64f2b1c17ba660ed5f798ba9760461fd3f81",
-  "harness_copy": "/var/tmp/bmc-batch-final-inference/harness.py",
+  "harness_copy": "/var/tmp/bmc-batch-next-inference/harness.py",
   "harness_copy_sha256": "8f0a01dc84decf0b764b9c3b639a64f2b1c17ba660ed5f798ba9760461fd3f81",
   "timing_scope": "Wall time from immediately before subprocess.run of the native ELF until it exits: process startup, model/file loading, CUDA/JIT initialization, prefill, decode, greedy selection, native output writes and teardown. Builds, manifest preparation/restoration, parent output copying/checks, hashing and independent NumPy references are outside timing. One retained warmup and five alternating measured runs per revision/case; fresh private CUDA cache per revision/case, retained after warmup.",
   "clock": "time.perf_counter_ns (monotonic wall)",
@@ -56,22 +56,22 @@
   "measured_repetitions_per_variant": 5,
   "sources": {
     "base": {
-      "revision": "bee6122c75e89bc912cbb9ff710644d3a18147d7",
-      "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-      "archive": "/var/tmp/bmc-batch-final-inference/sources/base/source.tar",
-      "source_archive_sha256": "65db7d686eb514f6bd868ed423904c90f5351e506114f00eac030ed02dd9e5ea",
-      "tracked_inventory": "/var/tmp/bmc-batch-final-inference/sources/base/tracked-files.json",
-      "tracked_inventory_sha256": "e45034525cec076af09fc8552f22f172cf5e79203e20a7be2b9941ca9d8aea7d",
+      "revision": "c26e927435a2c3df08459877991019833097f0b1",
+      "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+      "archive": "/var/tmp/bmc-batch-next-inference/sources/base/source.tar",
+      "source_archive_sha256": "f2b7ce6d6a73d31e2e8e634f425de67e014248b91d91e038c5c5e7a19348e992",
+      "tracked_inventory": "/var/tmp/bmc-batch-next-inference/sources/base/tracked-files.json",
+      "tracked_inventory_sha256": "464fc718ad94a50ebbff8936c558a31e434ec1543a601394091481ec83f7a85f",
       "reference_generation_sha256": "c26b2f2f508b578c97bb3a216fac581c178c7db070e9ff805430072634f31ff5",
       "reference_schedule_sha256": "363fabb75556483ad407826be5a468d6d73af1c91586e414ef8ee44e5ba6a64c"
     },
     "candidate": {
-      "revision": "7eb16b2f1965e0c465800dcf8e2a04e90569799b",
-      "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-      "archive": "/var/tmp/bmc-batch-final-inference/sources/candidate/source.tar",
-      "source_archive_sha256": "1d8b3fecf9d5f927e07c89219c5b9b98405aadfdb77a8811c77f10d94f5165c9",
-      "tracked_inventory": "/var/tmp/bmc-batch-final-inference/sources/candidate/tracked-files.json",
-      "tracked_inventory_sha256": "23da8b8fe35b5762d544bf6fe88a9a896a79388f9b018ba14d86c80b34b8aecf",
+      "revision": "3285b9052d0db86f0a3de656f44e80b7b9435277",
+      "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+      "archive": "/var/tmp/bmc-batch-next-inference/sources/candidate/source.tar",
+      "source_archive_sha256": "77d2564bbf63a12ec6906176feb21142b7885ce13795b25fe675f55da830e824",
+      "tracked_inventory": "/var/tmp/bmc-batch-next-inference/sources/candidate/tracked-files.json",
+      "tracked_inventory_sha256": "175b77bb01f24e6894810a217c13ab1f402753c459a12816ec661abfe6886bde",
       "reference_generation_sha256": "c26b2f2f508b578c97bb3a216fac581c178c7db070e9ff805430072634f31ff5",
       "reference_schedule_sha256": "363fabb75556483ad407826be5a468d6d73af1c91586e414ef8ee44e5ba6a64c"
     }
@@ -91,9 +91,9 @@
       "window_sha256": "b4654b346f9cce1dc59e4ac99d9c776bf04792073a42904685a9c49759b1bb56",
       "variants": {
         "base": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20",
-          "binary_sha256": "6836c21151f85d1742ceb16cbd323bf03d401e2becf9c93228956a50013484f6",
-          "meta_sha256": "d8d471cd85c19dcce0e25dbb040ce95aaeb0792e429e2aad9293c9a69d9ed00a",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20",
+          "binary_sha256": "caa15151c0334ed73c06a6e2071eeb9d620cea01a585b7275db59fb22e3d83e3",
+          "meta_sha256": "8055a5c8f012fa4254ba0919c1552bf198f5f7f4efc13679c5cb7f6354c60413",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d4w128s37p17n20",
@@ -130,7 +130,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/base/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/base/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "7157e3bb709e7ace379da828b3d56988067737519e49c5ad2db30fa81d9f79ef",
@@ -146,21 +146,21 @@
             "rotary_sin_seed_f32.bin": "3a7ecb79a47d9b82511e567d0051541b1cd7723cab5faa41eb8549572f037f77",
             "runtime_manifest.bin": "a8f3460510f95aecef0bb44664e05f6a4345d7ce350c1827921215291e1d6e17"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 2251245770,
-            "elapsed_ms": 2251.24577,
+            "elapsed_ns": 2805340340,
+            "elapsed_ms": 2805.34034,
             "cpu_affinity": [
               0,
               1,
@@ -181,12 +181,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.warmup/generation.tokens.bin",
                 "bytes": 176,
                 "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.warmup/generation.logits.bin",
                 "bytes": 20480,
                 "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
               }
@@ -217,17 +217,17 @@
             "variant": "base",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 210940423,
-              "elapsed_ms": 210.940423,
+              "elapsed_ns": 199646985,
+              "elapsed_ms": 199.646985,
               "cpu_affinity": [
                 0,
                 1,
@@ -248,12 +248,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured0/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured0/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -284,16 +284,16 @@
               "variant": "base",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 216419632,
-              "elapsed_ms": 216.419632,
+              "elapsed_ns": 213383469,
+              "elapsed_ms": 213.383469,
               "cpu_affinity": [
                 0,
                 1,
@@ -314,12 +314,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured1/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured1/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -350,16 +350,16 @@
               "variant": "base",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 198983822,
-              "elapsed_ms": 198.983822,
+              "elapsed_ns": 207569832,
+              "elapsed_ms": 207.569832,
               "cpu_affinity": [
                 0,
                 1,
@@ -380,12 +380,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured2/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured2/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -416,16 +416,16 @@
               "variant": "base",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 192901315,
-              "elapsed_ms": 192.901315,
+              "elapsed_ns": 199496114,
+              "elapsed_ms": 199.496114,
               "cpu_affinity": [
                 0,
                 1,
@@ -446,12 +446,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured3/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured3/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -482,16 +482,16 @@
               "variant": "base",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 196398012,
-              "elapsed_ms": 196.398012,
+              "elapsed_ns": 206880428,
+              "elapsed_ms": 206.880428,
               "cpu_affinity": [
                 0,
                 1,
@@ -512,12 +512,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured4/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured4/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -548,15 +548,15 @@
               "variant": "base",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.measured4"
             }
           ],
-          "median_ms": 198.983822
+          "median_ms": 206.880428
         },
         "candidate": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20",
-          "binary_sha256": "caa15151c0334ed73c06a6e2071eeb9d620cea01a585b7275db59fb22e3d83e3",
-          "meta_sha256": "79e7e7435d32545e8f7a00635d09583923decfb740277d366abe144baaca9392",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20",
+          "binary_sha256": "f492cdc08b020f3fb533b56590716b80eed6a47cd1ebd2336d964c6cb1296517",
+          "meta_sha256": "197a9a06148cd239203518820c5546e7a2c4df1e1f755df64b19b72f44ee6bb0",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d4w128s37p17n20",
@@ -593,7 +593,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/candidate/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/candidate/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "7157e3bb709e7ace379da828b3d56988067737519e49c5ad2db30fa81d9f79ef",
@@ -609,21 +609,21 @@
             "rotary_sin_seed_f32.bin": "3a7ecb79a47d9b82511e567d0051541b1cd7723cab5faa41eb8549572f037f77",
             "runtime_manifest.bin": "a8f3460510f95aecef0bb44664e05f6a4345d7ce350c1827921215291e1d6e17"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 2775838744,
-            "elapsed_ms": 2775.838744,
+            "elapsed_ns": 2831605074,
+            "elapsed_ms": 2831.605074,
             "cpu_affinity": [
               0,
               1,
@@ -644,12 +644,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.warmup/generation.tokens.bin",
                 "bytes": 176,
                 "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.warmup/generation.logits.bin",
                 "bytes": 20480,
                 "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
               }
@@ -680,17 +680,17 @@
             "variant": "candidate",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 206902067,
-              "elapsed_ms": 206.902067,
+              "elapsed_ns": 202748617,
+              "elapsed_ms": 202.748617,
               "cpu_affinity": [
                 0,
                 1,
@@ -711,12 +711,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured0/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured0/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -747,16 +747,16 @@
               "variant": "candidate",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 222935556,
-              "elapsed_ms": 222.935556,
+              "elapsed_ns": 222769019,
+              "elapsed_ms": 222.769019,
               "cpu_affinity": [
                 0,
                 1,
@@ -777,12 +777,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured1/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured1/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -813,16 +813,16 @@
               "variant": "candidate",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 216003795,
-              "elapsed_ms": 216.003795,
+              "elapsed_ns": 220702632,
+              "elapsed_ms": 220.702632,
               "cpu_affinity": [
                 0,
                 1,
@@ -843,12 +843,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured2/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured2/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -879,16 +879,16 @@
               "variant": "candidate",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 197058518,
-              "elapsed_ms": 197.058518,
+              "elapsed_ns": 211555953,
+              "elapsed_ms": 211.555953,
               "cpu_affinity": [
                 0,
                 1,
@@ -909,12 +909,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured3/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured3/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -945,16 +945,16 @@
               "variant": "candidate",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 193018447,
-              "elapsed_ms": 193.018447,
+              "elapsed_ns": 201838419,
+              "elapsed_ms": 201.838419,
               "cpu_affinity": [
                 0,
                 1,
@@ -975,12 +975,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured4/generation.tokens.bin",
                   "bytes": 176,
                   "sha256": "7d89a1ac645f9d067ed5103f0cb745756ffc75504563714754d9bcee4dfdbd8c"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured4/generation.logits.bin",
                   "bytes": 20480,
                   "sha256": "4c00f39b5723e4140faddc51cbe225b7051f2876b907003eb4c1a12d28f29d7f"
                 }
@@ -1011,10 +1011,10 @@
               "variant": "candidate",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.measured4"
             }
           ],
-          "median_ms": 206.902067
+          "median_ms": 211.555953
         }
       },
       "run_order": [
@@ -1073,12 +1073,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 188963475,
-            "elapsed_ms": 188.963475,
+            "elapsed_ns": 192261868,
+            "elapsed_ms": 192.261868,
             "cpu_affinity": [
               0,
               1,
@@ -1099,12 +1099,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "fafb585de94c9bdf70f69213e7a0e7393c1e0efce7610f617b9596ddb3f17724"
               }
@@ -1119,10 +1119,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -1163,12 +1163,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 190851288,
-            "elapsed_ms": 190.851288,
+            "elapsed_ns": 196345086,
+            "elapsed_ms": 196.345086,
             "cpu_affinity": [
               0,
               1,
@@ -1189,12 +1189,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "fafb585de94c9bdf70f69213e7a0e7393c1e0efce7610f617b9596ddb3f17724"
               }
@@ -1209,10 +1209,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -1253,12 +1253,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d4w128s37p17n20"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 210350918,
-            "elapsed_ms": 210.350918,
+            "elapsed_ns": 197864300,
+            "elapsed_ms": 197.8643,
             "cpu_affinity": [
               0,
               1,
@@ -1279,12 +1279,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "90f4964cc7f6a02023003d9fe6667a47c27adb3610696ed25b1859c98cdb6747"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/base.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/base.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "4ddd3fee2475631ca86c0040ee96b1d8bd403330fa1f7457fc728823095d58c7"
               }
@@ -1299,10 +1299,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -1343,12 +1343,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d4w128s37p17n20"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 185008032,
-            "elapsed_ms": 185.008032,
+            "elapsed_ns": 196127115,
+            "elapsed_ms": 196.127115,
             "cpu_affinity": [
               0,
               1,
@@ -1369,12 +1369,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "90f4964cc7f6a02023003d9fe6667a47c27adb3610696ed25b1859c98cdb6747"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d4w128s37p17n20/candidate.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d4w128s37p17n20/candidate.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "4ddd3fee2475631ca86c0040ee96b1d8bd403330fa1f7457fc728823095d58c7"
               }
@@ -1389,10 +1389,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -1431,7 +1431,7 @@
       ],
       "initial_inputs_bit_exact": true,
       "all_native_output_bits_equal": true,
-      "speedup": 0.9617295026830255,
+      "speedup": 0.9778993456166181,
       "passed": true
     },
     {
@@ -1448,9 +1448,9 @@
       "window_sha256": "65d9ba38b626f04f9d121e221d74f6a29890eb23b05982db28aad2153e7e77f8",
       "variants": {
         "base": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256",
-          "binary_sha256": "d64c26d0ed6c1ae09072c2999ff6352326cc9179d974ee5e8ba610805059bcf7",
-          "meta_sha256": "901d6d4fee0ada676482193eb57b24fb9cb945aa3c4e1fae3050622fdd55578d",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256",
+          "binary_sha256": "f1ccc5ee954e7a90e6c826e343ed9087d849f90f5d4ad9c7122a3b98cf1c3fdf",
+          "meta_sha256": "79989b14f43c1db4bf934d061db454c576b183c0cf3995efd67343e210482972",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d8w256s512p256n256",
@@ -1487,7 +1487,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/base/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/base/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "a134806cf12dcad735935f987f3d37303033227761bb447ad0a99b43a57920cc",
@@ -1503,21 +1503,21 @@
             "rotary_sin_seed_f32.bin": "7d65bf797db1cc5239cc0945379bf8ede2d278a580e82ed17c7a54a3ab7e039f",
             "runtime_manifest.bin": "67e6c9a3ae22ea809685a3fbe4ae446c472ca0e0c6e4ccd3496ffc58e6d547d4"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 2582714697,
-            "elapsed_ms": 2582.714697,
+            "elapsed_ns": 2974407515,
+            "elapsed_ms": 2974.407515,
             "cpu_affinity": [
               0,
               1,
@@ -1538,12 +1538,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.warmup/generation.tokens.bin",
                 "bytes": 2064,
                 "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.warmup/generation.logits.bin",
                 "bytes": 262144,
                 "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
               }
@@ -1810,17 +1810,17 @@
             "variant": "base",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 470035165,
-              "elapsed_ms": 470.035165,
+              "elapsed_ns": 346082770,
+              "elapsed_ms": 346.08277,
               "cpu_affinity": [
                 0,
                 1,
@@ -1841,12 +1841,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured0/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured0/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -2113,16 +2113,16 @@
               "variant": "base",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 467565513,
-              "elapsed_ms": 467.565513,
+              "elapsed_ns": 352075284,
+              "elapsed_ms": 352.075284,
               "cpu_affinity": [
                 0,
                 1,
@@ -2143,12 +2143,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured1/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured1/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -2415,16 +2415,16 @@
               "variant": "base",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 474301500,
-              "elapsed_ms": 474.3015,
+              "elapsed_ns": 346798193,
+              "elapsed_ms": 346.798193,
               "cpu_affinity": [
                 0,
                 1,
@@ -2445,12 +2445,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured2/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured2/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -2717,16 +2717,16 @@
               "variant": "base",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 465271906,
-              "elapsed_ms": 465.271906,
+              "elapsed_ns": 374881615,
+              "elapsed_ms": 374.881615,
               "cpu_affinity": [
                 0,
                 1,
@@ -2747,12 +2747,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured3/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured3/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -3019,16 +3019,16 @@
               "variant": "base",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 475756668,
-              "elapsed_ms": 475.756668,
+              "elapsed_ns": 351738188,
+              "elapsed_ms": 351.738188,
               "cpu_affinity": [
                 0,
                 1,
@@ -3049,12 +3049,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured4/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured4/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -3321,15 +3321,15 @@
               "variant": "base",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.measured4"
             }
           ],
-          "median_ms": 470.035165
+          "median_ms": 351.738188
         },
         "candidate": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256",
-          "binary_sha256": "f1ccc5ee954e7a90e6c826e343ed9087d849f90f5d4ad9c7122a3b98cf1c3fdf",
-          "meta_sha256": "e02965744ead11da499df77398b8fce5f53dbe598967d72a9799472323a86192",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256",
+          "binary_sha256": "05b2157e45164596b32f4cc82adcf990a7775594ca762f7a806421a7a0edc379",
+          "meta_sha256": "cb77ba251329b182a19f19d629c8d9d08dc7433f6dfed7b6155d7653e2bf60f6",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d8w256s512p256n256",
@@ -3366,7 +3366,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/candidate/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/candidate/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "a134806cf12dcad735935f987f3d37303033227761bb447ad0a99b43a57920cc",
@@ -3382,21 +3382,21 @@
             "rotary_sin_seed_f32.bin": "7d65bf797db1cc5239cc0945379bf8ede2d278a580e82ed17c7a54a3ab7e039f",
             "runtime_manifest.bin": "67e6c9a3ae22ea809685a3fbe4ae446c472ca0e0c6e4ccd3496ffc58e6d547d4"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 2962923748,
-            "elapsed_ms": 2962.923748,
+            "elapsed_ns": 2976417153,
+            "elapsed_ms": 2976.417153,
             "cpu_affinity": [
               0,
               1,
@@ -3417,12 +3417,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.warmup/generation.tokens.bin",
                 "bytes": 2064,
                 "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.warmup/generation.logits.bin",
                 "bytes": 262144,
                 "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
               }
@@ -3689,17 +3689,17 @@
             "variant": "candidate",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 361435543,
-              "elapsed_ms": 361.435543,
+              "elapsed_ns": 350975518,
+              "elapsed_ms": 350.975518,
               "cpu_affinity": [
                 0,
                 1,
@@ -3720,12 +3720,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured0/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured0/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -3992,16 +3992,16 @@
               "variant": "candidate",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 350277101,
-              "elapsed_ms": 350.277101,
+              "elapsed_ns": 376006038,
+              "elapsed_ms": 376.006038,
               "cpu_affinity": [
                 0,
                 1,
@@ -4022,12 +4022,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured1/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured1/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -4294,16 +4294,16 @@
               "variant": "candidate",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 356364841,
-              "elapsed_ms": 356.364841,
+              "elapsed_ns": 346736425,
+              "elapsed_ms": 346.736425,
               "cpu_affinity": [
                 0,
                 1,
@@ -4324,12 +4324,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured2/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured2/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -4596,16 +4596,16 @@
               "variant": "candidate",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 360682459,
-              "elapsed_ms": 360.682459,
+              "elapsed_ns": 344343851,
+              "elapsed_ms": 344.343851,
               "cpu_affinity": [
                 0,
                 1,
@@ -4626,12 +4626,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured3/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured3/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -4898,16 +4898,16 @@
               "variant": "candidate",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 355359254,
-              "elapsed_ms": 355.359254,
+              "elapsed_ns": 345216377,
+              "elapsed_ms": 345.216377,
               "cpu_affinity": [
                 0,
                 1,
@@ -4928,12 +4928,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured4/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured4/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "0b187e79765da30765cdfe2113a09552eeff86ab2b895c43071b2bd9ff630c1f"
                 }
@@ -5200,10 +5200,10 @@
               "variant": "candidate",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.measured4"
             }
           ],
-          "median_ms": 356.364841
+          "median_ms": 346.736425
         }
       },
       "run_order": [
@@ -5262,12 +5262,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 214081783,
-            "elapsed_ms": 214.081783,
+            "elapsed_ns": 213425304,
+            "elapsed_ms": 213.425304,
             "cpu_affinity": [
               0,
               1,
@@ -5288,12 +5288,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "0a15d0935f16970bc01a8d217fed0eb9016298ca79b2828dc2c6ebed9225c043"
               }
@@ -5308,10 +5308,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -5352,12 +5352,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 209997251,
-            "elapsed_ms": 209.997251,
+            "elapsed_ns": 204261388,
+            "elapsed_ms": 204.261388,
             "cpu_affinity": [
               0,
               1,
@@ -5378,12 +5378,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "0a15d0935f16970bc01a8d217fed0eb9016298ca79b2828dc2c6ebed9225c043"
               }
@@ -5398,10 +5398,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -5442,12 +5442,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 209160267,
-            "elapsed_ms": 209.160267,
+            "elapsed_ns": 209623998,
+            "elapsed_ms": 209.623998,
             "cpu_affinity": [
               0,
               1,
@@ -5468,12 +5468,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "9ed2a76fa8c2d535ca93af6cfacd089fda7b11ad3f6fe5adcb43bf98bdca7289"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/base.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/base.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "97488495fa9144bdeffa821ad53ae771dd3497d858581dca35862d02b22a1224"
               }
@@ -5488,10 +5488,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -5532,12 +5532,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 208101139,
-            "elapsed_ms": 208.101139,
+            "elapsed_ns": 209251893,
+            "elapsed_ms": 209.251893,
             "cpu_affinity": [
               0,
               1,
@@ -5558,12 +5558,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "9ed2a76fa8c2d535ca93af6cfacd089fda7b11ad3f6fe5adcb43bf98bdca7289"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s512p256n256/candidate.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s512p256n256/candidate.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "97488495fa9144bdeffa821ad53ae771dd3497d858581dca35862d02b22a1224"
               }
@@ -5578,10 +5578,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -5620,7 +5620,7 @@
       ],
       "initial_inputs_bit_exact": true,
       "all_native_output_bits_equal": true,
-      "speedup": 1.3189717697206835,
+      "speedup": 1.0144252597632337,
       "passed": true
     },
     {
@@ -5637,9 +5637,9 @@
       "window_sha256": "65d9ba38b626f04f9d121e221d74f6a29890eb23b05982db28aad2153e7e77f8",
       "variants": {
         "base": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256",
-          "binary_sha256": "f51c4688aa60d9d7bbc0b05708449c9d1b6897836f39821d807528e60d3b57c7",
-          "meta_sha256": "cc3439e4ec885f3617c767a55bae03a38a8d301bf7b0d803ab98226f34f21bd5",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256",
+          "binary_sha256": "339eb0e6e0e692a1f288ab32d091daf5d717bae81852924f1c1377597785c49f",
+          "meta_sha256": "19d8bb8fce54ecbf5629194d836354714cbefbac92621818ca3d4f2725123d7a",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d16w512s512p256n256",
@@ -5676,7 +5676,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/base/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/base/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "ea2e11178d20710823702d02673eaf46c4a2e82f484ab1f73bb7d8f6cc571814",
@@ -5692,21 +5692,21 @@
             "rotary_sin_seed_f32.bin": "7d65bf797db1cc5239cc0945379bf8ede2d278a580e82ed17c7a54a3ab7e039f",
             "runtime_manifest.bin": "1ccd575eaf871457999aa6d372aacea673a03d765c07aae45243ff76dd7e710f"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 3214634428,
-            "elapsed_ms": 3214.634428,
+            "elapsed_ns": 3421075014,
+            "elapsed_ms": 3421.075014,
             "cpu_affinity": [
               0,
               1,
@@ -5727,12 +5727,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.warmup/generation.tokens.bin",
                 "bytes": 2064,
                 "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.warmup/generation.logits.bin",
                 "bytes": 262144,
                 "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
               }
@@ -5999,17 +5999,17 @@
             "variant": "base",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 1051504910,
-              "elapsed_ms": 1051.50491,
+              "elapsed_ns": 779519067,
+              "elapsed_ms": 779.519067,
               "cpu_affinity": [
                 0,
                 1,
@@ -6030,12 +6030,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured0/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured0/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -6302,16 +6302,16 @@
               "variant": "base",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 1031383562,
-              "elapsed_ms": 1031.383562,
+              "elapsed_ns": 789318402,
+              "elapsed_ms": 789.318402,
               "cpu_affinity": [
                 0,
                 1,
@@ -6332,12 +6332,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured1/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured1/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -6604,16 +6604,16 @@
               "variant": "base",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 1029688447,
-              "elapsed_ms": 1029.688447,
+              "elapsed_ns": 781259967,
+              "elapsed_ms": 781.259967,
               "cpu_affinity": [
                 0,
                 1,
@@ -6634,12 +6634,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured2/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured2/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -6906,16 +6906,16 @@
               "variant": "base",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 1044535582,
-              "elapsed_ms": 1044.535582,
+              "elapsed_ns": 786516719,
+              "elapsed_ms": 786.516719,
               "cpu_affinity": [
                 0,
                 1,
@@ -6936,12 +6936,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured3/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured3/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -7208,16 +7208,16 @@
               "variant": "base",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 1040469844,
-              "elapsed_ms": 1040.469844,
+              "elapsed_ns": 779987728,
+              "elapsed_ms": 779.987728,
               "cpu_affinity": [
                 0,
                 1,
@@ -7238,12 +7238,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured4/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured4/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -7510,15 +7510,15 @@
               "variant": "base",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.measured4"
             }
           ],
-          "median_ms": 1040.469844
+          "median_ms": 781.259967
         },
         "candidate": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256",
-          "binary_sha256": "339eb0e6e0e692a1f288ab32d091daf5d717bae81852924f1c1377597785c49f",
-          "meta_sha256": "ae725baaa31e19e1495c18e1353f1a12a1980f55cbf3fcaa660740877c55bae4",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256",
+          "binary_sha256": "c57cc75eef0bcd4c7360ff18937af9e24922565662c8f9baa579da7d06e586f8",
+          "meta_sha256": "e661eaae9544a853d89362cb82f8660cbc9d8fc5353ab139a71233d441c1b844",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d16w512s512p256n256",
@@ -7555,7 +7555,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/candidate/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/candidate/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "ea2e11178d20710823702d02673eaf46c4a2e82f484ab1f73bb7d8f6cc571814",
@@ -7571,21 +7571,21 @@
             "rotary_sin_seed_f32.bin": "7d65bf797db1cc5239cc0945379bf8ede2d278a580e82ed17c7a54a3ab7e039f",
             "runtime_manifest.bin": "1ccd575eaf871457999aa6d372aacea673a03d765c07aae45243ff76dd7e710f"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 3358095112,
-            "elapsed_ms": 3358.095112,
+            "elapsed_ns": 3387417632,
+            "elapsed_ms": 3387.417632,
             "cpu_affinity": [
               0,
               1,
@@ -7606,12 +7606,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.warmup/generation.tokens.bin",
                 "bytes": 2064,
                 "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.warmup/generation.logits.bin",
                 "bytes": 262144,
                 "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
               }
@@ -7878,17 +7878,17 @@
             "variant": "candidate",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 807598306,
-              "elapsed_ms": 807.598306,
+              "elapsed_ns": 792729768,
+              "elapsed_ms": 792.729768,
               "cpu_affinity": [
                 0,
                 1,
@@ -7909,12 +7909,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured0/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured0/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -8181,16 +8181,16 @@
               "variant": "candidate",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 773288627,
-              "elapsed_ms": 773.288627,
+              "elapsed_ns": 797671462,
+              "elapsed_ms": 797.671462,
               "cpu_affinity": [
                 0,
                 1,
@@ -8211,12 +8211,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured1/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured1/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -8483,16 +8483,16 @@
               "variant": "candidate",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 773014980,
-              "elapsed_ms": 773.01498,
+              "elapsed_ns": 804246158,
+              "elapsed_ms": 804.246158,
               "cpu_affinity": [
                 0,
                 1,
@@ -8513,12 +8513,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured2/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured2/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -8785,16 +8785,16 @@
               "variant": "candidate",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 793086140,
-              "elapsed_ms": 793.08614,
+              "elapsed_ns": 790110462,
+              "elapsed_ms": 790.110462,
               "cpu_affinity": [
                 0,
                 1,
@@ -8815,12 +8815,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured3/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured3/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -9087,16 +9087,16 @@
               "variant": "candidate",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 796052717,
-              "elapsed_ms": 796.052717,
+              "elapsed_ns": 776789661,
+              "elapsed_ms": 776.789661,
               "cpu_affinity": [
                 0,
                 1,
@@ -9117,12 +9117,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured4/generation.tokens.bin",
                   "bytes": 2064,
                   "sha256": "82103beed8629a59deeae04dd0209a0aa58691835d1d448fbd27867979749d48"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured4/generation.logits.bin",
                   "bytes": 262144,
                   "sha256": "b65bf198ab3cc171fa8d35666f280007ec4c33449393531615c2f231f4813816"
                 }
@@ -9389,10 +9389,10 @@
               "variant": "candidate",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.measured4"
             }
           ],
-          "median_ms": 793.08614
+          "median_ms": 792.729768
         }
       },
       "run_order": [
@@ -9451,12 +9451,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 263469742,
-            "elapsed_ms": 263.469742,
+            "elapsed_ns": 265337481,
+            "elapsed_ms": 265.337481,
             "cpu_affinity": [
               0,
               1,
@@ -9477,12 +9477,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "2efcbaf8e9b7277270a6de296e6c713459403b67e40865f8bd63a751abd62230"
               }
@@ -9497,10 +9497,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -9541,12 +9541,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 245855972,
-            "elapsed_ms": 245.855972,
+            "elapsed_ns": 254919109,
+            "elapsed_ms": 254.919109,
             "cpu_affinity": [
               0,
               1,
@@ -9567,12 +9567,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "2efcbaf8e9b7277270a6de296e6c713459403b67e40865f8bd63a751abd62230"
               }
@@ -9587,10 +9587,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -9631,12 +9631,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d16w512s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 288865854,
-            "elapsed_ms": 288.865854,
+            "elapsed_ns": 293669869,
+            "elapsed_ms": 293.669869,
             "cpu_affinity": [
               0,
               1,
@@ -9657,12 +9657,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "9ed2a76fa8c2d535ca93af6cfacd089fda7b11ad3f6fe5adcb43bf98bdca7289"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/base.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/base.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "9058dfcda1b79456e7738e67b2c0baaa795738d46e1e1f39e3403fce2d1331ea"
               }
@@ -9677,10 +9677,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -9721,12 +9721,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d16w512s512p256n256"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 280146581,
-            "elapsed_ms": 280.146581,
+            "elapsed_ns": 285456442,
+            "elapsed_ms": 285.456442,
             "cpu_affinity": [
               0,
               1,
@@ -9747,12 +9747,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "9ed2a76fa8c2d535ca93af6cfacd089fda7b11ad3f6fe5adcb43bf98bdca7289"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d16w512s512p256n256/candidate.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d16w512s512p256n256/candidate.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "9058dfcda1b79456e7738e67b2c0baaa795738d46e1e1f39e3403fce2d1331ea"
               }
@@ -9767,10 +9767,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -9809,7 +9809,7 @@
       ],
       "initial_inputs_bit_exact": true,
       "all_native_output_bits_equal": true,
-      "speedup": 1.3119253906013286,
+      "speedup": 0.9855312598782084,
       "passed": true
     },
     {
@@ -9826,9 +9826,9 @@
       "window_sha256": "4a6bc3634209225cfeb51cae82b7965dcee9895eeff7b1b282570de2b70544e5",
       "variants": {
         "base": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024",
-          "binary_sha256": "5aa30f8ccd4cffc6a1fe78673c862d859b3e2657825e9c336577d0e11d42a548",
-          "meta_sha256": "444d92f455ecc5071d3b4100d821276530ddae2929cc1d3137208fcffca7b69f",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024",
+          "binary_sha256": "28c9915a43cd666a96fb0a29571fc9044fff2781fe3798887cb92a6136e61127",
+          "meta_sha256": "73dbfff67fc9b1f0c7042f24debd906b670de04de1fb3e9fed24d258d9d353df",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d8w256s2048p1024n1024",
@@ -9865,7 +9865,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/base/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/base/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "a134806cf12dcad735935f987f3d37303033227761bb447ad0a99b43a57920cc",
@@ -9881,21 +9881,21 @@
             "rotary_sin_seed_f32.bin": "f6d1098f1aa5e0dc2d47d041a5e5640ec6d08047418c3a7d269137519a3b4196",
             "runtime_manifest.bin": "5c25ae74c4bb82db1768dd00cc8e539624e3102a2df9eba3702bb50c509e0bd3"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 5155213293,
-            "elapsed_ms": 5155.213293,
+            "elapsed_ns": 4046111165,
+            "elapsed_ms": 4046.111165,
             "cpu_affinity": [
               0,
               1,
@@ -9916,12 +9916,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.warmup/generation.tokens.bin",
                 "bytes": 8208,
                 "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.warmup/generation.logits.bin",
                 "bytes": 1048576,
                 "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
               }
@@ -10956,17 +10956,17 @@
             "variant": "base",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 3065602747,
-              "elapsed_ms": 3065.602747,
+              "elapsed_ns": 1407374055,
+              "elapsed_ms": 1407.374055,
               "cpu_affinity": [
                 0,
                 1,
@@ -10987,12 +10987,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured0/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured0/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -12027,16 +12027,16 @@
               "variant": "base",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 3070708584,
-              "elapsed_ms": 3070.708584,
+              "elapsed_ns": 1407116060,
+              "elapsed_ms": 1407.11606,
               "cpu_affinity": [
                 0,
                 1,
@@ -12057,12 +12057,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured1/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured1/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -13097,16 +13097,16 @@
               "variant": "base",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 3064527373,
-              "elapsed_ms": 3064.527373,
+              "elapsed_ns": 1411337326,
+              "elapsed_ms": 1411.337326,
               "cpu_affinity": [
                 0,
                 1,
@@ -13127,12 +13127,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured2/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured2/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -14167,16 +14167,16 @@
               "variant": "base",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 3055452091,
-              "elapsed_ms": 3055.452091,
+              "elapsed_ns": 1434678608,
+              "elapsed_ms": 1434.678608,
               "cpu_affinity": [
                 0,
                 1,
@@ -14197,12 +14197,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured3/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured3/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -15237,16 +15237,16 @@
               "variant": "base",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
               "returncode": 0,
-              "elapsed_ns": 3071022258,
-              "elapsed_ms": 3071.022258,
+              "elapsed_ns": 1406496326,
+              "elapsed_ms": 1406.496326,
               "cpu_affinity": [
                 0,
                 1,
@@ -15267,12 +15267,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured4/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured4/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -16307,15 +16307,15 @@
               "variant": "base",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.measured4"
             }
           ],
-          "median_ms": 3065.602747
+          "median_ms": 1407.374055
         },
         "candidate": {
-          "binary": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024",
-          "binary_sha256": "28c9915a43cd666a96fb0a29571fc9044fff2781fe3798887cb92a6136e61127",
-          "meta_sha256": "4a9bfe1517aca8434c0663d0f9a94b861ee920eb9faadec73bbab13ba82875e3",
+          "binary": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024",
+          "binary_sha256": "21da9e15b6ece68b80d8e38d28297b0866aa6c41e540367b6e6983177ee0c37a",
+          "meta_sha256": "8a20a0556d6199233c81d7f71831b87b6f0293d681282a3f77d4f9581d1416cb",
           "meta": {
             "format": "baremetalchat_train_v1",
             "profile": "infer_d8w256s2048p1024n1024",
@@ -16352,7 +16352,7 @@
             "preparation": "assembly",
             "implementation": "assembly_ptx",
             "checkpoint_outputs": "tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin",
-            "working_directory": "/var/tmp/bmc-batch-final-inference/sources/candidate/source"
+            "working_directory": "/var/tmp/bmc-batch-next-inference/sources/candidate/source"
           },
           "inputs_sha256": {
             "initial_parameters_f32.bin": "a134806cf12dcad735935f987f3d37303033227761bb447ad0a99b43a57920cc",
@@ -16368,21 +16368,21 @@
             "rotary_sin_seed_f32.bin": "f6d1098f1aa5e0dc2d47d041a5e5640ec6d08047418c3a7d269137519a3b4196",
             "runtime_manifest.bin": "5c25ae74c4bb82db1768dd00cc8e539624e3102a2df9eba3702bb50c509e0bd3"
           },
-          "cuda_cache": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.cuda-cache",
+          "cuda_cache": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.cuda-cache",
           "cuda_environment": {
             "CUDA_CACHE_DISABLE": "0",
-            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.cuda-cache",
+            "CUDA_CACHE_PATH": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.cuda-cache",
             "CUDA_CACHE_MAXSIZE": "536870912"
           },
           "nasm": "/tmp/baremetalchat-tools/usr/bin/nasm",
           "warmup": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 4026835124,
-            "elapsed_ms": 4026.835124,
+            "elapsed_ns": 4021654909,
+            "elapsed_ms": 4021.654909,
             "cpu_affinity": [
               0,
               1,
@@ -16403,12 +16403,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.warmup/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.warmup/generation.tokens.bin",
                 "bytes": 8208,
                 "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.warmup/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.warmup/generation.logits.bin",
                 "bytes": 1048576,
                 "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
               }
@@ -17443,17 +17443,17 @@
             "variant": "candidate",
             "repetition": -1,
             "warmup": true,
-            "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.warmup"
+            "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.warmup"
           },
           "samples": [
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 1407599570,
-              "elapsed_ms": 1407.59957,
+              "elapsed_ns": 1413533008,
+              "elapsed_ms": 1413.533008,
               "cpu_affinity": [
                 0,
                 1,
@@ -17474,12 +17474,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured0/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured0/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured0/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured0/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -18514,16 +18514,16 @@
               "variant": "candidate",
               "repetition": 0,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured0"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured0"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 1405921801,
-              "elapsed_ms": 1405.921801,
+              "elapsed_ns": 1406433795,
+              "elapsed_ms": 1406.433795,
               "cpu_affinity": [
                 0,
                 1,
@@ -18544,12 +18544,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured1/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured1/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured1/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured1/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -19584,16 +19584,16 @@
               "variant": "candidate",
               "repetition": 1,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured1"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured1"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 1411147610,
-              "elapsed_ms": 1411.14761,
+              "elapsed_ns": 1407610513,
+              "elapsed_ms": 1407.610513,
               "cpu_affinity": [
                 0,
                 1,
@@ -19614,12 +19614,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured2/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured2/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured2/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured2/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -20654,16 +20654,16 @@
               "variant": "candidate",
               "repetition": 2,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured2"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured2"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 1412758751,
-              "elapsed_ms": 1412.758751,
+              "elapsed_ns": 1426078546,
+              "elapsed_ms": 1426.078546,
               "cpu_affinity": [
                 0,
                 1,
@@ -20684,12 +20684,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured3/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured3/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured3/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured3/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -21724,16 +21724,16 @@
               "variant": "candidate",
               "repetition": 3,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured3"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured3"
             },
             {
               "argv": [
-                "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+                "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
               ],
-              "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+              "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
               "returncode": 0,
-              "elapsed_ns": 1397170145,
-              "elapsed_ms": 1397.170145,
+              "elapsed_ns": 1400910821,
+              "elapsed_ms": 1400.910821,
               "cpu_affinity": [
                 0,
                 1,
@@ -21754,12 +21754,12 @@
               ],
               "outputs": {
                 "tokens": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured4/generation.tokens.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured4/generation.tokens.bin",
                   "bytes": 8208,
                   "sha256": "8132bb4c9e242c8eabb7327ea0e7b0f3a6ada8710e0b9fb5bc76673428270f67"
                 },
                 "logits": {
-                  "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured4/generation.logits.bin",
+                  "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured4/generation.logits.bin",
                   "bytes": 1048576,
                   "sha256": "3f2f65f2626607bf348df0a7305c99ce8a775b3565cade598655de08638d0c5e"
                 }
@@ -22794,10 +22794,10 @@
               "variant": "candidate",
               "repetition": 4,
               "warmup": false,
-              "directory": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.measured4"
+              "directory": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.measured4"
             }
           ],
-          "median_ms": 1407.59957
+          "median_ms": 1407.610513
         }
       },
       "run_order": [
@@ -22856,12 +22856,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 231844936,
-            "elapsed_ms": 231.844936,
+            "elapsed_ns": 231001851,
+            "elapsed_ms": 231.001851,
             "cpu_affinity": [
               0,
               1,
@@ -22882,12 +22882,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "0a15d0935f16970bc01a8d217fed0eb9016298ca79b2828dc2c6ebed9225c043"
               }
@@ -22902,10 +22902,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -22946,12 +22946,12 @@
           "bf16": false,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 239808139,
-            "elapsed_ms": 239.808139,
+            "elapsed_ns": 235466597,
+            "elapsed_ms": 235.466597,
             "cpu_affinity": [
               0,
               1,
@@ -22972,12 +22972,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.reference_f32/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.reference_f32/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "5696db2b49ccb4a9ed0c672074dc25297764fd1e4e4c4a0815050325c3271dff"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.reference_f32/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.reference_f32/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "0a15d0935f16970bc01a8d217fed0eb9016298ca79b2828dc2c6ebed9225c043"
               }
@@ -22992,10 +22992,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": false,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -23036,12 +23036,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
+              "/var/tmp/bmc-batch-next-inference/sources/base/source/build/train_infer_d8w256s2048p1024n1024"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
             "returncode": 0,
-            "elapsed_ns": 249290264,
-            "elapsed_ms": 249.290264,
+            "elapsed_ns": 249200853,
+            "elapsed_ms": 249.200853,
             "cpu_affinity": [
               0,
               1,
@@ -23062,12 +23062,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "9ed2a76fa8c2d535ca93af6cfacd089fda7b11ad3f6fe5adcb43bf98bdca7289"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/base.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/base.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "97488495fa9144bdeffa821ad53ae771dd3497d858581dca35862d02b22a1224"
               }
@@ -23082,10 +23082,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/base/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/base/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/base/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/base/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/base/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/base/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -23126,12 +23126,12 @@
           "bf16": true,
           "native": {
             "argv": [
-              "/var/tmp/bmc-batch-final-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
+              "/var/tmp/bmc-batch-next-inference/sources/candidate/source/build/train_infer_d8w256s2048p1024n1024"
             ],
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
             "returncode": 0,
-            "elapsed_ns": 230994516,
-            "elapsed_ms": 230.994516,
+            "elapsed_ns": 242926646,
+            "elapsed_ms": 242.926646,
             "cpu_affinity": [
               0,
               1,
@@ -23152,12 +23152,12 @@
             ],
             "outputs": {
               "tokens": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.reference_bf16/generation.tokens.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.reference_bf16/generation.tokens.bin",
                 "bytes": 48,
                 "sha256": "9ed2a76fa8c2d535ca93af6cfacd089fda7b11ad3f6fe5adcb43bf98bdca7289"
               },
               "logits": {
-                "path": "/var/tmp/bmc-batch-final-inference/cases/d8w256s2048p1024n1024/candidate.reference_bf16/generation.logits.bin",
+                "path": "/var/tmp/bmc-batch-next-inference/cases/d8w256s2048p1024n1024/candidate.reference_bf16/generation.logits.bin",
                 "bytes": 4096,
                 "sha256": "97488495fa9144bdeffa821ad53ae771dd3497d858581dca35862d02b22a1224"
               }
@@ -23172,10 +23172,10 @@
           },
           "reference": {
             "passed": true,
-            "source": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "cwd": "/var/tmp/bmc-batch-final-inference/sources/candidate/source",
-            "reference_module": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tools/reference_generation.py",
-            "reference_root": "/var/tmp/bmc-batch-final-inference/sources/candidate/source/tests/benchmark_schedule",
+            "source": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "cwd": "/var/tmp/bmc-batch-next-inference/sources/candidate/source",
+            "reference_module": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tools/reference_generation.py",
+            "reference_root": "/var/tmp/bmc-batch-next-inference/sources/candidate/source/tests/benchmark_schedule",
             "bf16": true,
             "lock": {
               "path": "/tmp/bmc-opt-gpu.lock",
@@ -23214,7 +23214,7 @@
       ],
       "initial_inputs_bit_exact": true,
       "all_native_output_bits_equal": true,
-      "speedup": 2.177894063295288,
+      "speedup": 0.9998320146107064,
       "passed": true
     }
   ],
