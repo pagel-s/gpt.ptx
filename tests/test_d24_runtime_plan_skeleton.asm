@@ -1159,6 +1159,11 @@ extern print_uint
 %ifndef LM_HEAD_BOUND_VOCAB
 %define LM_HEAD_BOUND_VOCAB 32768
 %endif
+%ifdef NATIVE_EMBEDDINGS
+%if D24_VOCAB_SIZE != LM_HEAD_BOUND_VOCAB
+%error NATIVE_EMBEDDINGS currently requires actual vocabulary equal to padded vocabulary
+%endif
+%endif
 %define LM_HEAD_VOCAB_BLOCKS (LM_HEAD_BOUND_VOCAB / 16)
 %define LM_HEAD_TOKEN_BLOCKS ((D24_BOUNDED_TOKEN_ROWS + 15) / 16)
 %define LM_HEAD_K_BLOCKS64 ((D24_HIDDEN_DIM + 63) / 64)
@@ -2882,6 +2887,7 @@ extern sys_clock_gettime
 ; the resident AdamW state (exported by the AdamW phase); the per-window value-
 ; embed gather reads the updated kind-9 tables straight from it on steps >= 2.
 extern adamw_kloop_d_state
+extern adamw_packed_parameter_offset
 %endif
 
 ; WRITE_OUTPUT_KEEP: emit even in lean mode (gradient means, CE losses); the
@@ -19635,6 +19641,10 @@ write_native_checkpoint_receipt:
 ; .text (own scope) so the global label does not split any local-label region.
 kloop_reenter:
     call advance_dataloader_cursor
+    ; AdamW has published new WTE rows to the host image. Re-entry skips the
+    ; initial embedding cleanup, so discard both jointly allocated mirrors.
+    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_wte
+    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_pos
 %ifdef FUSE_PROFILE
     call kloop_step_mark               ; PS = full previous-step wall (incl. the untimed optimizer)
 %endif
@@ -19648,6 +19658,10 @@ kloop_reenter:
     FREE_DEVICE_PTR d_reduced
     FREE_DEVICE_PTR_IF_ALLOCATED d_reduced_anchor
     FREE_DEVICE_PTR_IF_ALLOCATED d_reduce_scratch
+    ; Embedding replay retains these allocations across microbatches. AdamW has
+    ; updated WTE, so rebuild its device copy and paired position buffer together.
+    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_wte
+    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_pos
 %ifdef FUSE_RACE
     ; head buffers persist across passes; the optimizer just rewrote the
     ; lm-head weights, so drop the device copy to force a fresh upload
@@ -19862,8 +19876,11 @@ kloop_gather_value_embedding_rows:
     mov rax, [r10 + KLOOP_ADAMW_DIM1 * 8]
     mov [kloop_gather_dim], rax
     mov qword [kloop_gather_rows], D24_BOUNDED_TOKEN_ROWS
-    mov rax, [adamw_kloop_d_state]
-    add rax, [r10 + KLOOP_ADAMW_PARAM_OFF * 8]
+    ; Resident AdamW compacts checkpoint-file gaps. Translate through the
+    ; optimizer's own packing function, exactly as its seed publication does.
+    mov rax, [r10 + KLOOP_ADAMW_PARAM_OFF * 8]
+    call adamw_packed_parameter_offset
+    add rax, [adamw_kloop_d_state]
     mov [kloop_gather_src], rax         ; src base, passed by reference
 
     lea rax, [kloop_gather_dst]

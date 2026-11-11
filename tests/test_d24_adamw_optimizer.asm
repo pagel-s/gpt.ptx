@@ -1987,6 +1987,14 @@ fail:
     call sys_exit
 
 %ifdef FUSE_ADAMW_CHAIN
+%ifdef FUSE_KLOOP
+global adamw_packed_parameter_offset
+; Input/output rax: checkpoint-file offset -> resident d_state offset. Keeping
+; this translation here prevents runtime VE gathers from drifting from packing.
+adamw_packed_parameter_offset:
+    ADAMW_PACK_OFF
+    ret
+%endif
 ; copy_fresh_grad(src=rdi, dst=rsi, bytes=rdx): in-process copy of a grad-mean buffer from the
 ; runtime's host memory over our incbin'd .data buffer. Replaces the disk round-trip that
 ; reload_fresh_grad did (the runtime writes the file, we read it straight back). Same bytes,
