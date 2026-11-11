@@ -45708,8 +45708,18 @@ $L_mgsa64_ret:
     mul.lo.u32 %r42, %r42, %r40;
     mul.wide.u32 %rd11, %r42, 4;
     add.u64 %rd3, %rd3, %rd11;
-    shr.u32 %r2, %r2, 2;
-    mul.lo.u32 %r42, %r40, %r2;
+    // Distribute complete 32-element K stages among four partitions.
+    // For K=192 this is 64,64,32,32; no elements are dropped or padded.
+    shr.u32 %r46, %r2, 5;
+    and.b32 %r47, %r46, 3;
+    shr.u32 %r46, %r46, 2;
+    setp.lt.u32 %p9, %r40, %r47;
+    selp.u32 %r2, 1, 0, %p9;
+    add.u32 %r2, %r2, %r46;
+    shl.b32 %r2, %r2, 5;
+    min.u32 %r47, %r40, %r47;
+    mad.lo.u32 %r42, %r40, %r46, %r47;
+    shl.b32 %r42, %r42, 5;
     selp.u32 %r43, %r29, 1, %p7;
     mul.lo.u32 %r42, %r42, %r43;
     mul.wide.u32 %rd11, %r42, 4;
