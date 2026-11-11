@@ -3338,7 +3338,7 @@ $L_interlayer_prepare_ret:
     .reg .pred %p<12>;
     .reg .b32 %r<32>;
     .reg .b64 %rd<28>;
-    .reg .f32 %f<40>;
+    .reg .f32 %f<64>;
     .shared .align 4 .b8 interlayer_bwd_smem[1024];
     ld.param.u64 %rd1, [dOut];
     ld.param.u64 %rd3, [X0];
@@ -3356,11 +3356,12 @@ $L_interlayer_prepare_ret:
     @!%p3 mov.b64 %rd2, %rd3;      // block 1 consumes x0 as before
     shl.b32 %r14, %r4, 2;           // byte stride between a thread's elements
     cvt.u64.u32 %rd16, %r14;
-    mul.lo.u32 %r15, %r4, 4;        // element step per unrolled iteration
-    mul.lo.u32 %r16, %r4, 3;
+    mul.lo.u32 %r15, %r4, 16;        // element step per unrolled iteration
+    mul.lo.u32 %r16, %r4, 15;
 
 // Preserve the original strided sequential FMA chain per lane and final tree.
 // Reconstruction has moved to the preceding element-parallel gradient kernel.
+// Prefetch sixteen independent operand pairs before the unchanged FMA chain.
 $L_interlayer_scalar_prepared_unroll:
     add.u32 %r17, %r6, %r16;
     setp.ge.u32 %p2, %r17, %r2;
@@ -3369,23 +3370,83 @@ $L_interlayer_scalar_prepared_unroll:
     add.s64 %rd11, %rd1, %rd10;
     add.s64 %rd12, %rd2, %rd10;
     ld.global.f32 %f20, [%rd11];
-    ld.global.f32 %f32, [%rd12];
+    ld.global.f32 %f40, [%rd12];
     add.s64 %rd11, %rd11, %rd16;
     add.s64 %rd12, %rd12, %rd16;
     ld.global.f32 %f21, [%rd11];
-    ld.global.f32 %f33, [%rd12];
+    ld.global.f32 %f41, [%rd12];
     add.s64 %rd11, %rd11, %rd16;
     add.s64 %rd12, %rd12, %rd16;
     ld.global.f32 %f22, [%rd11];
-    ld.global.f32 %f34, [%rd12];
+    ld.global.f32 %f42, [%rd12];
     add.s64 %rd11, %rd11, %rd16;
     add.s64 %rd12, %rd12, %rd16;
     ld.global.f32 %f23, [%rd11];
-    ld.global.f32 %f35, [%rd12];
-    fma.rn.f32 %f3, %f20, %f32, %f3;
-    fma.rn.f32 %f3, %f21, %f33, %f3;
-    fma.rn.f32 %f3, %f22, %f34, %f3;
-    fma.rn.f32 %f3, %f23, %f35, %f3;
+    ld.global.f32 %f43, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f24, [%rd11];
+    ld.global.f32 %f44, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f25, [%rd11];
+    ld.global.f32 %f45, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f26, [%rd11];
+    ld.global.f32 %f46, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f27, [%rd11];
+    ld.global.f32 %f47, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f28, [%rd11];
+    ld.global.f32 %f48, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f29, [%rd11];
+    ld.global.f32 %f49, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f30, [%rd11];
+    ld.global.f32 %f50, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f31, [%rd11];
+    ld.global.f32 %f51, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f32, [%rd11];
+    ld.global.f32 %f52, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f33, [%rd11];
+    ld.global.f32 %f53, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f34, [%rd11];
+    ld.global.f32 %f54, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f35, [%rd11];
+    ld.global.f32 %f55, [%rd12];
+    fma.rn.f32 %f3, %f20, %f40, %f3;
+    fma.rn.f32 %f3, %f21, %f41, %f3;
+    fma.rn.f32 %f3, %f22, %f42, %f3;
+    fma.rn.f32 %f3, %f23, %f43, %f3;
+    fma.rn.f32 %f3, %f24, %f44, %f3;
+    fma.rn.f32 %f3, %f25, %f45, %f3;
+    fma.rn.f32 %f3, %f26, %f46, %f3;
+    fma.rn.f32 %f3, %f27, %f47, %f3;
+    fma.rn.f32 %f3, %f28, %f48, %f3;
+    fma.rn.f32 %f3, %f29, %f49, %f3;
+    fma.rn.f32 %f3, %f30, %f50, %f3;
+    fma.rn.f32 %f3, %f31, %f51, %f3;
+    fma.rn.f32 %f3, %f32, %f52, %f3;
+    fma.rn.f32 %f3, %f33, %f53, %f3;
+    fma.rn.f32 %f3, %f34, %f54, %f3;
+    fma.rn.f32 %f3, %f35, %f55, %f3;
     add.u32 %r6, %r6, %r15;
     bra $L_interlayer_scalar_prepared_unroll;
 
