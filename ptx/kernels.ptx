@@ -3259,6 +3259,181 @@ $L_interlayer_scalar_bwd_ret:
     ret;
 }
 
+// Materialize scalar-gradient reconstruction in the existing parallel pass.
+.visible .entry interlayer_blend_backward_prepare_f32(
+    .param .u64 dOut,
+    .param .u64 ResidLambdas,
+    .param .u64 X0Lambdas,
+    .param .u64 dRes2,
+    .param .u64 dX0,
+    .param .u32 LayerIdx,
+    .param .u32 N,
+    .param .u64 Successor,
+    .param .u64 X0,
+    .param .u64 dScalars
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<20>;
+    .reg .f32 %f<16>;
+    ld.param.u64 %rd1, [dOut];
+    ld.param.u64 %rd2, [ResidLambdas];
+    ld.param.u64 %rd3, [X0Lambdas];
+    ld.param.u64 %rd4, [dRes2];
+    ld.param.u64 %rd5, [dX0];
+    ld.param.u32 %r1, [LayerIdx];
+    ld.param.u32 %r2, [N];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.s32 %r6, %r3, %r4, %r5;
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra $L_interlayer_prepare_ret;
+    mul.wide.u32 %rd6, %r1, 4;
+    add.s64 %rd7, %rd2, %rd6;
+    add.s64 %rd8, %rd3, %rd6;
+    ld.global.f32 %f1, [%rd7];
+    ld.global.f32 %f2, [%rd8];
+    mul.wide.u32 %rd9, %r6, 4;
+    add.s64 %rd10, %rd1, %rd9;
+    add.s64 %rd11, %rd4, %rd9;
+    add.s64 %rd12, %rd5, %rd9;
+    ld.global.f32 %f3, [%rd10];
+    mul.f32 %f4, %f3, %f1;
+    mul.f32 %f5, %f3, %f2;
+    st.global.f32 [%rd11], %f4;
+    st.global.f32 [%rd12], %f5;
+    // Reconstruct each rounded residual value in parallel. The scalar reducer
+    // consumes these exact F32 values in its original element/FMA order.
+    ld.param.u64 %rd13, [Successor];
+    ld.param.u64 %rd14, [X0];
+    ld.param.u64 %rd15, [dScalars];
+    add.s64 %rd13, %rd13, %rd9;
+    add.s64 %rd14, %rd14, %rd9;
+    add.s64 %rd15, %rd15, %rd9;
+    ld.global.f32 %f6, [%rd13];
+    ld.global.f32 %f7, [%rd14];
+    neg.f32 %f8, %f2;
+    fma.rn.f32 %f9, %f7, %f8, %f6;
+    div.full.f32 %f9, %f9, %f1;
+    st.global.f32 [%rd15 + 8], %f9;
+$L_interlayer_prepare_ret:
+    ret;
+}
+
+// The parameter layout matches the original scalar kernel; reconstructed
+// inputs replace Successor and the lambda inputs for this prepared path.
+.visible .entry interlayer_blend_scalar_prepared_f32(
+    .param .u64 dOut,
+    .param .u64 Successor,
+    .param .u64 X0,
+    .param .u64 ResidLambdas,
+    .param .u64 X0Lambdas,
+    .param .u64 dScalars,
+    .param .u32 LayerIdx,
+    .param .u32 N
+)
+{
+    .reg .pred %p<12>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<28>;
+    .reg .f32 %f<40>;
+    .shared .align 4 .b8 interlayer_bwd_smem[1024];
+    ld.param.u64 %rd1, [dOut];
+    ld.param.u64 %rd3, [X0];
+    ld.param.u64 %rd6, [dScalars];
+    ld.param.u32 %r2, [N];
+    mov.u32 %r3, %ctaid.x; // 0: residual scalar, 1: x0 scalar
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    setp.ge.u32 %p1, %r3, 2;
+    @%p1 bra $L_interlayer_scalar_prepared_ret;
+    mov.f32 %f3, 0f00000000;
+    mov.u32 %r6, %r5;
+    setp.eq.u32 %p3, %r3, 0;        // block 0 owns the residual scalar
+    add.s64 %rd2, %rd6, 8;         // precomputed residual values
+    @!%p3 mov.b64 %rd2, %rd3;      // block 1 consumes x0 as before
+    shl.b32 %r14, %r4, 2;           // byte stride between a thread's elements
+    cvt.u64.u32 %rd16, %r14;
+    mul.lo.u32 %r15, %r4, 4;        // element step per unrolled iteration
+    mul.lo.u32 %r16, %r4, 3;
+
+// Preserve the original strided sequential FMA chain per lane and final tree.
+// Reconstruction has moved to the preceding element-parallel gradient kernel.
+$L_interlayer_scalar_prepared_unroll:
+    add.u32 %r17, %r6, %r16;
+    setp.ge.u32 %p2, %r17, %r2;
+    @%p2 bra $L_interlayer_scalar_prepared_loop;
+    mul.wide.u32 %rd10, %r6, 4;
+    add.s64 %rd11, %rd1, %rd10;
+    add.s64 %rd12, %rd2, %rd10;
+    ld.global.f32 %f20, [%rd11];
+    ld.global.f32 %f32, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f21, [%rd11];
+    ld.global.f32 %f33, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f22, [%rd11];
+    ld.global.f32 %f34, [%rd12];
+    add.s64 %rd11, %rd11, %rd16;
+    add.s64 %rd12, %rd12, %rd16;
+    ld.global.f32 %f23, [%rd11];
+    ld.global.f32 %f35, [%rd12];
+    fma.rn.f32 %f3, %f20, %f32, %f3;
+    fma.rn.f32 %f3, %f21, %f33, %f3;
+    fma.rn.f32 %f3, %f22, %f34, %f3;
+    fma.rn.f32 %f3, %f23, %f35, %f3;
+    add.u32 %r6, %r6, %r15;
+    bra $L_interlayer_scalar_prepared_unroll;
+
+$L_interlayer_scalar_prepared_loop:
+    setp.ge.u32 %p2, %r6, %r2;
+    @%p2 bra $L_interlayer_scalar_prepared_reduce_start;
+    mul.wide.u32 %rd10, %r6, 4;
+    add.s64 %rd11, %rd1, %rd10;
+    add.s64 %rd12, %rd2, %rd10;
+    ld.global.f32 %f4, [%rd11];
+    ld.global.f32 %f8, [%rd12];
+    fma.rn.f32 %f3, %f4, %f8, %f3;
+    add.u32 %r6, %r6, %r4;
+    bra $L_interlayer_scalar_prepared_loop;
+$L_interlayer_scalar_prepared_reduce_start:
+    mov.u32 %r7, interlayer_bwd_smem;
+    mul.lo.u32 %r8, %r5, 4;
+    add.u32 %r9, %r7, %r8;
+    st.shared.f32 [%r9], %f3;
+    bar.sync 0;
+    shr.u32 %r10, %r4, 1;
+$L_interlayer_scalar_prepared_reduce:
+    setp.eq.u32 %p4, %r10, 0;
+    @%p4 bra $L_interlayer_scalar_prepared_store;
+    setp.ge.u32 %p5, %r5, %r10;
+    @%p5 bra $L_interlayer_scalar_prepared_sync;
+    add.u32 %r11, %r5, %r10;
+    mul.lo.u32 %r12, %r11, 4;
+    add.u32 %r13, %r7, %r12;
+    ld.shared.f32 %f3, [%r9];
+    ld.shared.f32 %f9, [%r13];
+    add.f32 %f3, %f3, %f9;
+    st.shared.f32 [%r9], %f3;
+$L_interlayer_scalar_prepared_sync:
+    bar.sync 0;
+    shr.u32 %r10, %r10, 1;
+    bra $L_interlayer_scalar_prepared_reduce;
+$L_interlayer_scalar_prepared_store:
+    setp.ne.u32 %p6, %r5, 0;
+    @%p6 bra $L_interlayer_scalar_prepared_ret;
+    ld.shared.f32 %f3, [interlayer_bwd_smem];
+    mul.wide.u32 %rd14, %r3, 4;
+    add.s64 %rd15, %rd6, %rd14;
+    st.global.f32 [%rd15], %f3;
+$L_interlayer_scalar_prepared_ret:
+    ret;
+}
+
 // 1g. Row gather: dst[r, :] = src[idx[r], :]   (f32, dim columns)
 // Replaces a host-side loop that issued one cuMemcpyDtoH per row. At seq2048 the
 // K-loop's value-embedding gather did 2,048 copies of 6,144 bytes per plan row per

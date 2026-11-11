@@ -1441,6 +1441,8 @@ section .data
     interlayer_blend_kernel_name db "interlayer_blend_f32", 0
     interlayer_blend_backward_kernel_name db "interlayer_blend_backward_f32", 0
     interlayer_blend_scalar_backward_kernel_name db "interlayer_blend_scalar_backward_f32", 0
+    interlayer_blend_backward_prepare_kernel_name db "interlayer_blend_backward_prepare_f32", 0
+    interlayer_blend_scalar_prepared_kernel_name db "interlayer_blend_scalar_prepared_f32", 0
     microbatch_kernel_name db "token_batch_current_offset_batch", 0
     embedding_batch_kernel_name db "embedding_batch", 0
 
@@ -2071,6 +2073,8 @@ section .bss
     cu_func_interlayer_blend resq 1
     cu_func_interlayer_blend_backward resq 1
     cu_func_interlayer_blend_scalar_backward resq 1
+    cu_func_interlayer_blend_backward_prepare resq 1
+    cu_func_interlayer_blend_scalar_prepared resq 1
     cu_func_microbatch resq 1
     cu_func_embedding_batch resq 1
     d_ptrs resq TOTAL_PTR_SLOTS
@@ -7473,6 +7477,14 @@ _start:
     lea rdi, [cu_func_interlayer_blend_scalar_backward]
     mov rsi, [cu_module]
     lea rdx, [interlayer_blend_scalar_backward_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_interlayer_blend_backward_prepare]
+    mov rsi, [cu_module]
+    lea rdx, [interlayer_blend_backward_prepare_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_interlayer_blend_scalar_prepared]
+    mov rsi, [cu_module]
+    lea rdx, [interlayer_blend_scalar_prepared_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_microbatch]
     mov rsi, [cu_module]
@@ -14766,11 +14778,35 @@ replay_backward_prefix:
     add rsp, 8
     ret
 
+; Add reconstruction to the existing parallel transition pass for large scans.
+; The scalar-gradient kernel retains its original 256 lanes and reduction tree.
+%macro SELECT_TRANSITION_BACKWARD_PREPARE 0
+    mov rdi, [cu_func_interlayer_blend_backward]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8], 262144
+    jb %%ready
+    mov r14, [backward_residency_offset]
+    mov rbx, [forward_residency_plan_in + r14 + FRONTIER_CURRENT_HIDDEN_PHYSICAL_ID * 8]
+    add rbx, 7
+    lea rax, [frontier_ptrs + rbx * 8]
+    mov [kernel_args + 7 * 8], rax
+    lea rax, [frontier_ptrs + 7 * 8]
+    mov [kernel_args + 8 * 8], rax
+    lea rax, [d_backward_transition_scalars]
+    mov [kernel_args + 9 * 8], rax
+    mov rdi, [cu_func_interlayer_blend_backward_prepare]
+%%ready:
+%endmacro
+
 run_backward_transition:
     sub rsp, 8
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+%if RMS_PROBE_VALUES >= 262144
+    ; Two outputs followed by per-element residual reconstruction scratch.
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, (8 + RMS_PROBE_BYTES)
+%else
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
+%endif
 
     mov r13, [backward_transition_predecessor]
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -14788,7 +14824,7 @@ run_backward_transition:
     mov [kernel_args + 5 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 6 * 8], rax
-    mov rdi, [cu_func_interlayer_blend_backward]
+    SELECT_TRANSITION_BACKWARD_PREPARE
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_BLEND_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -14824,6 +14860,9 @@ run_backward_transition:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 7 * 8], rax
     mov rdi, [cu_func_interlayer_blend_scalar_backward]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8], 262144
+    mov rax, [cu_func_interlayer_blend_scalar_prepared]
+    cmovae rdi, rax
     mov rsi, 2
     mov rdx, 1
     mov rcx, 1
@@ -17335,7 +17374,12 @@ backward_block_complete:
     ; Reverse the layer-22 to layer-23 residual/x0 transition.
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+%if RMS_PROBE_VALUES >= 262144
+    ; Two outputs followed by per-element residual reconstruction scratch.
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, (8 + RMS_PROBE_BYTES)
+%else
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
+%endif
 
     mov r13, (FORWARD_RESIDENCY_ROWS - 2) * LAYER_FORWARD_PLAN_ROW_BYTES
     lea rax, [d_backward_ln1]
@@ -17352,7 +17396,7 @@ backward_block_complete:
     mov [kernel_args + 5 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 6 * 8], rax
-    mov rdi, [cu_func_interlayer_blend_backward]
+    SELECT_TRANSITION_BACKWARD_PREPARE
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_BLEND_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -17432,6 +17476,9 @@ backward_block_complete:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 7 * 8], rax
     mov rdi, [cu_func_interlayer_blend_scalar_backward]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8], 262144
+    mov rax, [cu_func_interlayer_blend_scalar_prepared]
+    cmovae rdi, rax
     mov rsi, 2
     mov rdx, 1
     mov rcx, 1
