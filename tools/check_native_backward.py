@@ -218,8 +218,12 @@ def compare_probe(model, parameter, direction, name, rtol):
             "native": observed, "absolute_error": error, "fd_uncertainty": uncertainty, "step": step}
 
 
-def check(profile, corpus, cursor=0, rtol=0.01, output=None):
+def check(profile, corpus, cursor=0, rtol=0.002, output=None):
     model = Reference(profile, corpus, cursor)
+    receipt = (ROOT / "d24_native_checkpoint_receipt.bin").read_bytes()
+    require(len(receipt) == 312 and receipt[:8] == b"BMCNAT01", "missing completed native checkpoint receipt")
+    require(struct.unpack_from("<q", receipt, 8)[0] == 1 and receipt[16:272] == profile.encode().ljust(256, b"\0"),
+            "checkpoint receipt must identify this profile and exactly one completed step")
     record = (ROOT / "d24_train_ce_loss_mean.bin").read_bytes()
     require(len(record) == 32 and record[:8] == b"D24CELOS", "missing native CE record")
     require(struct.unpack_from("<q", record, 16)[0] == model.rows, "native CE token count mismatch")
@@ -232,6 +236,7 @@ def check(profile, corpus, cursor=0, rtol=0.01, output=None):
     probes = []
     rng = np.random.default_rng(607)
     for parameter in model.parameters:
+        first_probe = len(probes)
         if parameter.category in ("wte", "ve"):
             unseen = np.setdiff1d(np.arange(model.vocab), model.ids)
             require(np.all(parameter.gradient[unseen] == 0), f"{parameter.label}: token IDs absent from inputs received gradients")
@@ -243,9 +248,11 @@ def check(profile, corpus, cursor=0, rtol=0.01, output=None):
         # An individual coordinate checks layout and the largest native update;
         # selecting it does not replace the independent full-array probes.
         direction = np.zeros_like(parameter.values)
-        coordinate = np.unravel_index(np.argmax(np.abs(parameter.gradient)), direction.shape)
+        coordinate = tuple(int(index) for index in np.unravel_index(np.argmax(np.abs(parameter.gradient)), direction.shape))
         direction[coordinate] = 1.0
         probes.append(compare_probe(model, parameter, direction, "coordinate" + str(coordinate), rtol))
+        require(any(abs(probe["reference"]) > 1e-8 for probe in probes[first_probe:]),
+                f"{parameter.label}: no independently measurable gradient; this tensor was not meaningfully tested")
         print(f"{parameter.label}: two directional derivatives and coordinate {coordinate} verified", flush=True)
     result = {"profile": profile, "native_ce": native_ce, "reference_ce": reference_ce,
               "relative_tolerance": rtol, "parameters": len(model.parameters), "probes": probes}
@@ -260,7 +267,7 @@ if __name__ == "__main__":
     parser.add_argument("profile")
     parser.add_argument("corpus", type=Path, help="the exact flat i32 corpus used for fresh K=1 training")
     parser.add_argument("--initial-cursor", type=int, default=0)
-    parser.add_argument("--rtol", type=float, default=0.01)
+    parser.add_argument("--rtol", type=float, default=0.002)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     check(args.profile, args.corpus, args.initial_cursor, args.rtol, args.json)

@@ -43,6 +43,7 @@ if ! strace -f -qq -s 4096 -e trace=execve -o report/train.execve \
 fi
 if grep -Ei 'execve\("([^"/]*\/)*python[^"/]*"' report/train.execve; then echo 'native training executed Python' >&2; exit 1; fi
 [[ $(grep -Ec "execve\(\"([^\"]*/)?build/native_train_${profile}\".*= 0" report/train.execve) == 1 ]] || { echo 'expected exactly one native training ELF' >&2; exit 1; }
-[[ $(grep -c '^KLOOP_STEP_CE_x1e6 ' report/train.stdout) == 1 ]] || { echo 'expected exactly one optimizer step' >&2; exit 1; }
+cat report/train.stdout report/train.stderr >report/train.log
+[[ $(grep -c '^KLOOP_STEP_CE_x1e6 ' report/train.log) == 1 ]] || { echo 'expected exactly one optimizer step' >&2; exit 1; }
 ./.venv/bin/python tools/check_native_backward.py "$profile" report/corpus_i32.bin --json report/backward.json | tee report/backward.log
 echo "Artifacts retained in $workspace/report"
