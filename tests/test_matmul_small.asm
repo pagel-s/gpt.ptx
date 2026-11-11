@@ -171,7 +171,7 @@ _start:
 
     mov qword [block_y], 8
     BIND small_name
-    LAUNCH (NN + 31) / 32, (MM + 31) / 32
+    LAUNCH (NN + 31) / 32, (MM + 15) / 16
     FETCH h_out
     mov rcx, C_BYTES / 4
     call compare
@@ -222,7 +222,7 @@ _start:
     mov qword [block_y], 8
     BIND small_name
     mov r14, (BN + 31) / 32
-    mov r15, (BM + 31) / 32
+    mov r15, (BM + 15) / 16
     call bench_kernel
     lea rdi, [msg_small]
     mov rsi, msg_small_len

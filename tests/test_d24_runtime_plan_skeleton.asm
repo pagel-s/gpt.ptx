@@ -3118,8 +3118,8 @@ extern adamw_packed_parameter_offset
     mov rdi, [cu_func_matmul_transb_small]
     add esi, 31
     shr esi, 5
-    add edx, 31
-    shr edx, 5
+    add edx, 15
+    shr edx, 4
     mov r9, 8
     jmp %%ready
 %%large:
