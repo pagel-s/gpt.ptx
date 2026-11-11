@@ -7,6 +7,7 @@
 extern sys_exit
 extern cuda_report_launches
 extern cuda_report_syncs
+extern cuda_cache_enable
 extern sys_open
 extern sys_read
 extern sys_pread
@@ -6749,6 +6750,15 @@ _start:
     xor rsi, rsi
     mov edx, [cu_device]
     call cuda_ctx_create
+
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+    ; This resident invocation submits all execution on its one context's
+    ; null stream, so returned small scratch blocks can be reused in order.
+    mov rdi, [cu_ctx]
+    call cuda_cache_enable
+%endif
+%endif
 
 %ifdef FUSE_RACE
     lea rdi, [d_value_stream_seed_table]

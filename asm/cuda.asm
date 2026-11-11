@@ -76,6 +76,7 @@ global cuda_ctx_set_current
 global cuda_graph_region_begin
 global cuda_graph_region_end
 global cuda_graph_region_destroy
+global cuda_cache_enable
 
 section .data
     cuda_msg_launches db "LAUNCHES "
@@ -148,6 +149,13 @@ section .bss
     cuda_capture_slot resq 1
     cuda_capture_graph resq 1
     cuda_capture_failed resd 1
+    alignb 8
+    cuda_cache_context resq 1
+    cuda_cache_free_bytes resq 1
+    cuda_cache_entries resq 1
+    ; ptr, allocation bytes, free flag. Active blocks remain ordinary live
+    ; allocations; only returned blocks contribute to the bounded cache budget.
+    cuda_cache_blocks resq 256 * 3
 
 section .text
 
@@ -213,6 +221,9 @@ cuda_module_get_function:
     CUDA_CALL cuModuleGetFunction, err_cuModuleGetFunction, len_cuModuleGetFunction
 
 cuda_mem_alloc:
+    cmp qword [cuda_cache_context], 0
+    jne cuda_mem_alloc_cached
+cuda_mem_alloc_raw:
     CUDA_CALL cuMemAlloc_v2, err_cuMemAlloc, len_cuMemAlloc
 
 ; cuda_mem_host_register(void* p=rdi, size_t bytes=rsi, unsigned flags=rdx)
@@ -418,6 +429,9 @@ cuda_ctx_synchronize:
     CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
 
 cuda_mem_free:
+    cmp qword [cuda_cache_context], 0
+    jne cuda_mem_free_cached
+cuda_mem_free_raw:
 %ifdef CUDA_LEAK_FREE
     ; MEASUREMENT ONLY (never ship): cuMemFree is a context-wide sync point.
     ; nsys says it costs 18.0s of host time per seq2048 step over 1,782 calls,
@@ -433,6 +447,14 @@ cuda_module_unload:
     CUDA_CALL cuModuleUnload, err_cuModuleUnload, len_cuModuleUnload
 
 cuda_ctx_destroy:
+    cmp rdi, [cuda_cache_context]
+    jne .destroy
+    ; cuCtxDestroy releases both live and cached storage. The next context must
+    ; never see stale pointers from this invocation.
+    mov qword [cuda_cache_context], 0
+    mov qword [cuda_cache_entries], 0
+    mov qword [cuda_cache_free_bytes], 0
+.destroy:
     CUDA_CALL cuCtxDestroy_v2, err_cuCtxDestroy, len_cuCtxDestroy
 
 ; --- CUDA graph / stream-capture driver API (the launch-bound fix: record a launch
@@ -573,4 +595,138 @@ cuda_graph_region_destroy:
     CUDA_CALL cuGraphExecDestroy, err_cuGraph, len_cuGraph
 .done:
     xor eax, eax
+    ret
+
+; Enable bounded reuse for this invocation's single context and null-stream
+; submission thread. Returning a block to the cache does not wait for the GPU:
+; every later use is ordered behind its earlier kernels in the same stream.
+; Keep at most 64 MiB of idle blocks, each at most 16 MiB. Larger requests retain
+; their ordinary lifetimes. On allocation pressure all idle blocks are released
+; before retrying, so the cache cannot cause an otherwise avoidable OOM.
+cuda_cache_enable:
+    mov [cuda_cache_context], rdi
+    ret
+
+cuda_mem_alloc_cached:
+    push r12
+    push r13
+    push r14
+    mov r12, rdi                     ; output pointer
+    mov r13, rsi                     ; requested bytes
+    xor r14d, r14d
+.find:
+    cmp r14, [cuda_cache_entries]
+    jae .allocate
+    lea rax, [r14 + r14 * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    cmp qword [r10 + 16], 1
+    jne .next
+    cmp [r10 + 8], r13               ; exact-size reuse preserves allocation bounds
+    jne .next
+    mov rax, [r10]
+    mov [r12], rax
+    mov qword [r10 + 16], 0
+    sub [cuda_cache_free_bytes], r13
+    xor eax, eax
+    jmp .done
+.next:
+    inc r14
+    jmp .find
+.allocate:
+    mov rdi, r12
+    mov rsi, r13
+    CUDA_OPTIONAL_CALL cuMemAlloc_v2
+    test eax, eax
+    jz .track
+    cmp eax, 2                       ; CUDA_ERROR_OUT_OF_MEMORY
+    jne .retry_raw
+    call cuda_cache_release_idle
+.retry_raw:
+    mov rdi, r12
+    mov rsi, r13
+    call cuda_mem_alloc_raw           ; checked retry reports any genuine failure
+.track:
+    cmp r13, 16 * 1024 * 1024
+    ja .success
+    xor r14d, r14d
+.empty:
+    cmp r14, [cuda_cache_entries]
+    jae .append
+    lea rax, [r14 + r14 * 2]
+    cmp qword [cuda_cache_blocks + rax * 8], 0
+    je .record
+    inc r14
+    jmp .empty
+.append:
+    cmp r14, 256
+    jae .success                     ; untracked blocks use normal cuda_mem_free
+    inc qword [cuda_cache_entries]
+.record:
+    lea rax, [r14 + r14 * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    mov rax, [r12]
+    mov [r10], rax
+    mov [r10 + 8], r13
+    mov qword [r10 + 16], 0
+.success:
+    xor eax, eax
+.done:
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+cuda_mem_free_cached:
+    test rdi, rdi
+    jz cuda_mem_free_raw
+    xor ecx, ecx
+.find:
+    cmp rcx, [cuda_cache_entries]
+    jae cuda_mem_free_raw
+    lea rax, [rcx + rcx * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    cmp [r10], rdi
+    je .found
+    inc rcx
+    jmp .find
+.found:
+    ; Do not turn an invalid double-free into two owners of the same block.
+    cmp qword [r10 + 16], 0
+    jne .double_free
+    mov rax, [cuda_cache_free_bytes]
+    add rax, [r10 + 8]
+    cmp rax, 64 * 1024 * 1024
+    ja .uncache
+    mov [cuda_cache_free_bytes], rax
+    mov qword [r10 + 16], 1
+    xor eax, eax
+    ret
+.double_free:
+    mov rax, [r10 + 8]
+    sub [cuda_cache_free_bytes], rax
+.uncache:
+    mov qword [r10], 0
+    mov qword [r10 + 16], 0
+    jmp cuda_mem_free_raw
+
+cuda_cache_release_idle:
+    push r12
+    xor r12d, r12d
+.next:
+    cmp r12, [cuda_cache_entries]
+    jae .done
+    lea rax, [r12 + r12 * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    cmp qword [r10 + 16], 1
+    jne .advance
+    mov rdi, [r10]
+    mov qword [r10], 0
+    mov qword [r10 + 16], 0
+    call cuda_mem_free_raw
+.advance:
+    inc r12
+    jmp .next
+.done:
+    mov qword [cuda_cache_free_bytes], 0
+    pop r12
     ret
