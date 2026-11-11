@@ -13134,9 +13134,17 @@ generation_reforward:
 %ifdef FUSE_RACE_HIDDEN_CACHE
     cmp byte [gen_active], 0
     jne .hidden_cache_allocation_ready
-    ALLOC_ONCE_DEVICE_PTR d_forward_hidden_cache, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+    ; Cache allocations are optional: memory pressure keeps the original
+    ; prefix replay and per-layer reconstruction paths available.
+    lea rdi, [d_forward_hidden_cache]
+    mov rsi, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+    call cuda_mem_alloc_optional
+    cmp qword [d_forward_hidden_cache], 0
+    je .hidden_cache_allocation_ready
 %ifdef FUSE_RACE_ACTIVATION_CACHE
-    ALLOC_ONCE_DEVICE_PTR d_forward_activation_cache, (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES)
+    lea rdi, [d_forward_activation_cache]
+    mov rsi, (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES)
+    call cuda_mem_alloc_optional
 %endif
 .hidden_cache_allocation_ready:
 %endif

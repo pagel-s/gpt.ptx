@@ -4,6 +4,7 @@ extern cuda_ctx_create
 extern cuda_module_load_data
 extern cuda_module_get_function
 extern cuda_mem_alloc
+extern cuda_mem_alloc_optional
 extern cuda_mem_host_register
 extern cuda_ipc_get_mem_handle
 extern cuda_ipc_open_mem_handle
