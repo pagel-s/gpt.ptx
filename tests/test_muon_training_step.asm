@@ -26,6 +26,7 @@ section .data
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
     gram_name db "muon_gram_symmetric32_f32", 0
+    gram_reduce16_name db "muon_tall_gram_reduce16_f32", 0
     gram_split4_tail_name db "muon_gram_split4_symmetric32_async_f32", 0
     gram_split4_name db "muon_gram_split4_symmetric64_async_f32", 0
     gram_split4_small_name db "muon_gram_split4_symmetric32_f32", 0
@@ -85,6 +86,7 @@ section .bss
     f_reduce resq 1
     f_normalize resq 1
     f_gram resq 1
+    f_gram_reduce16 resq 1
     f_gram_split4_tail resq 1
     f_gram_split4 resq 1
     f_gram_split4_small resq 1
@@ -249,6 +251,7 @@ _start:
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
+    GET_FUNC f_gram_reduce16, gram_reduce16_name
     GET_FUNC f_gram_split4_tail, gram_split4_tail_name
     GET_FUNC f_gram_split4, gram_split4_name
     GET_FUNC f_gram_split4_small, gram_split4_small_name
