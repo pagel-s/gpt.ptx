@@ -35,6 +35,31 @@ extern print_uint
     %1: incbin SCHED_INCBIN_PATH
 %endmacro
 
+; Sparse score/dP tiles are safe only when their next consumer is the masked
+; long F32 softmax. All general, BF16, diagnostic and block-diagonal paths keep
+; their complete output buffers. The full matrix indexing is unchanged.
+%macro SELECT_WINDOW_SCORE_TILES 1
+%ifdef FUSE_RACE
+%ifndef D24_BF16_ACT
+%ifndef D24_BLOCK_DIAG
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 1024
+    jbe %%done
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 2048
+    ja %%done
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8], 32
+    jne %%done
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    add rax, 63
+    shr rax, 5
+    cmp rsi, rax
+    cmova rsi, rax
+    mov rdi, [cu_func_%1]
+%%done:
+%endif
+%endif
+%endif
+%endmacro
+
 ; The register products use the same 16x64 grid, with 64 threads. Their
 ; coalesced staging requires complete reduction chunks and head-dimension tiles.
 ; Keep the generic and BF16 entries for all other shapes and representations.
@@ -1357,6 +1382,7 @@ section .data
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
     attention_scores_kernel_name db "attention_scores_f32", 0
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled", 0
+    attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled", 0
     attention_value_register_kernel_name db "attention_value_register_f32", 0
     attention_colreduce_register_kernel_name db "attention_colreduce_register_f32", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled", 0
@@ -1367,6 +1393,7 @@ section .data
     kv_cache_decode_kernel_name db "kv_cache_decode_attention_f32", 0
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32", 0
     attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled", 0
+    attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_f32_tiled", 0
     attention_value_backward_v_kernel_name db "attention_value_backward_v_f32", 0
     attention_backward_colreduce_tiled_kernel_name db "attention_backward_colreduce_f32_tiled", 0
     softmax_backward_kernel_name db "softmax_backward", 0
@@ -1992,6 +2019,7 @@ section .bss
     cu_func_rotary_qk_backward_pair resq 1
     cu_func_attention_scores resq 1
     cu_func_attention_scores_tiled resq 1
+    cu_func_attention_scores_window_tiled resq 1
     cu_func_attention_scores_mma resq 1
     cu_func_attention_scores_mma_f32qk resq 1
 %ifdef D24_BLOCK_DIAG
@@ -2016,6 +2044,7 @@ section .bss
     cu_func_kv_cache_decode resq 1
     cu_func_attention_value_backward_probs resq 1
     cu_func_attention_value_backward_probs_tiled resq 1
+    cu_func_attention_value_backward_probs_window_tiled resq 1
     cu_func_attention_value_backward_v resq 1
     cu_func_attention_backward_colreduce_tiled resq 1
     cu_func_softmax_backward resq 1
@@ -4608,6 +4637,7 @@ extern adamw_packed_parameter_offset
     add rsi, 31
     shr rsi, 5
     mov rdx, rsi
+    SELECT_WINDOW_SCORE_TILES attention_scores_window_tiled
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
     mov r9, 1
@@ -7143,6 +7173,10 @@ _start:
     lea rdx, [attention_scores_f32_bdiag_kernel_name]
     call cuda_module_get_function
 %endif
+    lea rdi, [cu_func_attention_scores_window_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_window_tiled_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_attention_scores_tiled]
     mov rsi, [cu_module]
 %ifdef D24_BF16_ACT
@@ -7196,6 +7230,10 @@ _start:
     lea rdi, [cu_func_attention_value_backward_probs]
     mov rsi, [cu_module]
     lea rdx, [attention_value_backward_probs_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_value_backward_probs_window_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_backward_probs_window_tiled_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value_backward_probs_tiled]
     mov rsi, [cu_module]
@@ -16029,6 +16067,7 @@ run_backward_block:
     add rsi, 31
     shr rsi, 5
     mov rdx, rsi
+    SELECT_WINDOW_SCORE_TILES attention_value_backward_probs_window_tiled
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
     mov r9, 1
