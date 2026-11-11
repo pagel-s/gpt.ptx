@@ -13141,14 +13141,15 @@ generation_reforward:
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES1_SLOT * 8]
     mov rbx, [BW_ACT0]
     mov [d_ptrs + rax], rbx
+    ; The fused residual/normalization launch writes LN2 immediately.
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
+    mov rbx, [d_frontier_norm]
+    mov [d_ptrs + rax], rbx
     STREAM_FRONTIER_PARAMETER 3
     RUN_FORWARD_ATTENTION_OUTPUT
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
-    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
-    mov rbx, [d_frontier_norm]
-    mov [d_ptrs + rax], rbx
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
     mov rbx, [BW_ACT1]
     mov [d_ptrs + rax], rbx
