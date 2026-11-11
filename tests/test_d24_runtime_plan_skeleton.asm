@@ -14007,6 +14007,16 @@ generation_reforward:
     lea rsi, [backward_zero_seed]
     mov rdx, RMS_PROBE_BYTES
     call cuda_memcpy_htod
+%ifdef FUSE_RACE
+    ; The previous pass leaves master aliases for its last replayed layer.
+    ; Terminal forward stages current weights into owned buffers, so restore
+    ; those bindings before its first backward read on every training pass.
+    cld
+    lea rsi, [frontier_owned_ptrs]
+    lea rdi, [frontier_ptrs]
+    mov rcx, 10
+    rep movsq
+%endif
     call run_backward_block
     jmp backward_block_complete
 
