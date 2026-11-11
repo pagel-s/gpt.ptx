@@ -82,14 +82,24 @@ MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
 
 ## Training performance
 
-![Training performance across model sizes](docs/training-performance.svg)
-
 RTX 4080, F32, batch 1, context 128 bytes. Five configurations span 0.92M to
 51.64M parameters. Timings cover forward, backward and both optimizer updates;
 data preparation, setup, compilation and final checkpoint writes are excluded.
 
-Compiled PyTorch is **2.1–6.9× faster** in this sweep. The current assembly
-implementation has a growing performance gap as model size increases.
+The first five optimization agents reduced assembly/PTX step time by
+**2.0–2.8×**, from 10.97–335.63 ms to 5.50–120.23 ms. The dated curves preserve
+each measured milestone:
+
+![Training performance improvement over time](docs/training-progress.svg)
+
+[Optimization history and raw measurements](docs/performance-history.md)
+record the source revisions, numerical checks and timing conditions.
+
+The original comparison at revision `f81e78d` is retained below. Compiled
+PyTorch was **2.1–6.9× faster** in that initial sweep.
+
+![Original training performance comparison](docs/training-performance.svg)
+
 [Measurements, raw samples and reproduction commands](docs/benchmark.md)
 describe the matched model, optimizer and timing boundaries.
 
