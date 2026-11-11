@@ -8,6 +8,9 @@ extern sys_exit
 extern cuda_report_launches
 extern cuda_report_syncs
 extern cuda_cache_enable
+extern cuda_graph_walk_begin
+extern cuda_graph_walk_end
+extern cuda_graph_region_destroy
 extern sys_open
 extern sys_read
 extern sys_pread
@@ -1181,6 +1184,19 @@ extern print_uint
 %endif
 %endif
 %define RMS_PROBE_BYTES (RMS_PROBE_VALUES * 4)
+; F32 frontier training has a fixed launch shape and persistent workspaces.
+; Capture only replay windows, after the borrowed embedding buffer is live.
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+%ifndef D24_BF16_ACT
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && D24_FRONTIER_SEED_FROM_MICROBATCH
+%define FUSE_RACE_FORWARD_GRAPH 1
+%endif
+%endif
+%endif
+%endif
+%endif
 ; Small resident F32 training shapes can retain each layer's input hidden state.
 ; Bound the optional cache at 64 MiB; larger workloads keep frontier replay.
 %ifdef FUSE_KLOOP
@@ -2295,6 +2311,11 @@ section .bss
     probe_out resd PROBE_OUT_VALUES
     microbatch_frontier_seed_host resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
     d_replay_embedding_seed resq 1        ; borrowed from the live replay workspace
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    frontier_forward_graph resq 1
+    frontier_forward_graph_active resq 1
+    frontier_graph_summary_backup resq SUMMARY_VALUES
+%endif
     microbatch_host resb MICRO_SLICE_BYTES
     embedding_pos_zero resd D24_POS_VALUES
     summary_buf resq SUMMARY_VALUES
@@ -13293,6 +13314,29 @@ generation_reforward:
     je fail
 
 .generation_frontier_reentry:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    mov qword [frontier_forward_graph_active], 0
+    cmp byte [gen_active], 0
+    jne .frontier_graph_walk
+    cmp byte [val_active], 0
+    jne .frontier_graph_walk
+    cmp qword [d_replay_embedding_seed], 0
+    je .frontier_graph_walk
+    mov qword [frontier_forward_graph_active], 1
+    cmp qword [frontier_forward_graph], 0
+    jne .frontier_graph_begin
+    ; A failed optional capture must repeat device work but count the host
+    ; traversal only once. Snapshot counters before the first capture attempt.
+    cld
+    lea rsi, [summary_buf]
+    lea rdi, [frontier_graph_summary_backup]
+    mov ecx, SUMMARY_VALUES
+    rep movsq
+.frontier_graph_begin:
+    lea rdi, [frontier_forward_graph]
+    call cuda_graph_walk_begin
+.frontier_graph_walk:
+%endif
     ; reset the frontier row counter and the parameter stream cursor so the
     ; replayed pass re-seeds from the fresh embedding and re-streams the full
     ; parameter table (both are always zero on first entry)
@@ -13739,6 +13783,20 @@ generation_reforward:
     mov r12, [summary_buf + 1001 * 8]
     jmp .frontier_rebind_loop
 .frontier_rebind_done:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    cmp qword [frontier_forward_graph_active], 0
+    je .frontier_graph_done
+    call cuda_graph_walk_end
+    test eax, eax
+    jz .frontier_graph_done
+    cld
+    lea rsi, [frontier_graph_summary_backup]
+    lea rdi, [summary_buf]
+    mov ecx, SUMMARY_VALUES
+    rep movsq
+    jmp .frontier_graph_walk
+.frontier_graph_done:
+%endif
     cmp qword [d_lm_head_weight], 0
     jne .lm_head_targets_refresh    ; buffers persist; targets are per-window
     lea rdi, [d_lm_head_weight]
@@ -18223,6 +18281,10 @@ backward_block_complete:
 %endif
 
 generation_cleanup:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    lea rdi, [frontier_forward_graph]
+    call cuda_graph_region_destroy
+%endif
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     ; Never free an interior activation-cache alias as an owned allocation.
     mov rax, [d_attention_probs_owned]
@@ -20352,6 +20414,10 @@ global kloop_training_complete
 ; Called by Muon ONLY after its final checkpoint closes. AdamW has already
 ; finished its own final checkpoint; a failed optimizer never reaches this call.
 kloop_training_complete:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    lea rdi, [frontier_forward_graph]
+    call cuda_graph_region_destroy
+%endif
     call commit_dataloader_cursor
     lea rdi, [dl_shards]
     call token_shards_close

@@ -2,7 +2,7 @@
 ; Link with asm/cuda.asm and asm/sys.asm, without libcuda.
 ; FAULT_STAGE: 0=success, 1=create, 2=begin, 3=kernel, 4=end,
 ; 5=stream destroy, 6=instantiate, 7=graph destroy, 8=graph launch,
-; 9=exec destroy. ERROR_CODE is returned once at that stage.
+; 9=exec destroy, 10=captured copy. ERROR_CODE is returned once at that stage.
 ; Recoverable cases must exit 0 after exactly four kernel executions;
 ; fatal cases must exit 1 and print the injected CUDA error (never exit 99).
 %include "sys.inc"
@@ -18,6 +18,9 @@ extern cuda_graph_region_begin
 extern cuda_graph_region_end
 extern cuda_graph_region_destroy
 extern cuda_launch_kernel
+extern cuda_memcpy_dtod
+extern cuda_graph_walk_begin
+extern cuda_graph_walk_end
 
 section .bss
     slot resq 1
@@ -37,13 +40,25 @@ _start:
     mov qword [iterations], 2
 .region:
     lea rdi, [slot]
+%ifdef WALK_REGION
+    call cuda_graph_walk_begin
+%else
     call cuda_graph_region_begin
     test eax, eax
     jz .submitted
+%endif
 .launches:
     call launch
+%ifdef WALK_REGION
+    mov edi, 4096
+    mov esi, 8192
+    mov edx, 64
+    call cuda_memcpy_dtod
+    call cuda_graph_walk_end
+%else
     call launch
     call cuda_graph_region_end
+%endif
     test eax, eax
     jnz .launches
 .submitted:
@@ -152,6 +167,44 @@ cuLaunchKernel:
     xor eax, eax
     jmp clobber
 
+; The walk form preserves host traversal and suppresses both kernel and
+; copy submissions on replay. Count both kinds of graph node as device work.
+global cuMemcpyDtoDAsync_v2
+cuMemcpyDtoDAsync_v2:
+    cmp qword [active], 1
+    jne fail
+    cmp rcx, 100
+    jne fail
+    cmp rdi, 4096
+    jne fail
+    cmp rsi, 8192
+    jne fail
+    cmp rdx, 64
+    jne fail
+%if FAULT_STAGE = 10
+    cmp qword [fault_seen], 0
+    jne .already_faulted
+    mov qword [invalidated], 1
+    INJECT 10
+.already_faulted:
+%endif
+    cmp qword [invalidated], 0
+    jne .invalid
+    inc qword [captured]
+    xor eax, eax
+    jmp clobber
+.invalid:
+    mov eax, 901
+    jmp clobber
+
+global cuMemcpyDtoD_v2
+cuMemcpyDtoD_v2:
+    cmp qword [active], 0
+    jne fail
+    inc qword [executed]
+    xor eax, eax
+    jmp clobber
+
 global cuStreamEndCapture
 cuStreamEndCapture:
     cmp rdi, 100
@@ -251,7 +304,6 @@ MOCK_SUCCESS cuMemsetD8_v2
 MOCK_SUCCESS cuMemGetInfo_v2
 MOCK_SUCCESS cuMemcpyHtoD_v2
 MOCK_SUCCESS cuMemcpyDtoH_v2
-MOCK_SUCCESS cuMemcpyDtoD_v2
 MOCK_SUCCESS cuCtxSynchronize
 MOCK_SUCCESS cuMemFree_v2
 MOCK_SUCCESS cuModuleUnload
