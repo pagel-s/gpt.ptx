@@ -80,7 +80,13 @@
     SET_PTR_ARG 16, 32
 %ifdef MUON_FUSED_POINTWISE
     SET_PTR_ARG 24, 48
+%ifdef MUON_STEP_GRAPH
+    lea rax, [d_muon_step_schedule]
+    mov [kernel_args + 56], rax
+    mov rax, [d_muon_group_schedule]
+%else
     mov eax, [muon_momentum_bits]
+%endif
     PUSH_ARG 48, rax
     PUSH_ARG 40, %2
     PUSH_ARG 32, %1
@@ -161,7 +167,11 @@
     SET_PTR_ARG 0, 96
     SET_PTR_ARG 8, 24
     SET_PTR_ARG 16, 104
+%ifdef MUON_STEP_GRAPH
+    mov rax, [d_muon_group_schedule]
+%else
     mov eax, [muon_beta2_bits]
+%endif
     PUSH_ARG 40, rax
     PUSH_ARG 32, (%4 * %2 + (1 - %4) * %1)
     PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
@@ -179,7 +189,11 @@
     SET_PTR_ARG 64, 0
     mov eax, [muon_weight_decay_bits]
     PUSH_ARG 80, rax
+%ifdef MUON_STEP_GRAPH
+    mov rax, [d_muon_group_schedule]
+%else
     mov eax, [muon_lr_bits]
+%endif
     PUSH_ARG 72, rax
 %endif
     PUSH_ARG 56, (%4 * %2 + (1 - %4) * %1)

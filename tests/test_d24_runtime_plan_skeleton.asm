@@ -1267,6 +1267,7 @@ section .data
     value_residual_backward_gate_kernel_name db "value_residual_backward_gate_f32", 0
     value_residual_backward_stream_kernel_name db "value_residual_backward_stream_f32", 0
     matmul_transb_kernel_name db "matmul_transb", 0
+    matmul_transb_row_kernel_name db "matmul_transb_row_f32", 0
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
     matmul_transb_small16_kernel_name db "matmul_transb_small16_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
@@ -2088,6 +2089,7 @@ section .bss
     cu_func_value_residual_backward_gate resq 1
     cu_func_value_residual_backward_stream resq 1
     cu_func_matmul_transb resq 1
+    cu_func_matmul_transb_row resq 1
     cu_func_matmul_transb_tiled64 resq 1
     cu_func_matmul_transb_tiled128 resq 1
     cu_func_matmul_transb_small resq 1
@@ -7002,6 +7004,10 @@ _start:
     lea rdi, [cu_func_matmul_transb]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_row]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_row_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [cu_module]
@@ -18248,13 +18254,13 @@ dec_matmul:
     lea rax, [dec_mm_n]
     mov [kernel_args + 5 * 8], rax
     mov esi, [dec_mm_n]
-    add rsi, 15
-    shr rsi, 4
-    mov rdi, [cu_func_matmul_transb]
+    add rsi, 3
+    shr rsi, 2
+    mov rdi, [cu_func_matmul_transb_row]
     mov rdx, 1
     mov rcx, 1
-    mov r8, 16
-    mov r9, 16
+    mov r8, 128
+    mov r9, 1
     DEC_LAUNCH_TAIL
     ret
 .bf16:

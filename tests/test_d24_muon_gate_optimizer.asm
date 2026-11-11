@@ -77,7 +77,7 @@ extern sys_print
 %endif
 %ifdef FUSE_KLOOP
 %ifdef FUSE_MUON
-%define MUON_POLAR_GRAPHS 1
+%define MUON_STEP_GRAPH 1
 %define MUON_FUSED_POINTWISE 1
 extern cuda_graph_region_begin
 extern cuda_graph_region_end
@@ -115,6 +115,9 @@ extern cuda_graph_region_destroy
 section .data
     msg_ok db "D24 Muon gate optimizer pass completed", 10
     msg_ok_len equ $ - msg_ok
+%ifdef MUON_STEP_GRAPH
+    muon_step_graph dq 0
+%endif
 %ifdef MUON_POLAR_GRAPHS
     ; Four shapes share persistent scratch, but have different kernel dimensions.
     ; These handles are invocation-local and destroyed before scratch is freed.
@@ -125,8 +128,13 @@ section .data
 
     momentum_name db "muon_momentum_nesterov_f32", 0
 %ifdef MUON_FUSED_POINTWISE
+%ifdef MUON_STEP_GRAPH
+    momentum_row_name db "muon_momentum_row_square_schedule_f32", 0
+    apply_cautious_name db "muon_apply_variance_cautious_schedule_f32", 0
+%else
     momentum_row_name db "muon_momentum_row_square_warp_f32", 0
     apply_cautious_name db "muon_apply_variance_cautious_f32", 0
+%endif
 %endif
     row_square_name db "muon_row_square_warp_f32", 0
     reduce_name db "muon_reduce_sum_warp_f32", 0
@@ -148,7 +156,11 @@ section .data
     variance_name db "muon_factored_variance_f32", 0
     variance_columns_name db "muon_factored_variance_columns_f32", 0
     variance_row_name db "muon_factored_variance_row_f32", 0
+%ifdef MUON_STEP_GRAPH
+    variance_update_name db "muon_variance_update_schedule_f32", 0
+%else
     variance_update_name db "muon_variance_update_f32", 0
+%endif
     apply_variance_name db "muon_apply_variance_f32", 0
     cautious_name db "muon_cautious_update_f32", 0
 
@@ -233,6 +245,11 @@ section .bss
     muon_momentum_bits resq 1
     muon_beta2_bits resq 1
     muon_weight_decay_bits resq 1
+%ifdef MUON_STEP_GRAPH
+    d_muon_step_schedule resq 1
+    d_muon_group_schedule resq 1
+    muon_step_inputs resb (8 + SCHEDULE_STEP_BYTES)
+%endif
     h_param resb GATE_BYTES
     h_grad resb GATE_BYTES
     h_zero resb GATE_BYTES
@@ -310,9 +327,13 @@ global _start
 %endmacro
 
 %macro SET_PTR_ARG 2
-%ifdef MUON_POLAR_GRAPHS
+%ifdef MUON_FUSED_POINTWISE
 %if %2 = 8
+%ifdef MUON_STEP_GRAPH
+    lea rax, [current_grad_off]
+%else
     lea rax, [d_resident_grad]
+%endif
 %else
     lea rax, [d_ptrs + %2]
 %endif
@@ -408,6 +429,12 @@ global _start
 ; index passed in rax (mirrors the file-carried matrix loop's schedule read).
 %macro RES_SET_SCALARS 0
     imul rax, SCHEDULE_GROUP_BYTES
+%ifdef MUON_STEP_GRAPH
+    mov rdx, [d_muon_step_schedule]
+    add rdx, 8
+    add rdx, rax
+    mov [d_muon_group_schedule], rdx
+%endif
     add rax, [schedule_step_base]
     mov edx, [optimizer_schedule_in + rax + 0]
     mov [muon_lr_bits], rdx
@@ -1314,6 +1341,11 @@ _start:
     lea rdi, [d_state]
     mov rsi, [muon_packed_state_size]
     call cuda_mem_alloc
+%ifdef MUON_STEP_GRAPH
+    lea rdi, [d_muon_step_schedule]
+    mov esi, (8 + SCHEDULE_STEP_BYTES)
+    call cuda_mem_alloc
+%endif
     ALLOC_EMPTY 8, MAX_BYTES
     ALLOC_EMPTY 32, MAX_BYTES
     ALLOC_EMPTY 40, MAX_BYTES
@@ -1382,6 +1414,26 @@ _start:
     dec rax
     imul rax, SCHEDULE_STEP_BYTES
     mov [schedule_step_base], rax
+%ifdef MUON_STEP_GRAPH
+    ; The reduced-gradient allocation may move between steps. Capture offsets,
+    ; and refresh its base together with every optimizer group's scalar values.
+    mov rdx, [fuse_grad_devptr]
+    mov [muon_step_inputs], rdx
+    lea rdi, [muon_step_inputs + 8]
+    lea rsi, [optimizer_schedule_in + rax]
+    mov ecx, (SCHEDULE_STEP_BYTES / 8)
+    cld
+    rep movsq
+    mov rdi, [d_muon_step_schedule]
+    lea rsi, [muon_step_inputs]
+    mov edx, (8 + SCHEDULE_STEP_BYTES)
+    call cuda_memcpy_htod
+    lea rdi, [muon_step_graph]
+    call cuda_graph_region_begin
+    test eax, eax
+    jz .res_step_submitted
+.res_step_launches:
+%endif
     mov qword [current_row], 0
 .res_matrix_loop:
     mov r15, [current_row]
@@ -1491,6 +1543,12 @@ _start:
     inc qword [current_row]
     jmp .res_matrix_loop
 .res_matrix_done:
+%ifdef MUON_STEP_GRAPH
+    call cuda_graph_region_end
+    test eax, eax
+    jnz .res_step_launches           ; failed capture: execute the full step directly
+.res_step_submitted:
+%endif
 %ifdef FUSE_KLOOP
     ; ---- K-loop: the param dedup makes the promote a no-op. Muon's param slot points
     ; straight at d_frontier_source (matrix_plan GRADIENT_OFFSET == frontier stream
@@ -1512,6 +1570,10 @@ _start:
     jmp .res_step_loop
 %endif
 .res_steps_done:
+%ifdef MUON_STEP_GRAPH
+    lea rdi, [muon_step_graph]
+    call cuda_graph_region_destroy
+%endif
 %ifdef MUON_POLAR_GRAPHS
     lea rdi, [muon_polar_graphs + 0 * 8]
     call cuda_graph_region_destroy
@@ -1577,6 +1639,10 @@ _start:
     call cuda_mem_free
     mov rdi, [d_state]
     call cuda_mem_free
+%ifdef MUON_STEP_GRAPH
+    mov rdi, [d_muon_step_schedule]
+    call cuda_mem_free
+%endif
     mov rdi, [cu_module]
     call cuda_module_unload
     mov rdi, [cu_ctx]
