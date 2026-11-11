@@ -6,7 +6,7 @@ set -e
 # exactly; the finite entries are checked at the frontier bf16 tolerance.
 
 echo "Generating attention scores fixture..."
-./.venv/bin/python tools/gen_attention_scores_mma_fixture.py
+./.venv/bin/python tools/verify_attention_mma.py prepare
 
 echo "Assembling..."
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o
@@ -16,7 +16,8 @@ ld build/sys.o build/cuda.o build/test_attention_scores_mma.o -lcuda \
   -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_attention_scores_mma
 
 echo "Running..."
+rm -f tests/golden/attn_mma_{ref,out}.bin
 ./build/test_attention_scores_mma
-./.venv/bin/python tools/check_attention_scores_mma.py
+./.venv/bin/python tools/verify_attention_mma.py check
 
 echo "attention_scores_mma test passed."

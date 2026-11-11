@@ -11,6 +11,7 @@ nasm -Iasm/ -f elf64 tests/test_training_primitives.asm -o build/test_training_p
 ld build/sys.o build/cuda.o build/test_training_primitives.o -lcuda -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_training_primitives
 
 echo "Running training primitive test..."
+rm -f tests/training/*_gpu.bin
 ./build/test_training_primitives
 
 echo "Checking outputs..."
