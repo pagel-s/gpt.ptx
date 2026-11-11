@@ -70,6 +70,24 @@
     PUSH_ARG 24, (%1 * %2)
     LAUNCH f_momentum, ((%1 * %2 + 63) / 64), 1, 64, 1, 16
 
+%ifdef MUON_POLAR_GRAPHS
+    ; Normalization, the five polynomials and raw variance use only persistent
+    ; scratch and shape constants. Momentum, second moments and schedule values
+    ; remain outside this graph. Replay stays on the null stream.
+%if %1 = GATE_DIM0 && %2 = GATE_DIM1
+    lea rdi, [muon_polar_graphs + 0 * 8]
+%elif %1 = %2
+    lea rdi, [muon_polar_graphs + 1 * 8]
+%elif %3 = 0
+    lea rdi, [muon_polar_graphs + 2 * 8]
+%else
+    lea rdi, [muon_polar_graphs + 3 * 8]
+%endif
+    call cuda_graph_region_begin
+    test eax, eax
+    jz %%polar_done
+%%polar_launches:
+%endif
     SET_PTR_ARG 0, 32
     SET_PTR_ARG 8, 48
     PUSH_ARG 24, %2
@@ -86,35 +104,11 @@
     PUSH_ARG 24, (%1 * %2)
     LAUNCH f_normalize, ((%1 * %2 + 63) / 64), 1, 64, 1, 8
 
-%ifdef MUON_POLAR_GRAPHS
-    ; Only the five fixed polynomials are captured. Their scratch allocations
-    ; live for the complete resident run; no per-row pointers or optimizer
-    ; schedule values occur in this region. Replay stays on the null stream.
-%if %1 = GATE_DIM0 && %2 = GATE_DIM1
-    lea rdi, [muon_polar_graphs + 0 * 8]
-%elif %1 = %2
-    lea rdi, [muon_polar_graphs + 1 * 8]
-%elif %3 = 0
-    lea rdi, [muon_polar_graphs + 2 * 8]
-%else
-    lea rdi, [muon_polar_graphs + 3 * 8]
-%endif
-    call cuda_graph_region_begin
-    test eax, eax
-    jz %%polar_done
-%%polar_launches:
-%endif
     MUON_POLAR_ITER 32, 40, 0x4102813f, 0xc1b3ddc9, 0x417e0f71, %1, %2, %3
     MUON_POLAR_ITER 40, 32, 0x40815faf, 0xc033c54e, 0x3f00012b, %1, %2, %3
     MUON_POLAR_ITER 32, 40, 0x40791116, 0xc0317061, 0x3f018d77, %1, %2, %3
     MUON_POLAR_ITER 40, 32, 0x405249ca, 0xc0178f6f, 0x3eedd1aa, %1, %2, %3
     MUON_POLAR_ITER 32, 40, 0x40162dbc, 0xbfdada2a, 0x3ed8b253, %1, %2, %3
-%ifdef MUON_POLAR_GRAPHS
-    call cuda_graph_region_end
-    test eax, eax
-    jnz %%polar_launches             ; capture unsupported: execute once directly
-%%polar_done:
-%endif
 
     SET_PTR_ARG 0, 40
     SET_PTR_ARG 8, 96
@@ -132,6 +126,12 @@
     PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
     PUSH_ARG 16, 1
     LAUNCH f_reduce, 1, 1, 32, 1, 16
+%ifdef MUON_POLAR_GRAPHS
+    call cuda_graph_region_end
+    test eax, eax
+    jnz %%polar_launches             ; capture unsupported: execute once directly
+%%polar_done:
+%endif
     SET_PTR_ARG 0, 96
     SET_PTR_ARG 8, 24
     SET_PTR_ARG 16, 104

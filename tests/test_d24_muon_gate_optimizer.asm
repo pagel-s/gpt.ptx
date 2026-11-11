@@ -187,6 +187,7 @@ section .bss
     f_cautious resq 1
     kernel_args resq 16
     d_ptrs resq 16
+    d_resident_grad resq 1
     source_fd resq 1
     gradient_fd resq 1
     output_fd resq 1
@@ -284,7 +285,15 @@ global _start
 %endmacro
 
 %macro SET_PTR_ARG 2
+%ifdef MUON_POLAR_GRAPHS
+%if %2 = 8
+    lea rax, [d_resident_grad]
+%else
     lea rax, [d_ptrs + %2]
+%endif
+%else
+    lea rax, [d_ptrs + %2]
+%endif
     mov [kernel_args + %1], rax
 %endmacro
 
@@ -1353,12 +1362,19 @@ _start:
     ; stream this matrix's gradient into slot 8
 %ifdef FUSE_MUON
     ; fused: the reduced gradient is already resident (runtime's d_reduced, same
-    ; frontier layout as the disk file), so device-copy the slice — no disk.
+    ; frontier layout as the disk file). The K-loop reads its immutable slice
+    ; directly; d_ptrs[8] still owns its allocation for ordinary cleanup.
+%ifdef FUSE_KLOOP
+    mov rax, [fuse_grad_devptr]
+    add rax, [current_grad_off]
+    mov [d_resident_grad], rax
+%else
     mov rdi, [d_ptrs + 8]
     mov rsi, [fuse_grad_devptr]
     add rsi, [current_grad_off]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_dtod
+%endif
 %else
     mov rdi, [gradient_fd]
     lea rsi, [h_large_grad]

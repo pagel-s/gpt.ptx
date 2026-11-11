@@ -306,6 +306,7 @@ section .bss
     f_accum resq 1
     kernel_args resq 16
     d_ptrs resq 4
+    d_resident_grad resq 1
     output_fd resq 1
     param_out_fd resq 1
     first_out_fd resq 1
@@ -473,7 +474,9 @@ extern muon_optimizer_entry
     call cuda_launch_kernel
     add rsp, 40
     add rsp, %2
+%ifndef FUSE_ADAMW
     call cuda_ctx_synchronize
+%endif
 %endmacro
 
 %macro PUSH_ARG 2
@@ -1318,7 +1321,9 @@ _start:
     call cuda_launch_kernel
     add rsp, 40
     add rsp, 64
+%ifndef FUSE_ADAMW
     call cuda_ctx_synchronize
+%endif
 
     mov qword [fail_code], 24
     mov r14, [adamw_chunk_plan_in + r15 + CHUNK_OUTPUT_OFFSET * 8]
@@ -1655,13 +1660,11 @@ _start:
     call resident_extract
     mov qword [fail_code], 43
 %ifdef FUSE_ADAMW
-    ; grad already resident (assembled on-device during the source loop) — copy
-    ; this chunk's slice device-to-device, no disk read.
-    mov rdi, [d_ptrs + 8]
-    mov rsi, [d_adamw_grad]
-    add rsi, [current_grad_offset]
-    mov rdx, [current_sample_bytes]
-    call cuda_memcpy_dtod
+    ; The assembled gradient is immutable throughout the update. Bind the
+    ; chunk's resident slice directly without staging a duplicate device copy.
+    mov rax, [d_adamw_grad]
+    add rax, [current_grad_offset]
+    mov [d_resident_grad], rax
 %ifdef FUSE_PROFILE
 %ifdef FUSE_KLOOP
     ; DIAGNOSTIC: chunk 0's gradient as the update sees it, and the first
@@ -1679,7 +1682,7 @@ _start:
     mov edi, dword [dbg_grad_probe]
     call print_uint
     lea rdi, [dbg_grad_probe]
-    mov rsi, [d_ptrs + 8]
+    mov rsi, [d_resident_grad]
     mov rdx, 4
     call cuda_memcpy_dtoh
     lea rdi, [dbg_upd_label]
@@ -1709,7 +1712,11 @@ _start:
     mov [slice_ptrs + 0], rax
     lea rax, [slice_ptrs + 0]
     mov [kernel_args + 0], rax
+%ifdef FUSE_ADAMW
+    lea rax, [d_resident_grad]
+%else
     lea rax, [d_ptrs + 8]
+%endif
     mov [kernel_args + 8], rax
     mov rax, [d_state]
     add rax, [current_packed_first_offset]
@@ -1756,7 +1763,9 @@ _start:
     call cuda_launch_kernel
     add rsp, 40
     add rsp, 64
+%ifndef FUSE_ADAMW
     call cuda_ctx_synchronize
+%endif
     inc qword [resident_chunk]
     jmp .resident_chunk_loop
 .resident_chunk_done:
