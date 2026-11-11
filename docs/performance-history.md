@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | 5 agents ms | 24 agents ms | 29 agents ms | 39 agents ms | Batch optimization ms | Latest speedup |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 2.52 | 2.49 | 2.10 | 1.91 | 5.74× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 4.61 | 4.47 | 3.99 | 3.69 | 6.18× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.05 | 8.18 | 7.32 | 7.10 | 6.52× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 22.41 | 21.88 | 19.75 | 19.00 | 7.20× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 42.67 | 41.87 | 37.46 | 36.61 | 9.17× |
+| Layers × width | Parameters | Original ms | 5 agents ms | 24 agents ms | 29 agents ms | 39 agents ms | Batch optimization ms | Batch optimization 2 ms | Latest speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 2.52 | 2.49 | 2.10 | 1.91 | 2.10 | 5.214× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 4.61 | 4.47 | 3.99 | 3.69 | 3.75 | 6.086× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.05 | 8.18 | 7.32 | 7.10 | 7.10 | 6.513× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 22.41 | 21.88 | 19.75 | 19.00 | 19.05 | 7.179× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 42.67 | 41.87 | 37.46 | 36.61 | 36.61 | 9.169× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -240,9 +240,33 @@ rows at internal buffer boundaries. It passes 28 parser checks and an actual
 training states. The [optimization validation](batch-optimization-validation.json)
 contains all five ledgers, raw reports, final combined checks, preserved failures,
 wrapper evidence and complete external validation-harness sources.
-[Inference measurements](inference-comparison.json) and the
+[First-five inference records](batch-optimization-validation.json) and the
 [current scaling report](scaling.md) give per-setting results. Held-out model
 quality and long-run convergence remain unmeasured.
+
+The **Batch optimization 2** milestone is `3285b90`, following PR21 merge
+`c26e927`. One further Astra Ultra context evaluated 5 candidates and selected 4 assembly/PTX commits after the first 5 contexts selected 17 of 25 candidates. Selected commits: [`694291b`](https://github.com/pagel-s/baremetalchat/commit/694291b41880caed2d30b437f69cce79514886fe), [`998f213`](https://github.com/pagel-s/baremetalchat/commit/998f2130cee2a766356b57e8bb386bf6065ca5e6), [`927acca`](https://github.com/pagel-s/baremetalchat/commit/927acca93787c3fc4233020d730f3fd9ca471185), [`3285b90`](https://github.com/pagel-s/baremetalchat/commit/3285b9052d0db86f0a3de656f44e80b7b9435277).
+The 7 paired 41-update comparisons against `c26e927` measure 1.003–1.204× throughput and preserve all four native gradient/optimizer images byte for byte. Small differences remain subject to timing variability.
+Fresh core comparisons have lower native medians in 5/5 sizes,
+and the width-256 sweeps in 7/7 sequence and 9/9 batch settings.
+The separate 4/512/S1024/B8 case takes 61.17 versus 58.28 ms,
+a remaining 5.0% native latency gap. The additional-geometry table
+also reports 8/256/S513/B16 and 16/512/S512/B8; native latency is lower in
+0 of its 2 valid compiled comparisons. All earlier table values and
+history series remain fixed. Available GPU memory affects large-batch throughput: eligible runs retain more forward activations, and the runtime recomputes them when caching is unavailable.
+At `8/256/S513/B16`, the compiled PyTorch reference fails the unchanged gradient gate in fifteen tensors, so its timing is excluded. Native prechecks, the eager reference and the separate fully independent native training case pass; native and eager timings remain available.
+
+Source `3285b90` passes 34 CPU tests, 17 fully independent training cases and 3 B3/A2/K3 production workflows through promotion, decode/replay and independent logits. The positive independent coverage now includes 4/1024/S2048/B2/K1 and
+16/512/S2048/B1/K1, plus 16/512/S512/B8/K1. The inherited strict `8/256/S256/B8/A1/K3` failure remains recorded: four gradient and nine parameter elements exceed unchanged tolerances, with byte-identical native states and losses against the retained control. It is excluded from positive counts.
+
+The four new complete native inference requests measure 0.978–1.014×
+throughput against `c26e927`, with bit-identical outputs and passing short F32/
+generation-BF16 references. Those incremental ratios have their own
+[inference record](inference-comparison.json); the preceding 1.31–2.18× gains
+and 0.96× short-request result remain attributed to `7eb16b2` above.
+[Follow-up validation](batch-followup-validation.json) retains this context, final comparisons, compiler logs and the
+preserved failed control. The original [first-five report](batch-optimization-validation.json)
+remains unchanged. Held-out quality and long-run convergence remain unmeasured.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and

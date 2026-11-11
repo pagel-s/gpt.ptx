@@ -96,65 +96,59 @@ a single-sequence inference executable for the selected checkpoint automatically
 
 ## Training performance
 
-RTX 4080, F32, context 128 bytes, device batch one and accumulation one. The five
-model sizes span 0.92M to 51.64M parameters. Timings cover forward, backward and
-both optimizer updates; data preparation, setup, compilation and final checkpoint
-writes are excluded. Current measurements use source `7eb16b2`.
+RTX 4080, F32, context 128 bytes, device batch one and accumulation one.
+Current source `3285b90` covers five model sizes from 0.92M to 51.64M parameters.
+Training timings include forward, backward and both optimizers, excluding data
+preparation, setup, compilation and final checkpoint writes. Each point retains ninety samples;
+builds, validation and timing share one exclusive lock and CPUs 0–15.
 
-**Assembly/PTX has lower median update latency than compiled PyTorch on all five
-model sizes**, providing 1.09–2.39× its throughput. Both implementations
-use exclusive GPU access and CPUs 0–15.
+Assembly/PTX has lower median latency in 5 of 5 model sizes,
+with 1.091–2.357× compiled PyTorch's throughput.
 
 ![Current training performance comparison](docs/training-comparison.svg)
 
-The sequence sweep uses the 8-layer, width-256 model. Assembly/PTX has lower
-median latency at all seven batch-one sequence lengths. At context 2,048,
-update times are 16.38 ms versus compiled PyTorch's 23.52 ms.
+The 8-layer/width-256 model has lower native latency at 7 of 7
+batch-one sequence lengths. At context 2,048, update times are 16.21 ms
+versus compiled PyTorch's 23.46 ms.
 
 ![Training performance across sequence lengths](docs/training-sequence.svg)
 
-Effective batch is simultaneous device batch times gradient accumulation. Both
-implementations use `Bdev=N, A=1` for the current batch curves, with independent
-causal boundaries and the same mean token-loss objective. Assembly/PTX has lower
-medians in all nine measured batch settings at contexts 128, 512 and 1,024.
-At batch eight/context 512, update times are 20.19 ms versus compiled
-PyTorch's 20.92 ms; at context 1,024 they are 48.11 ms versus
-51.91 ms. Small differences remain subject to timing variability.
+Current batch curves use simultaneous `Bdev=N,A=1` in both implementations,
+with independent causal boundaries and the same mean token-loss objective.
+Assembly/PTX has lower medians in 9 of 9 width-256 batch settings.
+The separate 4-layer/width-512 model at S1024/B8 takes 61.17 ms
+versus 58.28 ms, a remaining 5.0% native latency gap.
+The [scaling report](docs/scaling.md) also keeps 8/256/S513/B16 and
+16/512/S512/B8 separate from the default curves; native latency is lower in
+0 of the 2 additional configurations with valid compiled timings.
+At `8/256/S513/B16`, the compiled PyTorch reference fails the unchanged gradient gate in fifteen tensors, so its timing is excluded. Native prechecks, the eager reference and the separate fully independent native training case pass; native and eager timings remain available.
 
 ![Training performance across effective batch sizes](docs/training-batch.svg)
 
-Dashed curves retain the device-batching baseline; dotted curves retain the older
-accumulation implementation. [Scaling measurements](docs/scaling.md) give all
-settings, raw samples and numerical checks. A separate 4-layer/width-512 model
-at batch eight/context 1,024 takes 73.71 ms versus compiled PyTorch’s 58.26 ms,
-a remaining 26.5% latency gap. Each training point retains ninety samples. Builds,
-validation and measurements share one exclusive resource lock.
-
-Five further Astra Ultra contexts evaluated 25 candidates and selected 17
-assembly/PTX commits. Paired 41-update comparisons against the merged batching
-baseline measure 4–16% more throughput across the five width-256 batch settings;
-the small odd-length case is near-neutral. All seven pairs preserve complete
-gradient and optimizer images byte for byte. The model-size history now spans
-5.7–9.2× the original implementation's throughput and retains every
-milestone and the original PyTorch reference.
+One further Astra Ultra context evaluated 5 candidates and selected 4 assembly/PTX commits after the first 5 contexts selected 17 of 25 candidates.
+The 7 paired 41-update comparisons against `c26e927` measure 1.003–1.204× throughput and preserve all four native gradient/optimizer images byte for byte. Small differences remain subject to timing variability.
+The [scaling report](docs/scaling.md) distinguishes current device batching from
+historical `Bdev=1,A=N` accumulation and retains each measured setting.
+The model-size history spans 5.214–9.169× the original native throughput.
 
 ![Training performance improvement over time](docs/training-progress.svg)
 
-Complete native inference requests gain 1.31–1.32× throughput for the two
-context-512 models and 2.18× for the context-2,048 model, with identical tokens
-and logits. The short context-37 request measures 0.96×. These comparisons use
-initial weights, one warmup and five alternating timed repetitions per revision;
-[the inference report](docs/inference-comparison.json) retains all samples.
+The new complete native inference comparison is incremental from `c26e927` to
+`3285b90`: the four requests measure 0.978–1.014× throughput. Every
+token/logit output matches bit for bit; short independent F32 and generation-BF16
+checks pass. [Current inference samples](docs/inference-comparison.json) retain
+one warmup and five alternating measured repetitions per revision.
 
-The final source passes 34 CPU tests, fourteen fully independent training checks
-and three B3/A2/K3 production workflows through promotion, decode/replay and
-independent logits. One inherited strict three-update failure at
-`8/256/S256/B8/A1/K3` remains recorded with unchanged tolerances.
-[Optimization validation](docs/batch-optimization-validation.json) and
-[history](docs/performance-history.md) preserve selected and rejected candidates,
-component checks, exact-state comparisons and numerical limits. Quality evidence
-covers numerical parity and working training-to-generation workflows; held-out
-language-quality evaluation remains future work.
+At the earlier `7eb16b2` milestone, the two context-512 requests measured
+1.31–1.32× throughput and the context-2,048 request 2.18× against `bee6122`;
+the short context-37 request measured 0.96×. Its initial-weight results remain in
+the unchanged [first-five report](docs/batch-optimization-validation.json).
+
+Source `3285b90` passes 34 CPU tests, 17 fully independent training cases and 3 B3/A2/K3 production workflows through promotion, decode/replay and independent logits.
+The inherited strict `8/256/S256/B8/A1/K3` failure remains recorded: four gradient and nine parameter elements exceed unchanged tolerances, with byte-identical native states and losses against the retained control. It is excluded from positive counts.
+[Follow-up validation](docs/batch-followup-validation.json) records this context;
+the [history](docs/performance-history.md) retains earlier candidates and limits.
+Held-out language quality and long-run convergence remain unmeasured.
 
 The original comparison at revision `f81e78d` is retained below. Compiled
 PyTorch was 2.1–6.9× faster in that initial sweep.
