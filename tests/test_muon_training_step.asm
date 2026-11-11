@@ -29,10 +29,14 @@ section .data
     gram_split4_tail_name db "muon_gram_split4_symmetric32_async_f32", 0
     gram_split4_name db "muon_gram_split4_symmetric64_async_f32", 0
     gram_split4_small_name db "muon_gram_split4_symmetric32_f32", 0
+    polynomial_reduce4_name db "muon_polynomial_reduce4_f32", 0
     gram_reduce4_name db "muon_gram_reduce4_f32", 0
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
+    matmul_split4_name db "muon_product64x32_split4_async_f32", 0
+    matmul_square_split4_name db "muon_product64x64_split4_async_f32", 0
+    matmul_wide_split4_name db "muon_product128x32_split4_async_f32", 0
     matmul64_name db "muon_product64x32_async_f32", 0
     matmul128_name db "muon_product128x32_async_f32", 0
     matmul_async32_name db "muon_product32_async_f32", 0
@@ -84,10 +88,14 @@ section .bss
     f_gram_split4_tail resq 1
     f_gram_split4 resq 1
     f_gram_split4_small resq 1
+    f_polynomial_reduce4 resq 1
     f_gram_reduce4 resq 1
     f_gram64 resq 1
     f_gram_tall64 resq 1
     f_matmul resq 1
+    f_matmul_split4 resq 1
+    f_matmul_square_split4 resq 1
+    f_matmul_wide_split4 resq 1
     f_matmul64 resq 1
     f_matmul128 resq 1
     f_matmul_async32 resq 1
@@ -198,7 +206,7 @@ global _start
     ALLOC_EMPTY 64, ((%3 * %2 + (1 - %3) * %1) * (%3 * %2 + (1 - %3) * %1) * 4)
     ALLOC_EMPTY 72, ((%3 * %2 + (1 - %3) * %1) * (%3 * %2 + (1 - %3) * %1) * 4)
     ALLOC_EMPTY 80, ((%3 * %2 + (1 - %3) * %1) * (%3 * %2 + (1 - %3) * %1) * 4)
-    ALLOC_EMPTY 88, (%1 * %2 * 4)
+    ALLOC_EMPTY 88, (%1 * %2 * 16)
     ALLOC_EMPTY 96, ((%4 * %1 + (1 - %4) * %2) * 4)
     ALLOC_EMPTY 104, ((%4 * %1 + (1 - %4) * %2) * 4)
     ALLOC_EMPTY 112, 4
@@ -244,10 +252,14 @@ _start:
     GET_FUNC f_gram_split4_tail, gram_split4_tail_name
     GET_FUNC f_gram_split4, gram_split4_name
     GET_FUNC f_gram_split4_small, gram_split4_small_name
+    GET_FUNC f_polynomial_reduce4, polynomial_reduce4_name
     GET_FUNC f_gram_reduce4, gram_reduce4_name
     GET_FUNC f_gram64, gram64_name
     GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
+    GET_FUNC f_matmul_split4, matmul_split4_name
+    GET_FUNC f_matmul_square_split4, matmul_square_split4_name
+    GET_FUNC f_matmul_wide_split4, matmul_wide_split4_name
     GET_FUNC f_matmul64, matmul64_name
     GET_FUNC f_matmul128, matmul128_name
     GET_FUNC f_matmul_async32, matmul_async32_name

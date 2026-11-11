@@ -20,7 +20,25 @@
     PUSH_ARG 48, %7
     PUSH_ARG 40, %6
     PUSH_ARG 32, %5
-%if %1 = 64 && %2 = 64 && %5 = %6 && %6 = %7 && (%5 % 32) = 0
+%if %5 >= 256 && %7 >= 256 && (%5 % 32) = 0 && (%6 % 128) = 0 && (%7 % 64) = 0 && (%5 = %7 || %6 != 384)
+    SET_PTR_ARG 16, 88
+%if %5 = %7 && %5 >= 384 && (%5 % 64) = 0
+    LAUNCH f_matmul_square_split4, (%7 / 64), ((%5 / 64) * 4), 16, 8, 40
+%elif %5 != %7 && %5 >= 384 && %7 >= 384 && (%7 % 128) = 0
+    LAUNCH f_matmul_wide_split4, (%7 / 128), ((%5 / 32) * 4), 16, 8, 40
+%else
+    LAUNCH f_matmul_split4, (%7 / 64), ((%5 / 32) * 4), 16, 8, 40
+%endif
+    SET_PTR_ARG 0, 88
+    SET_PTR_ARG 8, %3
+    SET_PTR_ARG 16, %4
+    PUSH_ARG 24, (%5 * %7)
+    mov eax, %8
+    PUSH_ARG 32, rax
+    mov eax, %9
+    PUSH_ARG 40, rax
+    LAUNCH f_polynomial_reduce4, (((%5 * %7) + 255) / 256), 1, 256, 1, 24
+%elif %1 = 64 && %2 = 64 && %5 = %6 && %6 = %7 && (%5 % 32) = 0
     ; Only the Gram-square polynomial input is guaranteed symmetric.
     PUSH_ARG 72, 1
     LAUNCH f_matmul_async32, (%7 / 32), (%5 / 32), 16, 8, 48
@@ -45,10 +63,8 @@
     PUSH_ARG 32, %8
     PUSH_ARG 24, %7
     PUSH_ARG 16, %6
-%if ((%8 * %6 + (1 - %8) * %7) % 128) != 0
+%if ((%8 * %6 + (1 - %8) * %7) % 128) != 0 || (%8 * %7 + (1 - %8) * %6) <= 128 || ((%8 * %7 + (1 - %8) * %6) = 384 && %8 = 0)
     LAUNCH f_gram_split4_tail, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
-%elif (%8 * %7 + (1 - %8) * %6) <= 128
-    LAUNCH f_gram_split4_small, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
 %else
     LAUNCH f_gram_split4, (((%8 * %7 + (1 - %8) * %6) + 63) / 64), ((((%8 * %7 + (1 - %8) * %6) + 63) / 64) * 4), 16, 8, 24
 %endif
@@ -65,7 +81,31 @@
     LAUNCH f_gram, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), (((%8 * %7 + (1 - %8) * %6) + 31) / 32), 16, 8, 24
 %endif
 
+%if (%8 * %7 + (1 - %8) * %6) >= 192 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0
+    ; The Gram is symmetric, so G*G equals the existing split-K G*transpose(G).
+    ; Reuse the four-part scratch after the first Gram has been reduced.
+    SET_PTR_ARG 0, 64
+    SET_PTR_ARG 8, 88
+    PUSH_ARG 32, 0
+    PUSH_ARG 24, (%8 * %7 + (1 - %8) * %6)
+    PUSH_ARG 16, (%8 * %7 + (1 - %8) * %6)
+%if ((%8 * %7 + (1 - %8) * %6) % 128) != 0 || (%8 * %7 + (1 - %8) * %6) <= 384
+    LAUNCH f_gram_split4_tail, ((%8 * %7 + (1 - %8) * %6) / 32), (((%8 * %7 + (1 - %8) * %6) / 32) * 4), 16, 8, 24
+%else
+    LAUNCH f_gram_split4, ((%8 * %7 + (1 - %8) * %6) / 64), (((%8 * %7 + (1 - %8) * %6) / 64) * 4), 16, 8, 24
+%endif
+    SET_PTR_ARG 0, 88
+    SET_PTR_ARG 8, 80
+    SET_PTR_ARG 16, 64
+    PUSH_ARG 24, ((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6))
+    mov eax, %4
+    PUSH_ARG 32, rax
+    mov eax, %5
+    PUSH_ARG 40, rax
+    LAUNCH f_polynomial_reduce4, ((((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6)) + 255) / 256), 1, 256, 1, 24
+%else
     MUON_PRODUCT 64, 64, 80, 64, (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), %4, %5
+%endif
 %if %8 = 1
     MUON_PRODUCT %1, 80, %2, %1, %6, %7, %7, %3, 0x3f800000
 %else
