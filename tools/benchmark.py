@@ -380,6 +380,107 @@ def run_torch(args):
     print(json.dumps(result, indent=2))
 
 
+def run_assembly(args):
+    import subprocess
+
+    meta = dict(line.split("=", 1) for line in Path(f"build/train_{args.profile}.meta").read_text().splitlines())
+    require(args.steps > 0 and args.warmup >= 1, "positive steps and warmup are required")
+    measured = []
+    for path in args.logs:
+        intervals = [int(line.split()[1]) / 1e6 for line in path.read_text().splitlines() if line.startswith("STEP_NS ")]
+        require(len(intervals) == args.warmup + args.steps - 1, f"unexpected step timing count: {path}")
+        selected = intervals[args.warmup - 1:]
+        require(len(selected) == args.steps and all(np.isfinite(selected)) and min(selected) > 0,
+                f"invalid step timings: {path}")
+        measured.append(selected)
+    times = [sample for repeat in measured for sample in repeat]
+    median = statistics.median(times)
+    device = subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
+    result = {
+        "format": "baremetalchat_training_benchmark_v1", "revision": args.revision,
+        "profile": args.profile, "mode": "assembly", "precision": "float32", "tf32": False,
+        "device": device, "depth": int(meta["depth"]), "width": int(meta["model_dim"]),
+        "context": int(meta["actual_context_rows"]), "batch_size": 1, "parameters": int(meta["total_params"]),
+        "tokens_per_step": int(meta["actual_tokens_per_step"]), "warmup_steps": args.warmup,
+        "measured_steps": len(times), "steps_per_repeat": args.steps, "repeats": len(measured),
+        "timing": "Completed middle training steps; normal window loading and runtime transfers included; preparation, setup and final checkpoint writes excluded",
+        "step_ms": times, "step_ms_by_repeat": measured, "median_step_ms": median,
+        "mean_step_ms": statistics.mean(times), "tokens_per_second": int(meta["actual_tokens_per_step"]) * 1000 / median,
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result, indent=2))
+
+
+def run_plot(args):
+    import csv
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    records = [json.loads(path.read_text()) for path in sorted((args.directory / "data").glob("*.json"))]
+    require(records, "no benchmark measurements found")
+    modes = ("assembly", "torch_eager", "torch_compile")
+    groups = {mode: sorted((record for record in records if record["mode"] == mode), key=lambda row: row["parameters"])
+              for mode in modes}
+    configurations = {(row["depth"], row["width"], row["context"], row["parameters"]) for row in groups["assembly"]}
+    require(configurations and groups["torch_eager"], "assembly and eager Torch measurements are required")
+    for mode, rows in groups.items():
+        if rows:
+            require({(row["depth"], row["width"], row["context"], row["parameters"]) for row in rows} == configurations,
+                    f"incomplete geometry coverage: {mode}")
+    contexts = {row["context"] for row in records}
+    counts = {(row["warmup_steps"], row["steps_per_repeat"], row["repeats"]) for row in records}
+    require(len(contexts) == len(counts) == 1, "plot requires matched context and measurement counts")
+    require(all(row["precision"] == "float32" and row["batch_size"] == 1 and not row["tf32"] for row in records),
+            "plot requires matched F32 batch-1 measurements")
+    labels = {"assembly": "Baremetalchat (assembly/PTX)", "torch_eager": "PyTorch eager", "torch_compile": "PyTorch compiled"}
+    colors = {"assembly": "#176b87", "torch_eager": "#d07820", "torch_compile": "#7552a3"}
+    fig, axes = plt.subplots(1, 2, figsize=(11.8, 5.3))
+    for mode, rows in groups.items():
+        if not rows:
+            continue
+        x = np.array([row["parameters"] / 1e6 for row in rows])
+        medians = np.array([row["median_step_ms"] for row in rows])
+        lower = np.array([np.percentile(row["step_ms"], 25) for row in rows])
+        upper = np.array([np.percentile(row["step_ms"], 75) for row in rows])
+        axes[0].plot(x, medians, "o-", color=colors[mode], label=labels[mode], linewidth=2, markersize=5)
+        axes[0].fill_between(x, lower, upper, color=colors[mode], alpha=0.13)
+        axes[1].plot(x, [row["tokens_per_second"] for row in rows], "o-", color=colors[mode], linewidth=2, markersize=5)
+    for ax in axes:
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlabel("Parameters (millions)")
+        ax.grid(True, which="major", alpha=0.22)
+        ticks = sorted({round(row["parameters"] / 1e6, 2) for row in groups["assembly"]})
+        ax.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[0].set_title("Training step time · lower is faster", loc="left", fontsize=12)
+    axes[0].set_ylabel("Milliseconds per step")
+    axes[1].set_title("Training throughput · higher is faster", loc="left", fontsize=12)
+    axes[1].set_ylabel("Byte tokens per second")
+    warmup, samples, repeats = next(iter(counts))
+    fig.suptitle(f"Training scale on {records[0]['device']}", x=0.07, ha="left", fontsize=16, fontweight="bold")
+    fig.text(0.07, 0.89, f"F32 · batch 1 · context {next(iter(contexts))} bytes · matching model and optimizer", fontsize=10)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(0.5, 0.075), ncol=3, frameon=False)
+    fig.text(0.07, 0.035, f"Median of {samples} steps × {repeats} runs after {warmup} warmup steps. Shading: interquartile range.\n"
+             "Data preparation, compilation, startup and final checkpoint writes excluded.", fontsize=9, color="#444444")
+    fig.subplots_adjust(top=0.80, bottom=0.27, left=0.09, right=0.98, wspace=0.30)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(args.output, metadata={"Description": "Measured complete training steps; see adjacent benchmark JSON for raw samples."})
+    fig.savefig(args.output.with_suffix("png"), dpi=170)
+    plt.close(fig)
+    result = {"format": "baremetalchat_training_benchmark_v1", "measurements": records}
+    (args.directory / "results.json").write_text(json.dumps(result, indent=2) + "\n")
+    with (args.directory / "results.csv").open("w", newline="") as handle:
+        columns = ("mode", "depth", "width", "context", "parameters", "median_step_ms", "tokens_per_second", "warmup_steps", "measured_steps", "repeats")
+        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(records)
+    print(f"Plot and raw results: {args.directory}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -388,13 +489,23 @@ def main():
     command.add_argument("corpus", type=Path)
     command.add_argument("--steps", type=int, default=12)
     command.add_argument("--warmup", type=int, default=3)
+    command.add_argument("--repeats", type=int, default=3)
     command.add_argument("--compile", action="store_true")
     command.add_argument("--checkpoint-check", action="store_true", help="verify against the current fresh K=1 native checkpoints")
     command.add_argument("--revision", default="unknown")
     command.add_argument("--output", type=Path, required=True)
+    command = actions.add_parser("assembly", help="summarize completed-step measurements")
+    command.add_argument("profile")
+    command.add_argument("logs", type=Path, nargs="+")
+    command.add_argument("--steps", type=int, required=True)
+    command.add_argument("--warmup", type=int, required=True)
+    command.add_argument("--revision", default="unknown")
+    command.add_argument("--output", type=Path, required=True)
+    command = actions.add_parser("plot", help="render the measured training scaling comparison")
+    command.add_argument("directory", type=Path)
+    command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.action == "torch":
-        run_torch(args)
+    {"torch": run_torch, "assembly": run_assembly, "plot": run_plot}[args.action](args)
 
 
 if __name__ == "__main__":
