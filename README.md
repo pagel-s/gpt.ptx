@@ -98,8 +98,8 @@ RTX 4080, F32, batch 1, context 128 bytes. Five configurations span 0.92M to
 51.64M parameters. Timings cover forward, backward and both optimizer updates;
 data preparation, setup, compilation and final checkpoint writes are excluded.
 
-Twenty-four optimization agents reduced assembly/PTX step time by **4.4–7.9×**,
-from 10.97–335.63 ms to 2.52–42.67 ms. The dated curves preserve each measured
+Twenty-nine optimization agents reduced assembly/PTX step time by **4.4–8.0×**,
+from 10.97–335.63 ms to 2.49–41.87 ms. The dated curves preserve each measured
 milestone:
 
 ![Training performance improvement over time](docs/training-progress.svg)
@@ -109,8 +109,8 @@ record the source revisions, numerical checks and timing conditions.
 
 The final model-size sweep reruns both PyTorch references on the same source,
 with exclusive GPU access and CPUs 0–15 for every implementation. Assembly/PTX
-is **1.10–1.95× faster** than compiled PyTorch on four sizes; compiled PyTorch
-is about 2.5% faster on the 22M-parameter model.
+is **1.11–1.84× faster** than compiled PyTorch on four sizes; compiled PyTorch
+is about 1.4% faster on the 22M-parameter model.
 
 ![Current training performance comparison](docs/training-comparison.svg)
 
@@ -118,6 +118,11 @@ Sequence and effective-batch sweeps use the 8-layer, width-256 model. Effective
 batch is the number of independent contexts contributing to an update:
 assembly/PTX accumulates them with device batch one, while PyTorch processes
 them as a device batch. Both use the same mean-loss objective and token count.
+The dashed previous-state curves retain the twenty-four-agent measurements.
+Compared with that state, token throughput is **18–21% higher** at sequence
+lengths 1,024–2,048 and **22% higher** at length 512 with effective batch eight.
+Short-model timings remain variable; the detailed report records identical-binary
+diagnostics and avoids attributing tiny differences to the code changes.
 
 ![Training performance across sequence lengths](docs/training-sequence.svg)
 

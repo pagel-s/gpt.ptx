@@ -251,13 +251,13 @@ additional verification.
 
 ## Recorded verification
 
-The final performance revision `2a41b13` passed all three production workflows
+Performance revision `d994d5b` passed all three production workflows
 with accumulation eight, three optimizer updates, cursor wrap, checkpoint
 promotion, decode/replay and process traces. Maximum independent logit errors
 were `1.93715e-7` for small, `8.9407e-7` for medium and `2.14577e-6` for custom.
 Independent three-update loss, full-gradient and complete optimizer-state
-comparisons also passed at `4/128/S37/A3`, `8/256/S512/A2` and
-`16/512/S1024/A1`. All 32 CPU tests passed on the combined source.
+comparisons also passed at `4/128/S37/A3`, `8/256/S513/A2`,
+`8/256/S2048/A1` and `8/256/S512/A8`. All 32 CPU tests passed on the combined source.
 The [scaling report](scaling.md) records the final performance and numerical gates.
 
 On 2026-11-11, Linux/RTX 4080 passed all three workflows at revision `8ec36f0`:
