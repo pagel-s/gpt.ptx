@@ -8,11 +8,20 @@
 
 %macro MUON_POLAR_ITER 8
     SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, 64
-    PUSH_ARG 32, %8
-    PUSH_ARG 24, %7
-    PUSH_ARG 16, %6
-    LAUNCH f_gram, (((%8 * %7 + (1 - %8) * %6) + 15) / 16), (((%8 * %7 + (1 - %8) * %6) + 15) / 16), 16, 16, 24
+    SET_PTR_ARG 8, %1
+    SET_PTR_ARG 16, 64
+    ; Gram kernels share their operands and retain increasing-order F32 FMA.
+%if %8 = 1
+    PUSH_ARG 40, %7
+    PUSH_ARG 32, %7
+    PUSH_ARG 24, %6
+    LAUNCH f_gram_tall, ((%7 + 63) / 64), ((%7 + 63) / 64), 16, 16, 24
+%else
+    PUSH_ARG 40, %6
+    PUSH_ARG 32, %7
+    PUSH_ARG 24, %6
+    LAUNCH f_gram, ((%6 + 63) / 64), ((%6 + 63) / 64), 16, 16, 24
+%endif
 
     SET_PTR_ARG 0, 64
     SET_PTR_ARG 8, 64
@@ -20,7 +29,7 @@
     PUSH_ARG 40, (%8 * %7 + (1 - %8) * %6)
     PUSH_ARG 32, (%8 * %7 + (1 - %8) * %6)
     PUSH_ARG 24, (%8 * %7 + (1 - %8) * %6)
-    LAUNCH f_matmul, (((%8 * %7 + (1 - %8) * %6) + 15) / 16), (((%8 * %7 + (1 - %8) * %6) + 15) / 16), 16, 16, 24
+    LAUNCH f_matmul, (((%8 * %7 + (1 - %8) * %6) + 63) / 64), (((%8 * %7 + (1 - %8) * %6) + 63) / 64), 16, 16, 24
 
     SET_PTR_ARG 0, 64
     SET_PTR_ARG 8, 72
@@ -39,15 +48,15 @@
     PUSH_ARG 40, %7
     PUSH_ARG 32, %7
     PUSH_ARG 24, %6
-    LAUNCH f_matmul, ((%7 + 15) / 16), ((%6 + 15) / 16), 16, 16, 24
+    LAUNCH f_matmul, ((%7 + 63) / 64), ((%6 + 63) / 64), 16, 16, 24
 %else
     SET_PTR_ARG 0, 80
     SET_PTR_ARG 8, %1
     SET_PTR_ARG 16, 88
-    PUSH_ARG 40, %7
-    PUSH_ARG 32, %6
+    PUSH_ARG 40, %6
+    PUSH_ARG 32, %7
     PUSH_ARG 24, %6
-    LAUNCH f_matmul, ((%7 + 15) / 16), ((%6 + 15) / 16), 16, 16, 24
+    LAUNCH f_matmul, ((%7 + 63) / 64), ((%6 + 63) / 64), 16, 16, 24
 %endif
 
     SET_PTR_ARG 0, %1
