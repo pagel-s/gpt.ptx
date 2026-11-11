@@ -38,6 +38,8 @@ extern print_uint
 %endif
 %if TILE == 16
 %define TILE_NAME "16"
+%elif TILE == 64
+%define TILE_NAME "64"
 %else
 %define TILE_NAME "32"
 %endif
