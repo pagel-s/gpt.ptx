@@ -345,6 +345,10 @@ section .bss
 %ifdef FUSE_KLOOP
     kloop_seed_row resq 1       ; seed-feedback loop counter (bss: cuda calls clobber regs)
     adamw_kloop_d_state resq 1  ; published copy of d_state for the runtime's ve gather
+    global adamw_kloop_d_wte
+    global adamw_kloop_d_lm_head
+    adamw_kloop_d_wte resq 1
+    adamw_kloop_d_lm_head resq 1
 %endif
 %ifdef FUSE_ADAMW
     ; Phase 3 S3 (3b): resident on-device buffer holding the assembled reduced
@@ -397,6 +401,7 @@ extern print_uint
 ; its own runtime buffer, lm_head (kind 1) to the incbin seed.
 extern lm_head_seed_in
 extern kloop_wte_seed_ptr
+extern kloop_resident_seed_mode
 extern resid_lambda_seed_in
 extern x0_lambda_seed_in
 ; the runtime's per-window value-embed gather reads the kind-9 tables straight
@@ -1808,10 +1813,25 @@ _start:
     je .kloop_seed_x0
     jmp .kloop_seed_next
 .kloop_seed_wte:
+    mov rax, [adamw_plan_in + r14 + PLAN_PARAM_OFFSET * 8]
+    ADAMW_PACK_OFF
+    add rax, [d_state]
+    mov [adamw_kloop_d_wte], rax
     mov rdi, [kloop_wte_seed_ptr]
-    jmp .kloop_seed_copy
+    jmp .kloop_seed_head_policy
 .kloop_seed_lm_head:
+    mov rax, [adamw_plan_in + r14 + PLAN_PARAM_OFFSET * 8]
+    ADAMW_PACK_OFF
+    add rax, [d_state]
+    mov [adamw_kloop_d_lm_head], rax
     lea rdi, [lm_head_seed_in]
+.kloop_seed_head_policy:
+    ; The optimized runtime consumes resident WTE/head slices between steps.
+    ; Keep final host publication and all diagnostic/nonresident behavior.
+    cmp qword [kloop_resident_seed_mode], 0
+    je .kloop_seed_copy
+    cmp qword [kloop_step], FUSE_KLOOP_STEPS
+    jl .kloop_seed_next
     jmp .kloop_seed_copy
 .kloop_seed_resid:
     lea rdi, [resid_lambda_seed_in]
