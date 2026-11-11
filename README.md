@@ -10,7 +10,7 @@ criteria. The [workflow guide](docs/workflow.md) covers configuration and data.
 
 ## Models
 
-| Profile | Layers | Width | Heads × head width | Context | Parameters |
+| Profile | Layers | Width | Heads × head width | Context (bytes) | Parameters |
 |---|---:|---:|---:|---:|---:|
 | `small` | 4 | 128 | 2 × 64 | 32 | 917,586 |
 | `medium` | 6 | 192 | 3 × 64 | 64 | 2,900,114 |
@@ -20,49 +20,94 @@ criteria. The [workflow guide](docs/workflow.md) covers configuration and data.
 with explicit dimensions. The architecture uses RMSNorm, rotary/QK normalization,
 causal/windowed attention, ReLU², value embeddings, learned residual scalars,
 an untied head and Muon/AdamW. Each of the 256 token IDs represents one byte,
-preserving UTF-8 and binary input exactly.
+preserving UTF-8 and binary input exactly. Context length counts bytes; a UTF-8
+character can occupy several bytes.
 
 ## Requirements
 
-- Linux x86-64, Bash, NASM, GNU binutils/coreutils and `flock`.
-- NVIDIA GPU and driver exposing `libcuda.so.1`; kernels target `sm_80+`.
+- Linux x86-64 with the glibc loader, Bash, NASM, GNU binutils/coreutils and `flock`.
+- NVIDIA `sm_80+` GPU and driver, with `libcuda.so` available to the linker and
+  `libcuda.so.1` available at runtime.
 - `strace` for workflow verification.
 
 Set `NASM=/absolute/path/to/nasm` when needed.
 
 ## Train and generate
 
-Run from the repository root:
+Clone the repository with an account that has access, then prepare your text:
 
 ```bash
-mkdir -p build/demo
+git clone https://github.com/pagel-s/baremetalchat.git
+cd baremetalchat
+mkdir -p data
 bash build/build_tokens.sh
-./build/byte_tokens encode examples/nanochat_local_train.txt build/demo/corpus_i32.bin
-printf 'bar' > build/demo/prompt.txt
-snapshot="demo_$(date +%s)_$$"
-
-bash build/build_train.sh small 3
-D24_DATALOADER_RESET=1 bash build/train.sh small build/demo/corpus_i32.bin
-bash build/promote.sh small "$snapshot" 3
-bash build/generate.sh small build/demo/prompt.txt 4 "$snapshot"
+./build/byte_tokens encode /absolute/path/train.txt data/train_i32.bin
 ```
 
-The build fixes the optimizer step count in the executable. Training consumes
-int32 token shards; generation writes raw bytes to stdout. Incremental KV decode
-handles requests that fit the cache, and replay slides the context for longer
-requests. See the [workflow guide](docs/workflow.md) for custom dimensions,
-split shards, corpus changes, checkpoint selection and sampling.
+The encoder reads the file's bytes. For JSONL or CSV, extract the text fields
+and format examples first. For conversations, use consistent role labels and
+separators in the corpus and prompts.
+
+Choose a profile and step budget, train, then save a named inference snapshot:
+
+```bash
+profile=small
+steps=1000
+snapshot="run_$(date +%s)_$$"
+
+bash build/build_train.sh "$profile" "$steps"
+D24_DATALOADER_RESET=1 bash build/train.sh "$profile" data/train_i32.bin
+bash build/promote.sh "$profile" "$snapshot" "$steps"
+
+printf 'Your prompt here' > data/prompt.txt
+bash build/generate.sh "$profile" data/prompt.txt 128 "$snapshot" \
+  > data/completion.txt
+```
+
+`1000` is an example budget. Each step processes one context window; `small`
+consumes 32 bytes per step. The build fixes the step count in the executable.
+The [workflow guide](docs/workflow.md) explains corpus-based budgets, custom
+dimensions, shard input, schedules and sampling. Generation writes completion
+bytes to stdout. Incremental KV decode handles requests that fit the cache,
+and replay slides the context for longer requests.
+
+For the 8-layer, width-256 model, set `profile=custom` and use this build command
+before the same training, promotion and generation commands:
+
+```bash
+profile=custom
+MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
+  bash build/build_train.sh "$profile" "$steps"
+```
+
+## Training performance
+
+![Training performance across model sizes](docs/training-performance.svg)
+
+RTX 4080, F32, batch 1, context 128 bytes. Five configurations span 0.92M to
+51.64M parameters. Timings cover forward, backward and both optimizer updates;
+data preparation, setup, compilation and final checkpoint writes are excluded.
+
+Compiled PyTorch is **2.1–6.9× faster** in this sweep. The current assembly
+implementation has a growing performance gap as model size increases.
+[Measurements, raw samples and reproduction commands](docs/benchmark.md)
+describe the matched model, optimizer and timing boundaries.
 
 ## State and checkpoints
 
 Each invocation retains parameters and optimizer moments across its steps.
-A subsequent invocation starts fresh optimizer moments and a fresh schedule.
-The saved cursor tracks the data position. Named promotions preserve inference
-weights and frozen value-embedding tables.
+A subsequent invocation starts fresh optimizer moments and a fresh schedule
+from the currently selected weights. Building selects initial weights;
+promotion selects a named snapshot. The saved cursor tracks the data position.
+Named promotions preserve inference weights and frozen value-embedding tables.
 
 Optimizer output paths are shared across profiles: promote the result before
 training another profile. Snapshot names are protected against replacement.
 Cross-process optimizer-state recovery remains future work.
+
+The verified workflow uses one GPU and batch size one. Held-out evaluation,
+periodic recovery checkpoints and long-run language-quality measurements remain
+areas for development.
 
 ## Verification
 

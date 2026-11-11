@@ -124,7 +124,12 @@ zero_placeholder "$((forward_rows * padded_vocab * dim * 4))" \
 zero_placeholder "$((padded_vocab * dim * 4))" \
   d24_lm_head_weight_grad_sample_f32.bin d24_lm_head_weight_grad_mean_f32.bin
 
-export FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$steps FUSE_KLOOP_REAL_HEAD=1 FUSE_KLOOP_LOSS_TRACE=1
+export FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$steps FUSE_KLOOP_REAL_HEAD=1
+if [[ ${BENCHMARK:-0} == 1 ]]; then
+  export FUSE_KLOOP_LOSS_TRACE=0
+else
+  export FUSE_KLOOP_LOSS_TRACE=1
+fi
 export D24_FRONTIER_SEED_FROM_MICROBATCH=1
 export FUSE_RACE=1 D24_LEAN=1 D24_INRUNTIME_REDUCE=1
 export D24_FORWARD_BF16=${D24_FORWARD_BF16:-0} D24_FRONTIER_BF16=${D24_FRONTIER_BF16:-0}
