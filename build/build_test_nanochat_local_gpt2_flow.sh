@@ -28,7 +28,7 @@ echo "Running checked KV-cache primitive and ctx32 frontier sidecar inference...
   --verbose
 
 echo "Running one bounded GPT-2 ctx8 assembly/PTX train step..."
-./.venv/bin/python tools/asm_tiny_cli.py nanochat-train-loop \
+./.venv/bin/python tools/asm_tiny_cli.py nanochat-staged-check \
   --benchmark-prefix "${CTX8_PREFIX}" \
   --output-prefix "${OUTPUT_PREFIX}" \
   --start-step 1 \

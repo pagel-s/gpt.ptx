@@ -896,7 +896,27 @@ def cmd_nanochat_apply_step(args: argparse.Namespace) -> None:
     )
 
 
-def cmd_nanochat_train_loop(args: argparse.Namespace) -> None:
+def cmd_nanochat_native_train(args: argparse.Namespace) -> None:
+    if args.steps < 1:
+        raise SystemExit("--steps must be >= 1")
+    if not re.fullmatch(r"[A-Za-z0-9_]+", args.benchmark_prefix):
+        raise SystemExit("--benchmark-prefix must be a profile name (letters, digits, underscores)")
+    output = (
+        resolve_workspace_path(args.output)
+        if args.output
+        else ROOT / "build" / f"native_train_{args.benchmark_prefix}"
+    )
+    # The build prepares immutable model/schedule inputs once. Replace this
+    # wrapper with the native process: Python never regains per-step control.
+    run([
+        "bash", "build/build_native_train.sh", args.benchmark_prefix,
+        str(args.steps), str(output),
+    ])
+    os.chdir(ROOT)
+    os.execv(str(output), [str(output)])
+
+
+def cmd_nanochat_staged_check(args: argparse.Namespace) -> None:
     if args.steps < 1:
         raise SystemExit("--steps must be >= 1")
     if args.start_step < 1:
@@ -1371,35 +1391,39 @@ def cmd_nanochat_local_status(args: argparse.Namespace) -> None:
     train_data_args += tokenizer_args
     print("local_flow_gate=bash build/build_test_nanochat_local_gpt2_flow.sh")
     print(
+        "native_train_build_command=bash build/build_native_train.sh "
+        f"{args.benchmark_prefix} 2"
+    )
+    print(
         "kv_smoke_command=./.venv/bin/python tools/asm_tiny_cli.py "
         "nanochat-kv-smoke"
     )
     print(
-        "next_train_command=./.venv/bin/python tools/asm_tiny_cli.py "
-        "nanochat-train-loop"
+        "staged_check_command=./.venv/bin/python tools/asm_tiny_cli.py "
+        "nanochat-staged-check"
         f" --benchmark-prefix {args.benchmark_prefix}"
         f"{input_suffix_args} --start-step {next_step} --steps 1 --adamw-check"
         f"{train_data_args} --prompt ok"
     )
     print(
-        "continue_latest_command=./.venv/bin/python tools/asm_tiny_cli.py "
-        "nanochat-train-loop"
+        "staged_continue_latest_command=./.venv/bin/python tools/asm_tiny_cli.py "
+        "nanochat-staged-check"
         f" --benchmark-prefix {args.benchmark_prefix}"
         f"{continue_output_prefix_args} --continue-latest --steps 1 --adamw-check"
         f"{train_data_args} --prompt ok"
     )
     if args.train_token_file and args.train_token_window_stride:
         print(
-            "stateful_resume_command=./.venv/bin/python tools/asm_tiny_cli.py "
-            "nanochat-train-loop"
+            "staged_stateful_resume_command=./.venv/bin/python tools/asm_tiny_cli.py "
+            "nanochat-staged-check"
             f" --benchmark-prefix {args.benchmark_prefix}"
             f"{dataloader_state_output_prefix_arg}"
             f" --steps 1 --adamw-check{stateful_train_data_args}"
             f"{tokenizer_args} --prompt ok"
         )
     print(
-        "skip_reference_checks_command=./.venv/bin/python tools/asm_tiny_cli.py "
-        "nanochat-train-loop"
+        "staged_skip_reference_checks_command=./.venv/bin/python tools/asm_tiny_cli.py "
+        "nanochat-staged-check"
         f" --benchmark-prefix {args.benchmark_prefix}"
         f"{continue_output_prefix_args} --continue-latest --steps 1 --adamw-check "
         "--skip-reference-checks"
@@ -1768,8 +1792,8 @@ def cmd_nanochat_tokenize_local(args: argparse.Namespace) -> None:
         else "nanochat_4080_local_ctx8"
     )
     print(
-        "next_train_command=./.venv/bin/python tools/asm_tiny_cli.py "
-        f"nanochat-train-loop --benchmark-prefix {command_prefix} "
+        "staged_check_command=./.venv/bin/python tools/asm_tiny_cli.py "
+        f"nanochat-staged-check --benchmark-prefix {command_prefix} "
         "--continue-latest --steps 1 --adamw-check "
         f"--train-token-file {command_output} "
         "--train-token-window-stride 8 --train-token-window-size 32 --prompt ok"
@@ -1907,11 +1931,23 @@ def make_parser() -> argparse.ArgumentParser:
     nanochat_train_step.add_argument("--benchmark-prefix", default="nanochat_4080_local")
     nanochat_train_step.set_defaults(func=cmd_nanochat_train_step)
 
-    nanochat_train_loop = sub.add_parser(
+    native_train = sub.add_parser(
         "nanochat-train-loop",
+        help="build once, then replace this wrapper with the native resident training loop",
+        epilog="Legacy staged verification options are available under nanochat-staged-check. "
+        "For a Python-free launch use bash build/build_native_train.sh PROFILE STEPS, "
+        "then execute the resulting native binary directly.",
+    )
+    native_train.add_argument("--benchmark-prefix", default="native_byte_small")
+    native_train.add_argument("--steps", type=int, default=2)
+    native_train.add_argument("--output", default="", help="output native executable path")
+    native_train.set_defaults(func=cmd_nanochat_native_train)
+
+    nanochat_train_loop = sub.add_parser(
+        "nanochat-staged-check",
         help=(
-            "run N bounded nanochat-style assembly/PTX training steps carrying "
-            "Muon-updated matrix/gate frontier rows"
+            "diagnostic: compare separately launched runtime/reducer/optimizer stages "
+            "using Python orchestration and optional reference checkers"
         ),
     )
     nanochat_train_loop.add_argument("--benchmark-prefix", default="nanochat_4080_local")
@@ -2029,7 +2065,7 @@ def make_parser() -> argparse.ArgumentParser:
     )
     nanochat_train_loop.add_argument("--top-k", type=int, default=5)
     nanochat_train_loop.add_argument("--verbose", action="store_true")
-    nanochat_train_loop.set_defaults(func=cmd_nanochat_train_loop)
+    nanochat_train_loop.set_defaults(func=cmd_nanochat_staged_check)
 
     nanochat_apply_step = sub.add_parser(
         "nanochat-apply-step",
@@ -2144,7 +2180,7 @@ def make_parser() -> argparse.ArgumentParser:
     nanochat_tokenize_local.add_argument(
         "--output",
         default="examples/nanochat_local_train_tokens_from_text.txt",
-        help="token-row output consumed by nanochat-train-loop --train-token-file",
+        help="token-row output consumed by diagnostic nanochat-staged-check --train-token-file",
     )
     nanochat_tokenize_local.add_argument(
         "--tokenizer",

@@ -118,5 +118,38 @@ class NativeGenerationRoutingTests(unittest.TestCase):
                 self.launch(**options)
 
 
+class NativeTrainingRoutingTests(unittest.TestCase):
+    def test_train_builds_once_then_executes_the_native_process(self):
+        args = cli.make_parser().parse_args(
+            ["nanochat-train-loop", "--benchmark-prefix", "native_byte_small", "--steps", "3"]
+        )
+        with mock.patch.object(cli, "run") as run, \
+             mock.patch.object(cli.os, "chdir") as chdir, \
+             mock.patch.object(cli.os, "execv") as execv:
+            args.func(args)
+        binary = str(cli.ROOT / "build/native_train_native_byte_small")
+        run.assert_called_once_with([
+            "bash", "build/build_native_train.sh", "native_byte_small", "3", binary,
+        ])
+        chdir.assert_called_once_with(cli.ROOT)
+        execv.assert_called_once_with(binary, [binary])
+
+    def test_legacy_per_step_flags_require_the_explicit_diagnostic_command(self):
+        parser = cli.make_parser()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            parser.parse_args(["nanochat-train-loop", "--train-text", "example", "--adamw-check"])
+        self.assertEqual(error.exception.code, 2)
+        diagnostic = parser.parse_args(
+            ["nanochat-staged-check", "--train-text", "example", "--adamw-check"]
+        )
+        self.assertIs(diagnostic.func, cli.cmd_nanochat_staged_check)
+
+    def test_invalid_training_steps_do_not_build(self):
+        args = cli.make_parser().parse_args(["nanochat-train-loop", "--steps", "0"])
+        with mock.patch.object(cli, "run") as run, self.assertRaises(SystemExit):
+            args.func(args)
+        run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
