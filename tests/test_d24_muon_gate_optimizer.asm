@@ -148,6 +148,8 @@ section .data
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
+    matmul_square_split4_name db "muon_product64x64_split4_async_f32", 0
+    matmul_wide_split4_name db "muon_product128x32_split4_async_f32", 0
     matmul_split4_name db "muon_product64x32_split4_async_f32", 0
     matmul64_name db "muon_product64x32_async_f32", 0
     matmul128_name db "muon_product128x32_async_f32", 0
@@ -213,6 +215,8 @@ section .bss
     f_gram64 resq 1
     f_gram_tall64 resq 1
     f_matmul resq 1
+    f_matmul_square_split4 resq 1
+    f_matmul_wide_split4 resq 1
     f_matmul_split4 resq 1
     f_matmul64 resq 1
     f_matmul128 resq 1
@@ -552,6 +556,8 @@ _start:
     GET_FUNC f_gram64, gram64_name
     GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
+    GET_FUNC f_matmul_square_split4, matmul_square_split4_name
+    GET_FUNC f_matmul_wide_split4, matmul_wide_split4_name
     GET_FUNC f_matmul_split4, matmul_split4_name
     GET_FUNC f_matmul64, matmul64_name
     GET_FUNC f_matmul128, matmul128_name

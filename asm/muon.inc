@@ -22,7 +22,13 @@
     PUSH_ARG 32, %5
 %if %5 >= 256 && %7 >= 256 && (%5 % 32) = 0 && (%6 % 128) = 0 && (%7 % 64) = 0
     SET_PTR_ARG 16, 88
+%if %5 = %7 && %5 >= 384 && (%5 % 64) = 0
+    LAUNCH f_matmul_square_split4, (%7 / 64), ((%5 / 64) * 4), 16, 8, 40
+%elif %5 != %7 && %5 >= 384 && %7 >= 384 && (%7 % 128) = 0
+    LAUNCH f_matmul_wide_split4, (%7 / 128), ((%5 / 32) * 4), 16, 8, 40
+%else
     LAUNCH f_matmul_split4, (%7 / 64), ((%5 / 32) * 4), 16, 8, 40
+%endif
     SET_PTR_ARG 0, 88
     SET_PTR_ARG 8, %3
     SET_PTR_ARG 16, %4
