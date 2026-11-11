@@ -1966,6 +1966,10 @@ section .data
 %ifdef D24_BATCHED_TRAINING
     softmax_medium_window_stores_kernel_name db "attention_softmax_medium_window_stores_f32", 0
     softmax_backward_medium_window_stores_kernel_name db "softmax_backward_medium_window_stores_f32", 0
+    softmax_window_256_kernel_name db "attention_softmax_window_register_256_f32", 0
+    softmax_backward_window_256_kernel_name db "softmax_backward_window_register_256_f32", 0
+    softmax_window_512_kernel_name db "attention_softmax_window_register_512_f32", 0
+    softmax_backward_window_512_kernel_name db "softmax_backward_window_register_512_f32", 0
 %endif
 
     softmax_backward_long_register_kernel_name db "softmax_backward_long_register_f32", 0
@@ -2511,6 +2515,10 @@ section .bss
 %ifdef D24_BATCHED_TRAINING
     cu_func_softmax_medium_window_stores resq 1
     cu_func_softmax_backward_medium_window_stores resq 1
+    cu_func_softmax_window_256 resq 1
+    cu_func_softmax_backward_window_256 resq 1
+    cu_func_softmax_window_512 resq 1
+    cu_func_softmax_backward_window_512 resq 1
 %endif
 
     cu_func_softmax_backward_long_register resq 1
@@ -5029,7 +5037,7 @@ extern adamw_packed_parameter_offset
     ; Smaller complete matrices remain bandwidth-efficient in the device cache.
     ; Elide medium-row stores once one probability matrix occupies at least 64 MiB.
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8], (64 * 1024 * 1024)
-    jb %%long
+    jb %%bounded
     ; Only this tiled-consumer selector may choose sparse medium output.
     ; Startup scalar attention keeps the complete-output register kernels.
     cmp rdi, [cu_func_softmax_window_register]
@@ -5040,6 +5048,32 @@ extern adamw_packed_parameter_offset
     cmp rdi, [cu_func_softmax_backward_window_register]
     jne %%long
     mov rdi, [cu_func_softmax_backward_medium_window_stores]
+    jmp %%done
+%%bounded:
+    ; Cache-resident matrices use complete-output register paths with only
+    ; the stripe slots that can be in range for this sequence length.
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8], 256
+    jbe %%bounded256
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8], 512
+    ja %%long
+    cmp rdi, [cu_func_softmax_window_register]
+    jne %%bounded512_backward
+    mov rdi, [cu_func_softmax_window_512]
+    jmp %%done
+%%bounded512_backward:
+    cmp rdi, [cu_func_softmax_backward_window_register]
+    jne %%long
+    mov rdi, [cu_func_softmax_backward_window_512]
+    jmp %%done
+%%bounded256:
+    cmp rdi, [cu_func_softmax_window_register]
+    jne %%bounded256_backward
+    mov rdi, [cu_func_softmax_window_256]
+    jmp %%done
+%%bounded256_backward:
+    cmp rdi, [cu_func_softmax_backward_window_register]
+    jne %%long
+    mov rdi, [cu_func_softmax_backward_window_256]
     jmp %%done
 %%long:
 %endif
@@ -7847,6 +7881,22 @@ _start:
     lea rdi, [cu_func_softmax_backward_medium_window_stores]
     mov rsi, [cu_module]
     lea rdx, [softmax_backward_medium_window_stores_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_256]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_256_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_256]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_256_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_512]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_512_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_512]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_512_kernel_name]
     call cuda_module_get_function
 %endif
     lea rdi, [cu_func_softmax_window_stores]
