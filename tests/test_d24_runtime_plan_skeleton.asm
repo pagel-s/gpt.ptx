@@ -1342,6 +1342,7 @@ section .data
     copy_block_activations_kernel_name db "copy_block_activations_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
     matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
+    matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
     weight_mirror_gen dq 1
     attention_scores_mma_kernel_name db "attention_scores_mma", 0
@@ -2184,6 +2185,7 @@ section .bss
     cu_func_matmul_transb_tiled128 resq 1
     cu_func_matmul_transb_small resq 1
     cu_func_matmul_transb_async64 resq 1
+    cu_func_matmul_transb_async64x32 resq 1
     cu_func_matmul_transb_small16 resq 1
     cu_func_matmul_transb_bf16 resq 1
     cu_func_matmul_transb_mma resq 1
@@ -3397,14 +3399,25 @@ extern adamw_packed_parameter_offset
     jnz %%small_grid
     mov eax, edx
     imul rax, rsi
-    cmp rax, 262144
+    cmp rax, 131072
     jb %%small_grid
+    cmp rax, 262144
+    jb %%medium_grid
     mov rdi, [cu_func_matmul_transb_async64]
     add esi, 63
     shr esi, 6
     add edx, 63
     shr edx, 6
     mov r9, 16
+    jmp %%ready
+%%medium_grid:
+    ; Rectangular tiles expose enough blocks for the intermediate grids.
+    mov rdi, [cu_func_matmul_transb_async64x32]
+    add esi, 31
+    shr esi, 5
+    add edx, 63
+    shr edx, 6
+    mov r9, 8
     jmp %%ready
 %%small_grid:
     ; Moderate sequence rows still underfill 128x128 tiles. Keep the
@@ -7333,6 +7346,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_small]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_small_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_async64x32]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_async64x32_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_async64]
     mov rsi, [cu_module]
