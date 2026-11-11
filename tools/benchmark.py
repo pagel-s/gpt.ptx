@@ -237,7 +237,7 @@ def _torch_optimizer(torch, prepared, model):
     return Optimizer()
 
 
-def _checkpoint_check(torch, prepared):
+def _checkpoint_check(torch, prepared, compiled=False):
     """Compare one complete fresh step to the native optimizer checkpoints."""
     receipt = (ASSETS / "d24_checkpoint_receipt.bin").read_bytes()
     require(len(receipt) == 312 and receipt[:8] == b"BMCNAT01", "missing native completion receipt")
@@ -245,16 +245,21 @@ def _checkpoint_check(torch, prepared):
     require(receipt[16:272] == prepared.profile.encode().ljust(256, b"\0"), "native receipt profile mismatch")
     model = _torch_model(torch, prepared)
     optimizer = _torch_optimizer(torch, prepared, model)
+    forward, update = model, optimizer.update
+    if compiled:
+        forward = torch.compile(model, fullgraph=True)
+        update = torch.compile(optimizer.update, fullgraph=True)
     first_window = torch.as_tensor(prepared.windows[0], device="cuda")
     schedule = torch.as_tensor(prepared.schedule[0], device="cuda")
-    loss = model(first_window[:-1], first_window[1:])
+    loss = forward(first_window[:-1], first_window[1:])
     loss.backward()
     record = (ASSETS / "d24_train_ce_loss_mean.bin").read_bytes()
     require(record[:8] == b"D24CELOS" and struct.unpack_from("<q", record, 16)[0] == prepared.rows, "invalid native CE record")
     native_loss = struct.unpack_from("<f", record, 24)[0]
     torch_loss = loss.item()
     require(abs(native_loss - torch_loss) <= 2e-5, f"CE mismatch: native={native_loss}, torch={torch_loss}")
-    metrics = {"native_ce": native_loss, "torch_ce": torch_loss, "gradient_max_abs": 0.0, "gradient_relative_l2_max": 0.0,
+    metrics = {"mode": "torch_compile" if compiled else "torch_eager",
+               "native_ce": native_loss, "torch_ce": torch_loss, "gradient_max_abs": 0.0, "gradient_relative_l2_max": 0.0,
                "parameter_max_abs": 0.0, "first_moment_max_abs": 0.0, "second_moment_max_abs": 0.0, "tensors": len(prepared.weights)}
     native_gradients = []
     checkpoints = {family: ASSETS / name for family, name in (
@@ -275,8 +280,11 @@ def _checkpoint_check(torch, prepared):
     # Isolate optimizer agreement from the independently measured gradient error.
     # Both implementations consume exactly the native dense gradients here.
     for parameter, native in zip(model.weights, native_gradients):
-        parameter.grad = torch.as_tensor(native, device="cuda")
-    optimizer.update(schedule)
+        if parameter.grad is None:
+            require(np.all(native == 0), "unused parameter has a nonzero native gradient")
+        else:
+            parameter.grad = torch.as_tensor(native, device="cuda")
+    update(schedule)
     for index, (weight, parameter) in enumerate(zip(prepared.weights, model.weights)):
         row = weight.plan
         offsets = row[[5, 7, 8]] if weight.family == "adamw" else row[[5, 6, 7]]
@@ -287,7 +295,7 @@ def _checkpoint_check(torch, prepared):
             error = float(np.max(np.abs(native - observed)))
             metrics[f"{label}_max_abs"] = max(metrics[f"{label}_max_abs"], error)
             require(np.allclose(observed, native, rtol=0.005, atol=3e-6), f"{label} mismatch {weight.label}: max_abs={error:.6g}")
-    del model, optimizer
+    del forward, update, model, optimizer
     gc.collect()
     torch.cuda.empty_cache()
     return metrics
@@ -305,7 +313,7 @@ def run_torch(args):
     torch.set_float32_matmul_precision("highest")
     torch.manual_seed(607)
     prepared = Prepared(args.profile, args.corpus, args.warmup + args.steps)
-    validation = _checkpoint_check(torch, prepared) if args.checkpoint_check else None
+    validation = _checkpoint_check(torch, prepared, compiled=args.compile) if args.checkpoint_check else None
     torch.cuda.reset_peak_memory_stats()
     model = _torch_model(torch, prepared)
     optimizer = _torch_optimizer(torch, prepared, model)
@@ -422,6 +430,29 @@ def run_plot(args):
     records = [json.loads(path.read_text()) for path in sorted((args.directory / "data").glob("*.json"))]
     require(records, "no benchmark measurements found")
     modes = ("assembly", "torch_eager", "torch_compile")
+    require(all(row["mode"] in modes for row in records), "unknown benchmark mode")
+    require(len({row["revision"] for row in records}) == 1, "plot requires one source revision")
+    require(len({row["device"] for row in records}) == 1, "plot requires one GPU device")
+    identities = [(row["mode"], row["depth"], row["width"], row["context"], row["parameters"]) for row in records]
+    require(len(identities) == len(set(identities)), "duplicate mode and model geometry")
+    for row in records:
+        counts = (row["warmup_steps"], row["steps_per_repeat"], row["repeats"], row["measured_steps"])
+        require(all(type(count) is int and count > 0 for count in counts), "measurement counts must be positive integers")
+        samples = np.asarray(row["step_ms"], dtype=np.float64)
+        expected = row["steps_per_repeat"] * row["repeats"]
+        require(samples.ndim == 1 and samples.size == expected == row["measured_steps"],
+                "raw sample count disagrees with measurement counts")
+        require(np.isfinite(samples).all() and np.all(samples > 0), "step samples must be positive and finite")
+        repeated = np.asarray(row["step_ms_by_repeat"], dtype=np.float64)
+        require(repeated.shape == (row["repeats"], row["steps_per_repeat"])
+                and np.array_equal(repeated.ravel(), samples), "repeat samples disagree with raw samples")
+        median, mean = float(np.median(samples)), float(np.mean(samples))
+        require(np.isclose(row["median_step_ms"], median, rtol=1e-10, atol=0.0)
+                and np.isclose(row["mean_step_ms"], mean, rtol=1e-10, atol=0.0),
+                "step summary disagrees with raw samples")
+        require(row["tokens_per_step"] == row["context"] * row["batch_size"]
+                and np.isclose(row["tokens_per_second"], row["tokens_per_step"] * 1000 / median, rtol=1e-10, atol=0.0),
+                "token throughput disagrees with step measurements")
     groups = {mode: sorted((record for record in records if record["mode"] == mode), key=lambda row: row["parameters"])
               for mode in modes}
     configurations = {(row["depth"], row["width"], row["context"], row["parameters"]) for row in groups["assembly"]}
