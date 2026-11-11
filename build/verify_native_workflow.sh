@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} == --help ]]; then
-  echo 'Real-GPU native acceptance: isolated builds of native_byte_small and native_byte_medium, K=3 each.'
+  echo 'Real-GPU native acceptance: three isolated geometries, K=3 each.'
+  echo 'Profiles: native_byte_small (4/128/32), native_byte_medium (6/192/64), native_byte_custom (8/256/128).'
   echo 'Requires NASM, ld, strace and a working CUDA GPU; native preparation/runtime need no Python.'
   echo 'The default post-run independent oracle needs .venv/bin/python with NumPy.'
   echo 'Set NATIVE_WORKFLOW_PYTHON_ORACLE=0 to run without Python or a venv.'
@@ -12,6 +13,7 @@ if [[ ${1:-} == --help ]]; then
 fi
 (( $# == 0 )) || { echo 'see --help' >&2; exit 2; }
 origin=$PWD
+profiles=(native_byte_small native_byte_medium native_byte_custom)
 oracle=${NATIVE_WORKFLOW_PYTHON_ORACLE:-1}
 [[ $oracle == 0 || $oracle == 1 ]] || { echo 'NATIVE_WORKFLOW_PYTHON_ORACLE must be 0 or 1' >&2; exit 2; }
 if [[ $oracle == 1 ]]; then
@@ -33,7 +35,7 @@ echo "Native workflow artifacts: $workspace"
 git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$workspace"
 cd "$workspace"
 mkdir -p report
-# No venv is exposed until both complete native workflows have finished.
+# No venv is exposed until all three complete native workflows have finished.
 assert_no_venv() {
   [[ ! -e .venv && ! -L .venv ]] || { echo 'a venv became visible during native preparation/runtime' >&2; exit 1; }
 }
@@ -67,7 +69,12 @@ assert_no_materialized_fixtures() {
   }
 }
 assert_no_materialized_fixtures
-for profile in native_byte_small native_byte_medium; do
+for profile in "${profiles[@]}"; do
+  if [[ $profile == native_byte_custom ]]; then
+    export NATIVE_MODEL_DEPTH=8 NATIVE_MODEL_DIM=256 NATIVE_CONTEXT_ROWS=128
+  else
+    unset NATIVE_MODEL_DEPTH NATIVE_MODEL_DIM NATIVE_CONTEXT_ROWS
+  fi
   echo "Preparing and verifying $profile (three real optimizer steps)."
   trace_runtime "$profile.build" bash build/build_native_train.sh "$profile" 3
   assert_no_materialized_fixtures
@@ -77,6 +84,11 @@ for profile in native_byte_small native_byte_medium; do
     echo 'native build metadata must identify unconfigured real data and no build/runtime Python' >&2; exit 1;
   }
   rows=$(field "$meta" actual_context_rows)
+  if [[ $profile == native_byte_custom ]]; then
+    [[ $(field "$meta" depth) == 8 && $(field "$meta" model_dim) == 256 && $rows == 128 ]] || {
+      echo 'custom model geometry must be 8 layers, width 256, context 128' >&2; exit 1;
+    }
+  fi
   stride=$(field "$meta" actual_tokens_per_step)
   total=$((rows + 7))
   initial=$((total - 3))
@@ -129,12 +141,13 @@ for profile in native_byte_small native_byte_medium; do
     awk -v expected="$expected" 'function abs(x){return x<0?-x:x} {if(NF!=2 || tolower($0)~/nan|inf/) exit 1; n++; d=abs($1-$2); scale=abs($1)>abs($2)?abs($1):abs($2); if(d>0.002*(1+scale)) exit 1; if(d>worst)worst=d} END {if(n!=expected)exit 1; print "decode_replay_max_abs_diff="worst}'
   assert_no_materialized_fixtures
 done
+unset NATIVE_MODEL_DEPTH NATIVE_MODEL_DIM NATIVE_CONTEXT_ROWS
 assert_no_venv
 if [[ $oracle == 1 ]]; then
   ln -s "$origin/.venv" .venv
-  for profile in native_byte_small native_byte_medium; do
+  for profile in "${profiles[@]}"; do
     ./.venv/bin/python tools/check_native_workflow.py "$profile" report | tee "report/$profile.independent_oracle.log"
   done
 fi
-echo "NATIVE WORKFLOW VERIFIED: both model sizes, real K=3 training, cursor wrap, checkpoints/receipt, native promotion, decode/replay and no Python preparation/runtime execution."
+echo "NATIVE WORKFLOW VERIFIED: three geometries, real K=3 training, cursor wrap, checkpoints/receipt, native promotion, decode/replay and no Python preparation/runtime execution."
 echo "Artifacts retained in $workspace/report"

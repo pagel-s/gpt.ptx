@@ -149,9 +149,10 @@ Run the real-GPU workflow without Python or a virtual environment:
 NATIVE_WORKFLOW_PYTHON_ORACLE=0 bash build/verify_native_workflow.sh
 ```
 
-It builds both sizes in an isolated working copy and traces preparation,
+It builds all three geometries (small, medium and custom 8/256/128) in an isolated
+working copy and traces preparation,
 tokenization, training, promotion and generation. Any Python execution is
-rejected, and `.venv` remains absent throughout both models' native stages.
+rejected, and `.venv` remains absent throughout all three models' native stages.
 The default setting also runs an independent NumPy oracle after all those
 stages finish. To enable that check, prepare an optional environment first:
 
@@ -206,6 +207,8 @@ Run each profile's isolated fresh one-step test:
 ```bash
 bash build/verify_native_backward.sh native_byte_small
 bash build/verify_native_backward.sh native_byte_medium
+NATIVE_MODEL_DEPTH=8 NATIVE_MODEL_DIM=256 NATIVE_CONTEXT_ROWS=128 \
+  bash build/verify_native_backward.sh native_byte_custom
 ```
 
 The native process trains with repeated token IDs above the context-row range.
@@ -217,13 +220,15 @@ embedding IDs and unused parameters. The default relative tolerance is 0.2%,
 with a `2e-9` absolute term and separate sign/convergence checks. It does not
 check every scalar derivative or prove the full BF16 path.
 
-Both F32 gates passed on native Linux/RTX 4080 on 2026-11-11:
+All three F32 gates passed on native Linux/RTX 4080 on 2026-11-11:
 
 | Model | Used tensors | Finite-difference probes | Native CE | Float64 CE | Worst relative gradient error |
 |---|---:|---:|---:|---:|---:|
 | small | 32 | 96 | `5.562215805` | `5.562216170` | `0.0131%` |
 | medium | 46 | 138 | `5.608165741` | `5.608165792` | `0.0224%` |
+| custom (8 layers, width 256) | 60 | 180 | `5.678632259` | `5.678632508` | `0.0202%` |
 
 The retained JSON reports are
-`/tmp/baremetalchat-native-backward.QxYCpH/report/backward.json` and
-`/tmp/baremetalchat-native-backward.lMO5kK/report/backward.json`.
+`/tmp/baremetalchat-native-backward.supBvj/report/backward.json`,
+`/tmp/baremetalchat-native-backward.hpmZ9x/report/backward.json` and
+`/tmp/baremetalchat-native-backward.GGv8uM/report/backward.json`.

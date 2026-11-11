@@ -95,11 +95,13 @@ python3 -m venv .venv
 bash build/verify_native_workflow.sh
 bash build/verify_native_backward.sh native_byte_small
 bash build/verify_native_backward.sh native_byte_medium
+NATIVE_MODEL_DEPTH=8 NATIVE_MODEL_DIM=256 NATIVE_CONTEXT_ROWS=128 \
+  bash build/verify_native_backward.sh native_byte_custom
 ```
 
-The workflow command builds an isolated working copy and exercises both sizes
+The workflow command builds an isolated working copy and exercises all three geometries
 with real split shards, three optimizer steps, cursor wrap, checkpoint receipts,
-native promotion and four generated tokens. It hides `.venv` throughout both
+native promotion and four generated tokens. It hides `.venv` throughout all three
 models' preparation and execution, and rejects Python in their process traces.
 It also checks decode/replay agreement. The optional post-run NumPy oracle
 recomputes inference logits and inspects full checkpoint state, including
@@ -114,8 +116,8 @@ independent inference-logit errors were `1.64e-7` (small) and `7.15e-7` (medium)
 The additional 8-layer custom run passed the same native workflow and independent
 inference checks, with maximum logit error `1.79e-6`.
 The independent float64 backward gates also passed: 96 finite-difference probes
-across 32 used parameter tensors for small, and 138 across 46 for medium, with a
-0.2% relative tolerance. Each tensor has two directional probes and one sampled
+across 32 used parameter tensors for small, 138 across 46 for medium, and 180
+across 60 for custom, with a 0.2% relative tolerance. Each tensor has two directional probes and one sampled
 coordinate; this does not check every scalar derivative. These gates cover F32.
 
 A separate 64-step small-model run reduced loss from `5.535273` to `3.790226`

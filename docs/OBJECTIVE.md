@@ -22,7 +22,7 @@ Token IDs are raw bytes.
 
 An additional custom geometry (8 layers, width 256, 128-byte context,
 6,684,906 parameters) passed native preparation, three-step training, promotion,
-decode/replay and independent inference checks. Other compiler geometry limits
+decode/replay, independent inference and derivative checks. Other compiler geometry limits
 have CPU checks; they do not establish maximum-size GPU coverage.
 
 The runtime retains parameters and optimizer state across K steps in one process.
@@ -50,9 +50,10 @@ larger models, distributed training and leaderboard results are separate work.
    establish that Python is not launched in these stages. Require no virtual
    environment until optional independent checkers run afterward.
 
-`bash build/verify_native_workflow.sh` verifies the workflow. Run
+`bash build/verify_native_workflow.sh` verifies all three geometries. Run
 `bash build/verify_native_backward.sh native_byte_small` and its
 `native_byte_medium` counterpart for independent training CE/gradient checks.
+The configured custom backward command is documented in `native_linux.md`.
 These commands use isolated working copies and retain logs, traces and oracle
 results. The NumPy checkers run after native execution has finished.
 
@@ -60,9 +61,9 @@ The complete workflow gate passed on 2026-11-11 on native Linux/RTX 4080 at nati
 compiler/frontend revision `589fc9c`, with both model sizes and the independent
 post-run inference oracle. Both complete native pipelines ran without Python or
 a visible `.venv`, including model preparation.
-The independent F32 backward gates also passed for both sizes: two full-tensor
+The independent F32 backward gates also passed for all three geometries: two full-tensor
 directional derivatives plus one sampled coordinate per used tensor, 96 probes
-for small and 138 for medium, at 0.2% relative tolerance. This is not an exhaustive
+for small, 138 for medium and 180 for custom, at 0.2% relative tolerance. This is not an exhaustive
 scalar-gradient check or whole-model BF16 verification. A separate small-model
 64-step run lowered loss by 31.53% on a tiny repeated-text corpus; language
 quality remains outside this demonstration.
