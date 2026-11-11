@@ -55122,3 +55122,52 @@ $L_cba_tail:
 $L_cba_done:
     ret;
 }
+
+// Deterministic token-indexed scatter. Lists contain increasing token positions;
+// the initial dense value includes all previous microsteps in execution order.
+.visible .entry token_embedding_scatter_ordered_f32(
+    .param .u64 dst, .param .u64 src, .param .u64 map,
+    .param .u32 dim, .param .u32 vocab
+)
+{
+    .reg .pred %p<4>;
+    .reg .u32 %r<12>;
+    .reg .u64 %rd<12>;
+    .reg .f32 %f<3>;
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.u64 %rd3, [map];
+    ld.param.u32 %r1, [dim];
+    ld.param.u32 %r2, [vocab];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r3, %r3, 128, %r4;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra TOKEN_SCATTER_DONE;
+    mov.u32 %r4, %ctaid.y;
+    mul.wide.u32 %rd4, %r4, 4;
+    add.u64 %rd4, %rd3, %rd4;
+    ld.global.u32 %r5, [%rd4];
+    setp.eq.u32 %p1, %r5, 0xffffffff;
+    @%p1 bra TOKEN_SCATTER_DONE;
+    mad.lo.u32 %r6, %r4, %r1, %r3;
+    mul.wide.u32 %rd5, %r6, 4;
+    add.u64 %rd5, %rd1, %rd5;
+    ld.global.f32 %f1, [%rd5];
+    mul.wide.u32 %rd6, %r2, 4;
+    add.u64 %rd6, %rd3, %rd6;
+TOKEN_SCATTER_LOOP:
+    mad.lo.u32 %r6, %r5, %r1, %r3;
+    mul.wide.u32 %rd7, %r6, 4;
+    add.u64 %rd7, %rd2, %rd7;
+    ld.global.f32 %f2, [%rd7];
+    add.rn.f32 %f1, %f2, %f1;
+    mul.wide.u32 %rd7, %r5, 4;
+    add.u64 %rd7, %rd6, %rd7;
+    ld.global.u32 %r5, [%rd7];
+    setp.ne.u32 %p1, %r5, 0xffffffff;
+    @%p1 bra TOKEN_SCATTER_LOOP;
+    st.global.f32 [%rd5], %f1;
+TOKEN_SCATTER_DONE:
+    ret;
+}

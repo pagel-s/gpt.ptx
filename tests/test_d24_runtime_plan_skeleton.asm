@@ -1129,6 +1129,19 @@ extern print_uint
 %define ADAMW_X0_ACCUM_BYTES (ADAMW_X0_ACCUM_VALUES * 4)
 %define ADAMW_VE_ACCUM_VALUES (FORWARD_RESIDENCY_ROWS * ADAMW_X0_ACCUM_VALUES)
 %define ADAMW_VE_ACCUM_BYTES (ADAMW_VE_ACCUM_VALUES * 4)
+; Deterministic token-indexed device sums are optional and bounded. The ordinary
+; CPU scatter remains available if optional allocation fails or the tables grow.
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+%ifdef TOKEN_EMBEDDINGS
+%if ((ADAMW_VE_ACCUM_VALUES + ADAMW_X0_ACCUM_VALUES) * 4) <= (64 * 1024 * 1024)
+%define FUSE_RACE_DEVICE_TOKEN_ACCUM 1
+%define TOKEN_ACCUM_BYTES ((ADAMW_VE_ACCUM_VALUES + ADAMW_X0_ACCUM_VALUES) * 4)
+%define TOKEN_MAP_BYTES ((D24_VOCAB_SIZE + D24_BOUNDED_TOKEN_ROWS) * 4)
+%endif
+%endif
+%endif
+%endif
 %define RMS_PROBE_BYTES (RMS_PROBE_VALUES * 4)
 ; Small resident F32 training shapes can retain each layer's input hidden state.
 ; Bound the optional cache at 64 MiB; larger workloads keep frontier replay.
@@ -1849,6 +1862,9 @@ section .data
     dp_host_shm_path db "/dev/shm/dp_host_allreduce_shm.bin", 0
 %endif
     reduce_scalar_mul_kernel_name db "scalar_mul", 0
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    token_scatter_kernel_name db "token_embedding_scatter_ordered_f32", 0
+%endif
     reduce_accum_kernel_name db "accum_add_div_f32", 0
     reduce_scale_accum_kernel_name db "scale_accum_f32", 0
 %endif
@@ -2340,6 +2356,17 @@ section .bss
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1 in-runtime gradient reduction state (resident across passes)
     cu_func_scalar_mul resq 1
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    cu_func_token_scatter resq 1
+    d_token_accum resq 1
+    d_token_map resq 1
+    token_accum_attempted resq 1
+    token_scatter_dst resq 1
+    token_scatter_src resq 1
+    token_scatter_dim resq 1
+    token_scatter_vocab resq 1
+    token_map_host resd (D24_VOCAB_SIZE + D24_BOUNDED_TOKEN_ROWS)
+%endif
     cu_func_accum resq 1
     cu_func_scale_accum resq 1
     d_reduced resq 1            ; main accumulator (ordinals 0..N-2), full grad size
@@ -7014,6 +7041,12 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [reduce_scalar_mul_kernel_name]
     call cuda_module_get_function
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    lea rdi, [cu_func_token_scatter]
+    mov rsi, [cu_module]
+    lea rdx, [token_scatter_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_accum]
     mov rsi, [cu_module]
     lea rdx, [reduce_accum_kernel_name]
@@ -13917,6 +13950,9 @@ generation_reforward:
     rep movsq
     jmp generation_cleanup
 .train_loss_committed:
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    call prepare_device_token_accum
+%endif
 
     lea rax, [d_lm_head_logits]
     mov [kernel_args + 0 * 8], rax
@@ -16865,6 +16901,18 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    cmp qword [d_token_accum], 0
+    je .token_value_stream_host
+    mov rdi, [backward_forward_index]
+    inc rdi
+    imul rdi, ADAMW_X0_ACCUM_BYTES
+    add rdi, [d_token_accum]
+    mov rsi, [d_backward_value_stream]
+    call accumulate_device_token_rows
+    jmp .token_value_stream_done
+.token_value_stream_host:
+%endif
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
 %ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
@@ -16935,6 +16983,9 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_value_stream_output_file, probe_out, RMS_PROBE_BYTES
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
 .frontier_backward_value_stream_sample_done:
+%endif
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+.token_value_stream_done:
 %endif
 
     mov r13, [backward_forward_plan_offset]
@@ -17387,6 +17438,15 @@ backward_block_complete:
     call cuda_ctx_synchronize
 
     mov qword [suppress_output], 0
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    cmp qword [d_token_accum], 0
+    je .token_x0_host
+    mov rdi, [d_token_accum]
+    mov rsi, [d_backward_x0_accum]
+    call accumulate_device_token_rows
+    jmp .adamw_grads_accumulated
+.token_x0_host:
+%endif
     lea rdi, [probe_out]
     mov rsi, [d_backward_x0_accum]
     mov rdx, RMS_PROBE_BYTES
@@ -17606,6 +17666,21 @@ backward_block_complete:
     divss xmm0, xmm1
 %if D24_INRUNTIME_REDUCE
     movss [reduce_scale_bits], xmm0
+%endif
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    cmp qword [d_token_accum], 0
+    je .token_means_host
+    mov rdi, [adamw_x0_grad_accum]
+    mov rsi, [d_token_accum]
+    mov rdx, ADAMW_X0_ACCUM_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, [adamw_value_stream_accum_ptr]
+    mov rsi, [d_token_accum]
+    add rsi, ADAMW_X0_ACCUM_BYTES
+    mov rdx, ADAMW_VE_ACCUM_BYTES
+    call cuda_memcpy_dtoh
+    movss xmm0, [reduce_scale_bits]
+.token_means_host:
 %endif
     movaps xmm1, xmm0
     mov rdi, [adamw_x0_grad_accum]
@@ -20234,6 +20309,15 @@ kloop_reenter:
     ; reported per-step CE is the running total -> K x inflation, e.g. 2x at step 1)
     mov dword [train_ce_loss_sum], 0
     mov byte [accum_summary_saved], 0
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+    cmp qword [d_token_accum], 0
+    je .token_accum_reset_done
+    mov rdi, [d_token_accum]
+    xor esi, esi
+    mov rdx, TOKEN_ACCUM_BYTES
+    call cuda_mem_set_d8
+.token_accum_reset_done:
+%endif
     ZERO_ADAMW_ACCUM_PTR adamw_x0_grad_accum, ADAMW_X0_ACCUM_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
 %ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
@@ -20752,3 +20836,92 @@ scatter_value_embedding_gradients:
     ret
 %endif
 TOKEN_EMBEDDING_SCATTER_IMPLEMENTATION
+
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+; One ordered linked list per vocabulary row. Reverse construction makes the
+; GPU walk duplicate occurrences in increasing token order, exactly like SSE2.
+prepare_device_token_accum:
+    sub rsp, 8
+    cmp qword [token_accum_attempted], 0
+    jne .allocated
+    mov qword [token_accum_attempted], 1
+    lea rdi, [d_token_accum]
+    mov rsi, TOKEN_ACCUM_BYTES
+    call cuda_mem_alloc_optional
+    cmp qword [d_token_accum], 0
+    je .done
+    lea rdi, [d_token_map]
+    mov rsi, TOKEN_MAP_BYTES
+    call cuda_mem_alloc_optional
+    cmp qword [d_token_map], 0
+    jne .zero
+    mov rdi, [d_token_accum]
+    call cuda_mem_free
+    mov qword [d_token_accum], 0
+    jmp .done
+.zero:
+    mov rdi, [d_token_accum]
+    xor esi, esi
+    mov rdx, TOKEN_ACCUM_BYTES
+    call cuda_mem_set_d8
+.allocated:
+    cmp qword [d_token_accum], 0
+    je .done
+    cld
+    lea rdi, [token_map_host]
+    mov ecx, D24_VOCAB_SIZE
+    mov eax, -1
+    rep stosd
+    mov ecx, D24_BOUNDED_TOKEN_ROWS
+.row:
+    dec ecx
+    mov eax, [gen_window_buf + rcx * 4]
+    cmp eax, D24_VOCAB_SIZE
+    jae fail
+    mov edx, [token_map_host + rax * 4]
+    mov [token_map_host + D24_VOCAB_SIZE * 4 + rcx * 4], edx
+    mov [token_map_host + rax * 4], ecx
+    test ecx, ecx
+    jnz .row
+    mov rdi, [d_token_map]
+    lea rsi, [token_map_host]
+    mov rdx, TOKEN_MAP_BYTES
+    call cuda_memcpy_htod
+.done:
+    add rsp, 8
+    ret
+
+; rdi=dense destination, rsi=per-token gradient. Persistent pointers only;
+; one thread owns each destination element, so no atomic order can change sums.
+accumulate_device_token_rows:
+    sub rsp, 8
+    mov [token_scatter_dst], rdi
+    mov [token_scatter_src], rsi
+    mov qword [token_scatter_dim], D24_HIDDEN_DIM
+    mov qword [token_scatter_vocab], D24_VOCAB_SIZE
+    lea rax, [token_scatter_dst]
+    mov [kernel_args], rax
+    lea rax, [token_scatter_src]
+    mov [kernel_args + 8], rax
+    lea rax, [d_token_map]
+    mov [kernel_args + 16], rax
+    lea rax, [token_scatter_dim]
+    mov [kernel_args + 24], rax
+    lea rax, [token_scatter_vocab]
+    mov [kernel_args + 32], rax
+    mov rdi, [cu_func_token_scatter]
+    mov esi, (D24_HIDDEN_DIM + 127) / 128
+    mov edx, D24_VOCAB_SIZE
+    mov ecx, 1
+    mov r8d, 128
+    mov r9d, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 48
+    ret
+%endif
