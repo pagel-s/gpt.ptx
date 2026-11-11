@@ -56,7 +56,8 @@ Depth must be even and within `4..32`, width a multiple of 64 within `64..1024`,
 and context within `1..2048`. Head width is 64, vocabulary 256 and the schedule
 limit two million iterations. Compiler checks cover these bounds. GPU workflow
 coverage includes the two presets and the custom example above: 8 layers, width
-256, context 128 and 6,684,906 parameters. Larger configurations need GPU
+256, context 128 and 6,684,906 parameters. The [training benchmark](benchmark.md) also checks 12-layer/width-384 and
+16-layer/width-512 configurations at context 128. Other configurations need GPU
 verification and sufficient memory.
 
 ## Set the training budget

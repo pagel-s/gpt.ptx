@@ -502,7 +502,15 @@ def run_plot(args):
     fig.savefig(args.output, metadata={"Description": "Measured complete training steps; see adjacent benchmark JSON for raw samples."})
     fig.savefig(args.output.with_suffix(".png"), dpi=170)
     plt.close(fig)
-    result = {"format": "baremetalchat_training_benchmark_v1", "measurements": records}
+    import platform
+
+    result = {"format": "baremetalchat_training_benchmark_v1", "measurements": records,
+              "environment": {"python": platform.python_version(), "numpy": np.__version__,
+                              "matplotlib": matplotlib.__version__}}
+    for name in ("hardware.csv", "cpu.txt", "system.txt", "run.txt"):
+        path = args.directory / name
+        if path.is_file():
+            result["environment"][name] = path.read_text()
     (args.directory / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     with (args.directory / "results.csv").open("w", newline="") as handle:
         columns = ("mode", "depth", "width", "context", "parameters", "median_step_ms", "tokens_per_second", "warmup_steps", "measured_steps", "repeats")

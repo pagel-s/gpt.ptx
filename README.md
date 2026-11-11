@@ -82,7 +82,16 @@ MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
 
 ## Training performance
 
-<!-- Measured training results and docs/training-performance.svg go here. -->
+![Training performance across model sizes](docs/training-performance.svg)
+
+RTX 4080, F32, batch 1, context 128 bytes. Five configurations span 0.92M to
+51.64M parameters. Timings cover forward, backward and both optimizer updates;
+data preparation, setup, compilation and final checkpoint writes are excluded.
+
+Compiled PyTorch is **2.1–6.9× faster** in this sweep. The current assembly
+implementation has a growing performance gap as model size increases.
+[Measurements, raw samples and reproduction commands](docs/benchmark.md)
+describe the matched model, optimizer and timing boundaries.
 
 ## State and checkpoints
 

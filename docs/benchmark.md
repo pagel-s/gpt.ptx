@@ -11,7 +11,20 @@ per-run groups, validation errors and software versions. The
 [CSV summary](training-performance.csv) provides one row per implementation and
 configuration.
 
-<!-- Measured summary goes here. -->
+Measured on 2026-11-11 at source revision `f81e78d`. Compiled PyTorch is 2.1–6.9× faster in this sweep.
+
+| Layers × width | Parameters | Assembly/PTX ms/step | PyTorch eager | PyTorch compiled |
+|---|---:|---:|---:|---:|
+| 4 × 128 | 0.92M | 10.87 | 12.17 | 5.16 |
+| 6 × 192 | 2.90M | 22.79 | 20.50 | 8.10 |
+| 8 × 256 | 6.68M | 46.16 | 25.79 | 10.86 |
+| 12 × 384 | 22.02M | 136.53 | 36.81 | 22.31 |
+| 16 × 512 | 51.64M | 335.85 | 69.83 | 48.62 |
+
+All entries are median milliseconds per complete training step. The gap
+increases with model size. These results identify performance work in the
+current implementation; they describe this model family and configuration.
+
 
 ## Conditions
 
