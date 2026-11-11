@@ -1153,6 +1153,20 @@ extern print_uint
 %define D24_HEAD_COUNT (D24_HIDDEN_DIM / D24_HEAD_DIM)
 %define D24_VALUE_GATE_CHANNELS 12
 
+; A resident parameter gradient can be accumulated in its product epilogue.
+; Diagnostic and mixed-precision modes keep the ordinary scratch contract.
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+%ifndef D24_BF16_ACT
+%if (D24_INRUNTIME_REDUCE = 1) && (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
+%define FUSE_RACE_BACKWARD_REDUCE 1
+%endif
+%endif
+%endif
+%endif
+%endif
+
 %define SUMMARY_VALUES 1288
 %define SUMMARY_BYTES (SUMMARY_VALUES * 8)
 %define PTR_TABLE_BYTES (TOTAL_PTR_SLOTS * 8)
@@ -1429,8 +1443,11 @@ section .data
     matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
     matmul_transb_backward_b_tile64_kernel_name db "matmul_transb_backward_b_tile64", 0
+    matmul_transb_backward_b_tile64_reduce_kernel_name db "matmul_transb_backward_b_tile64_reduce", 0
     matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16", 0
+    matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce", 0
     matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
+    matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
@@ -2074,8 +2091,11 @@ section .bss
     cu_func_matmul_transb_backward_a_tile32 resq 1
     cu_func_matmul_transb_backward_a resq 1
     cu_func_matmul_transb_backward_b_tile64 resq 1
+    cu_func_matmul_transb_backward_b_tile64_reduce resq 1
     cu_func_matmul_transb_backward_b_tile16 resq 1
+    cu_func_matmul_transb_backward_b_tile16_reduce resq 1
     cu_func_matmul_transb_backward_b_tile32 resq 1
+    cu_func_matmul_transb_backward_b_tile32_reduce resq 1
     cu_func_matmul_transb_backward_b resq 1
     cu_func_matmul_transb_backward_a_tiled64 resq 1
     cu_func_matmul_transb_backward_b_tiled64 resq 1
@@ -2302,6 +2322,8 @@ section .bss
     reduce_total_bytes resq 1   ; full reduced-grad byte span (max off+bytecount)
     reduce_fd resq 1
     reduce_grad_ptr resq 1      ; device grad ptr value for scalar_mul (by ref)
+    fused_backward_reduce resq 1
+    fused_backward_reduce_ptr resq 1
     reduce_dst_base resq 1      ; d_reduced or d_reduced_anchor base devptr
     reduce_dst_offset resq 1    ; checkpoint byte offset within the reduced buffer
     reduce_dst_ptr resq 1       ; dst_base + offset (by ref for accum kernel)
@@ -3866,6 +3888,14 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 %macro PERSIST_BACKWARD_PARAMETER 2
+%ifdef FUSE_RACE_BACKWARD_REDUCE
+    cmp qword [fused_backward_reduce], 0
+    je %%ordinary
+    mov qword [fused_backward_reduce], 0
+    inc qword [backward_persisted_parameter_rows]
+    jmp %%done
+%%ordinary:
+%endif
     xor r15, r15
 %ifdef FUSE_KLOOP_FAIL_TRACE
     mov qword [dbg_fail_site], 3
@@ -3966,9 +3996,71 @@ extern adamw_packed_parameter_offset
     jne fail
 %endmacro
 
+; Locate the complete destination slice before launching a frontier dW product.
+; The deferred first microstep still writes its anchor; a missing device anchor
+; retains the original host-staged reduction path. No sum is reordered.
+%macro PREPARE_BACKWARD_REDUCE 1
+    mov qword [fused_backward_reduce], 0
+    cmp qword [d_reduced], 0
+    je %%done
+    mov rbx, [d_reduced]
+    cmp qword [train_microstep], 0
+    jne %%destination_ready
+    cmp qword [train_microstep_count], 1
+    je %%destination_ready
+    mov rbx, [d_reduced_anchor]
+    test rbx, rbx
+    jz %%done
+%%destination_ready:
+    xor r15d, r15d
+%%find:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jae fail
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [backward_forward_index]
+    cmp [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LAYER_IDX * 8], rax
+    jne %%next
+    cmp qword [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_STAGE_ID * 8], %1
+    jne %%next
+    mov rax, [kernel_args + 4 * 8]
+    mov eax, [rax]
+    mov rdx, [kernel_args + 5 * 8]
+    mov edx, [rdx]
+    imul rax, rdx
+    cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
+    jne %%done
+    shl rax, 2
+    cmp rax, FRONTIER_STREAM_MAX_BYTES
+    ja fail
+    cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    jne fail
+    add rbx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [fused_backward_reduce_ptr], rbx
+    lea rax, [fused_backward_reduce_ptr]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 6 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 7 * 8], rax
+    mov qword [fused_backward_reduce], 1
+    jmp %%done
+%%next:
+    inc r15
+    jmp %%find
+%%done:
+%endmacro
+
 ; Select enough independent backward tiles for short-context matrix products.
-; Inputs are the canonical M/K/N kernel arguments; output grids match the tile.
-%macro SELECT_BACKWARD_F32_TILE 1
+; Inputs are canonical M/K/N; an optional frontier stage enables fused reduction.
+%macro SELECT_BACKWARD_F32_TILE 1-2 -1
+%ifdef FUSE_RACE_BACKWARD_REDUCE
+%ifidni %1, b
+%if %2 != -1
+    PREPARE_BACKWARD_REDUCE %2
+%endif
+%endif
+%endif
     mov rax, [kernel_args + 4 * 8]
     mov esi, [rax]
 %ifidni %1, a
@@ -4003,6 +4095,26 @@ extern adamw_packed_parameter_offset
     add rdx, 63
     shr rdx, 6
 %%selected:
+%ifdef FUSE_RACE_BACKWARD_REDUCE
+%ifidni %1, b
+%if %2 != -1
+    cmp qword [fused_backward_reduce], 0
+    je %%reduce_ready
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile16]
+    je %%reduce16
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile32]
+    je %%reduce32
+    mov rdi, [cu_func_matmul_transb_backward_b_tile64_reduce]
+    jmp %%reduce_ready
+%%reduce16:
+    mov rdi, [cu_func_matmul_transb_backward_b_tile16_reduce]
+    jmp %%reduce_ready
+%%reduce32:
+    mov rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
+%%reduce_ready:
+%endif
+%endif
+%endif
 %endmacro
 
 %macro RUN_BACKWARD_PROJECTION 8
@@ -4162,7 +4274,7 @@ extern adamw_packed_parameter_offset
     jmp %%bwd_b_done
 %%bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, %2
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -7414,13 +7526,25 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile64_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile64_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile64_reduce_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b_tile16]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile16_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile16_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile16_reduce_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b_tile32]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile32_reduce_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b]
     mov rsi, [cu_module]
@@ -15131,7 +15255,7 @@ run_backward_block:
     jmp .mlpproj_bwd_b_done
 .mlpproj_bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, 5
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15454,7 +15578,7 @@ run_backward_block:
     jmp .mlpfc_bwd_b_done
 .mlpfc_bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, 4
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15993,7 +16117,7 @@ run_backward_block:
     jmp .attnout_bwd_b_done
 .attnout_bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, 3
     mov rcx, 1
     mov r8, 16
     mov r9, 16
