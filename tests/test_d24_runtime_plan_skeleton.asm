@@ -19805,6 +19805,14 @@ load_generation_manifest:
 ; scalar exp via x87: st0 = exp(st0) on entry/exit through memory operand
 ; rdi = pointer to f32 input, result stored back to [rdi]
 gen_exp_f32:
+    ; Finite logits can still overflow the max shift or temperature division
+    ; to -Inf. Its softmax weight is zero; x87 range reduction would form
+    ; (-Inf)-(-Inf), producing NaN and poisoning the sampler's CDF instead.
+    cmp dword [rdi], 0xff800000
+    jne .finite
+    mov dword [rdi], 0
+    ret
+.finite:
     fld dword [rdi]
     fldl2e
     fmulp                       ; x * log2(e)
