@@ -78,6 +78,7 @@ extern sys_print
 %ifdef FUSE_KLOOP
 %ifdef FUSE_MUON
 %define MUON_POLAR_GRAPHS 1
+%define MUON_FUSED_POINTWISE 1
 extern cuda_graph_region_begin
 extern cuda_graph_region_end
 extern cuda_graph_region_destroy
@@ -123,6 +124,10 @@ section .data
     db 0
 
     momentum_name db "muon_momentum_nesterov_f32", 0
+%ifdef MUON_FUSED_POINTWISE
+    momentum_row_name db "muon_momentum_row_square_warp_f32", 0
+    apply_cautious_name db "muon_apply_variance_cautious_f32", 0
+%endif
     row_square_name db "muon_row_square_warp_f32", 0
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
@@ -170,6 +175,10 @@ section .bss
     cu_ctx resq 1
     cu_module resq 1
     f_momentum resq 1
+%ifdef MUON_FUSED_POINTWISE
+    f_momentum_row resq 1
+    f_apply_cautious resq 1
+%endif
     f_row_square resq 1
     f_reduce resq 1
     f_normalize resq 1
@@ -480,6 +489,10 @@ _start:
 %endif
 
     GET_FUNC f_momentum, momentum_name
+%ifdef MUON_FUSED_POINTWISE
+    GET_FUNC f_momentum_row, momentum_row_name
+    GET_FUNC f_apply_cautious, apply_cautious_name
+%endif
     GET_FUNC f_row_square, row_square_name
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
