@@ -66,10 +66,15 @@ if (( device_batch > 1 )); then
     inference_profile=${profile:0:64}_inference_${identifier:0:12}
   fi
   inference_binary=build/train_${inference_profile}
-  if [[ -e $inference_binary || -e $inference_binary.meta ]]; then
-    [[ -f $inference_binary.meta && $(metadata_field "$inference_binary.meta" inference_source_profile) == "$source_profile" ]] || \
+  ownership=$inference_binary.source
+  if [[ -e $inference_binary || -e $inference_binary.meta || -e $ownership ]]; then
+    [[ ( -f $ownership && $(cat "$ownership") == "$source_profile" ) || \
+       ( -f $inference_binary.meta && $(metadata_field "$inference_binary.meta" inference_source_profile) == "$source_profile" ) ]] || \
       die "inference companion profile already exists: $inference_profile"
   fi
+  # Preserve ownership across an interrupted first build, whose .meta may be
+  # missing or partial. The next request can rebuild this disposable cache.
+  printf '%s\n' "$source_profile" >"$ownership"
   rebuild=0
   if [[ ! -x $inference_binary || ! -f $inference_binary.meta || $binary -nt $inference_binary ]]; then
     rebuild=1
