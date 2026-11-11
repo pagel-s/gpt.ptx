@@ -4311,6 +4311,9 @@ extern adamw_kloop_d_state
 %endmacro
 
 %macro RUN_FORWARD_ATTENTION_VALUE 2
+    ; Generation-only padding is excluded before every real forward/replay
+    ; softmax. Training sees the original scores without an extra launch.
+    call generation_mask_attention_prefix
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -12703,10 +12706,10 @@ generation_reforward:
     inc qword [kloop_init_row]
     jmp .kloop_source_init
 .kloop_source_init_done:
-    ; the untied wte starts equal to the lm_head seed (shared incbin) but diverges
-    ; after step 1 — give it its own buffer so each phase's feedback stays separate.
+    ; Preserve the selected WTE image, including a carried inference checkpoint.
+    ; Its initial default aliases the LM head, but trained untied images differ.
     cld
-    lea rsi, [lm_head_seed_in]
+    mov rsi, [wte_active_seed_ptr]
     mov rdi, [kloop_wte_seed_ptr]
     mov rcx, (LM_HEAD_WEIGHT_VALUES * 4) / 8
     rep movsq
@@ -19038,14 +19041,21 @@ load_generation_manifest:
     test bl, bl
     jz fail
 .bf16_mode_ok:
-    test bl, bl
-    jz .decode_mode_ok
+    ; Both replay and incremental decode carry the actual prompt length.
+    ; Legacy replay manifests used zero to mean a full existing window.
     mov rax, [gen_manifest_buf + 56]
     test rax, rax
-    jle fail
+    js fail
+    jnz .prompt_length_present
+    test bl, bl
+    jnz fail
+    mov rax, D24_BOUNDED_TOKEN_ROWS
+.prompt_length_present:
     cmp rax, D24_BOUNDED_TOKEN_ROWS
     jg fail
     mov [gen_prompt_len], rax
+    test bl, bl
+    jz .decode_mode_ok
     add rax, [gen_max_new]
     cmp rax, D24_BOUNDED_TOKEN_ROWS
     jg fail ; growing context is capped by the window (no ring buffer yet)
@@ -20062,6 +20072,83 @@ kloop_opt_start_mark:
 ; Shared CPU-only token-shard implementation, also tested independently.
 TOKEN_SHARDS_IMPLEMENTATION
 
+section .rodata
+%ifdef D24_BF16_ACT
+    generation_prefix_mask_name db "generation_prefix_mask_bf16", 0
+%else
+    generation_prefix_mask_name db "generation_prefix_mask_f32", 0
+%endif
+section .bss
+    align 8
+    cu_func_generation_prefix_mask resq 1
+    generation_mask_rows resq 1
+    generation_mask_heads resq 1
+    generation_mask_prefix resq 1
+section .text
+; Generation padding is excluded from real queries. Padded query rows attend
+; only themselves, keeping their softmax finite without affecting real tokens.
+generation_mask_attention_prefix:
+    cmp byte [gen_active], 0
+    je .done
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, [forward_loop_index]
+    imul r12, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov r13, [layer_forward_plan_in + r12 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov [generation_mask_rows], r13
+    mov rax, [gen_prompt_len]
+    add rax, [gen_count]
+    cmp rax, r13
+    jae .restore
+    sub r13, rax
+    mov [generation_mask_prefix], r13
+    mov rax, [layer_forward_plan_in + r12 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov [generation_mask_heads], rax
+    cmp qword [cu_func_generation_prefix_mask], 0
+    jne .function_ready
+    lea rdi, [cu_func_generation_prefix_mask]
+    mov rsi, [cu_module]
+    lea rdx, [generation_prefix_mask_name]
+    call cuda_module_get_function
+.function_ready:
+    lea rax, [d_attention_scores]
+    mov [kernel_args], rax
+    lea rax, [generation_mask_rows]
+    mov [kernel_args + 8], rax
+    lea rax, [generation_mask_heads]
+    mov [kernel_args + 16], rax
+    lea rax, [generation_mask_prefix]
+    mov [kernel_args + 24], rax
+    mov rsi, [generation_mask_rows]
+    imul rsi, rsi
+    imul rsi, [generation_mask_heads]
+    add rsi, 255
+    shr rsi, 8
+    mov rdi, [cu_func_generation_prefix_mask]
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+.restore:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+.done:
+    ret
 NATIVE_FINITE_IMPLEMENTATION
 
 %ifdef NATIVE_EMBEDDINGS
