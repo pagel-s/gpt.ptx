@@ -47298,13 +47298,12 @@ $L_mgsa64_ret:
     ret;
 }
 
-// Polynomial products of a symmetric Gram matrix remain bit-symmetric.
-// One upper 32x32 tile computes the ordered F32 product and writes both halves.
-// Only the Muon Gram-square call site may use this aligned-input entry.
-.visible .entry muon_square32_async_f32(
+// Aligned 32x32 Muon products overlap copies and preserve ordered F32 FMAs.
+// The Gram-square caller may request upper-only tiles and mirrored results.
+.visible .entry muon_product32_async_f32(
     .param .u64 A, .param .u64 B, .param .u64 C, .param .u64 Base,
     .param .u32 M, .param .u32 K, .param .u32 N,
-    .param .f32 alpha, .param .f32 beta
+    .param .f32 alpha, .param .f32 beta, .param .u32 symmetric
 )
 {
     .reg .pred %p<4>;
@@ -47321,9 +47320,12 @@ $L_mgsa64_ret:
     ld.param.u32 %r3, [N];
     ld.param.f32 %f30, [alpha];
     ld.param.f32 %f31, [beta];
+    ld.param.u32 %r31, [symmetric];
+    setp.ne.u32 %p3, %r31, 0;
     mov.u32 %r4, %ctaid.x;
     mov.u32 %r5, %ctaid.y;
     setp.gt.u32 %p2, %r5, %r4;
+    and.pred %p2, %p2, %p3;
     @%p2 ret;
     shl.b32 %r4, %r4, 5;
     shl.b32 %r5, %r5, 5;
@@ -47978,6 +47980,7 @@ $L_mps32async_store:
     fma.rn.f32 %f8, %f30, %f32, %f33;
     add.s64 %rd5, %rd3, %rd4;
     st.global.f32 [%rd5], %f8;
+    @!%p3 ret;
     setp.eq.u32 %p2, %r4, %r5;
     @%p2 ret;
     // Reuse the completed tile's shared storage to coalesce its transpose.

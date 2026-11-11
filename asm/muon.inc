@@ -22,13 +22,17 @@
     PUSH_ARG 32, %5
 %if %1 = 64 && %2 = 64 && %5 = %6 && %6 = %7 && (%5 % 32) = 0
     ; Only the Gram-square polynomial input is guaranteed symmetric.
-    LAUNCH f_matmul_symmetric32, (%7 / 32), (%5 / 32), 16, 8, 40
+    PUSH_ARG 72, 1
+    LAUNCH f_matmul_async32, (%7 / 32), (%5 / 32), 16, 8, 48
 %elif %5 = %7 && %5 >= 512 && (%5 % 64) = 0 && (%6 % 32) = 0
     LAUNCH f_matmul_square64, (%7 / 64), (%5 / 64), 16, 8, 40
 %elif %5 != %7 && %5 >= 384 && %7 >= 384 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 128) = 0
     LAUNCH f_matmul128, (%7 / 128), (%5 / 32), 16, 8, 40
 %elif %5 >= 256 && %7 >= 256 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 64) = 0
     LAUNCH f_matmul64, (%7 / 64), (%5 / 32), 16, 8, 40
+%elif (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 32) = 0
+    PUSH_ARG 72, 0
+    LAUNCH f_matmul_async32, (%7 / 32), (%5 / 32), 16, 8, 48
 %else
     LAUNCH f_matmul, ((%7 + 31) / 32), ((%5 + 31) / 32), 16, 8, 40
 %endif
