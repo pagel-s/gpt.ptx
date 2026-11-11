@@ -14122,9 +14122,9 @@ generation_reforward:
     ja .reduce_host_anchor
     lea rdi, [d_reduced_anchor]
     mov rsi, [reduce_total_bytes]
-    call cuda_mem_alloc
+    call cuda_mem_alloc_optional
     cmp qword [d_reduced_anchor], 0
-    je fail
+    je .reduce_host_anchor
     mov rdi, [d_reduced_anchor]
     xor esi, esi
     mov rdx, [reduce_total_bytes]

@@ -44,6 +44,7 @@ global cuda_ctx_create
 global cuda_module_load_data
 global cuda_module_get_function
 global cuda_mem_alloc
+global cuda_mem_alloc_optional
 global cuda_mem_host_register
 global cuda_ipc_get_mem_handle
 global cuda_ipc_open_mem_handle
@@ -504,6 +505,39 @@ cuda_func_set_attribute:
     mov rsp, rbp
     pop rbp
 %endmacro
+
+; Optional persistent caches may use ordinary recomputation on allocation
+; pressure. They bypass idle-block tracking, since they are held for the full
+; training invocation. Other CUDA failures keep the checked diagnostic path.
+cuda_mem_alloc_optional:
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    mov qword [r12], 0
+    CUDA_OPTIONAL_CALL cuMemAlloc_v2
+    test eax, eax
+    jz .done
+    cmp eax, 2                       ; CUDA_ERROR_OUT_OF_MEMORY
+    jne .checked_failure
+    call cuda_cache_release_idle
+    mov rdi, r12
+    mov rsi, r13
+    CUDA_OPTIONAL_CALL cuMemAlloc_v2
+    test eax, eax
+    jz .done
+    cmp eax, 2
+    jne .checked_failure
+    mov qword [r12], 0               ; all cache use sites retain replay fallback
+    jmp .done
+.checked_failure:
+    mov rdi, r12
+    mov rsi, r13
+    call cuda_mem_alloc_raw
+.done:
+    pop r13
+    pop r12
+    ret
 
 cuda_graph_region_begin:
     mov rax, [rdi]
