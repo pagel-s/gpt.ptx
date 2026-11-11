@@ -3523,7 +3523,7 @@ extern adamw_packed_parameter_offset
     shr esi, 6
     add edx, 63
     shr edx, 6
-    mov r9, 16
+    mov r9, 8
     jmp %%ready
 %%medium_grid:
     ; Rectangular tiles expose enough blocks for the intermediate grids.
