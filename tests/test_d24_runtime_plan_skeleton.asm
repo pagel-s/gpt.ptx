@@ -1325,12 +1325,12 @@ extern print_uint
 %endif
 %endif
 %endif
-; Small resident F32 training shapes can retain each layer's input hidden state.
-; Bound the optional cache at 64 MiB; larger workloads keep frontier replay.
+; Resident F32 training shapes can retain each layer's input hidden state.
+; Bound the optional cache at 128 MiB; newly admitted sizes reserve headroom.
 %ifdef FUSE_KLOOP
 %ifdef FUSE_RACE
 %ifndef D24_BF16_ACT
-%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (64 * 1024 * 1024))
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (128 * 1024 * 1024))
 %define FUSE_RACE_HIDDEN_CACHE 1
 %endif
 %endif
@@ -2331,6 +2331,10 @@ section .bss
     d_frontier_norm resq 1
 %ifdef FUSE_RACE_HIDDEN_CACHE
     d_forward_hidden_cache resq 1
+%if (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES) > (64 * 1024 * 1024)
+    hidden_cache_free_bytes resq 1
+    hidden_cache_total_bytes resq 1
+%endif
 %endif
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     d_attention_probs_owned resq 1
@@ -14032,6 +14036,16 @@ generation_reforward:
     jne .hidden_cache_allocation_ready
     ; Cache allocations are optional: memory pressure keeps the original
     ; prefix replay and per-layer reconstruction paths available.
+%if (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES) > (64 * 1024 * 1024)
+    ; Keep 4 GiB free before admitting a newly eligible hidden cache.
+    ; Existing <=64 MiB allocations retain their original policy.
+    lea rdi, [hidden_cache_free_bytes]
+    lea rsi, [hidden_cache_total_bytes]
+    call cuda_mem_get_info
+    mov rax, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES + 4 * 1024 * 1024 * 1024)
+    cmp [hidden_cache_free_bytes], rax
+    jb .hidden_cache_allocation_ready
+%endif
     lea rdi, [d_forward_hidden_cache]
     mov rsi, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
     call cuda_mem_alloc_optional
