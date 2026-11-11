@@ -1,171 +1,135 @@
-import torch
-import struct
-import os
+"""Deterministic, independent NumPy references for the basic PTX kernel gate.
 
-def save_tensor(t, filename):
-    with open(filename, 'wb') as f:
-        f.write(t.cpu().numpy().tobytes())
+This is validation code, never part of training or inference. References use
+float64 arithmetic, then round to the float32 file ABI consumed by the assembly
+harness; GPU implementations are checked at tolerance, not copied into this oracle.
+"""
 
-os.makedirs('tests/golden', exist_ok=True)
+import argparse
+from pathlib import Path
 
-# 1. vector copy
-N = 1024
-A = torch.randn(N, dtype=torch.float32)
-save_tensor(A, 'tests/golden/vec_copy_in.bin')
-save_tensor(A, 'tests/golden/vec_copy_out.bin')
+import numpy as np
 
-# 2. scalar multiply
-A = torch.randn(N, dtype=torch.float32)
-alpha = 2.5
-B = A * alpha
-save_tensor(A, 'tests/golden/scalar_mul_in.bin')
-save_tensor(B, 'tests/golden/scalar_mul_out.bin')
 
-# 3. rowwise add
-R, C = 32, 64
-A = torch.randn(R, C, dtype=torch.float32)
-B = torch.randn(C, dtype=torch.float32)
-C_out = A + B.unsqueeze(0)
-save_tensor(A, 'tests/golden/rowwise_add_A.bin')
-save_tensor(B, 'tests/golden/rowwise_add_B.bin')
-save_tensor(C_out, 'tests/golden/rowwise_add_C.bin')
+def softmax(values):
+    values = np.asarray(values, dtype=np.float64)
+    numerators = np.exp(values - values.max(axis=-1, keepdims=True))
+    return numerators / numerators.sum(axis=-1, keepdims=True)
 
-# 4. reduction sum (row-wise)
-A = torch.randn(R, C, dtype=torch.float32)
-B = A.sum(dim=1)
-save_tensor(A, 'tests/golden/reduce_sum_in.bin')
-save_tensor(B, 'tests/golden/reduce_sum_out.bin')
 
-# 5. naive matmul
-M, K, N_mat = 16, 32, 16
-A = torch.randn(M, K, dtype=torch.float32)
-B = torch.randn(K, N_mat, dtype=torch.float32)
-C_out = A @ B
-save_tensor(A, 'tests/golden/matmul_A.bin')
-save_tensor(B, 'tests/golden/matmul_B.bin')
-save_tensor(C_out, 'tests/golden/matmul_C.bin')
+def generate(output_dir, seed=42):
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    count = 0
 
-# 6. layernorm forward
-A = torch.randn(R, C, dtype=torch.float32)
-weight = torch.randn(C, dtype=torch.float32)
-bias = torch.randn(C, dtype=torch.float32)
-eps = 1e-5
-C_out = torch.nn.functional.layer_norm(A, (C,), weight, bias, eps)
-save_tensor(A, 'tests/golden/layernorm_in.bin')
-save_tensor(weight, 'tests/golden/layernorm_w.bin')
-save_tensor(bias, 'tests/golden/layernorm_b.bin')
-save_tensor(C_out, 'tests/golden/layernorm_out.bin')
+    def normal(*shape):
+        return rng.standard_normal(shape).astype(np.float32)
 
-# 7. softmax forward
-A = torch.randn(R, C, dtype=torch.float32)
-C_out = torch.nn.functional.softmax(A, dim=-1)
-save_tensor(A, 'tests/golden/softmax_in.bin')
-save_tensor(C_out, 'tests/golden/softmax_out.bin')
+    def save(name, values, dtype="<f4"):
+        nonlocal count
+        np.asarray(values, dtype=dtype).tofile(output_dir / f"{name}.bin")
+        count += 1
 
-# 8. GELU forward
-A = torch.randn(R, C, dtype=torch.float32)
-C_out = torch.nn.functional.gelu(A, approximate='tanh')
-save_tensor(A, 'tests/golden/gelu_in.bin')
-save_tensor(C_out, 'tests/golden/gelu_out.bin')
+    def real(values):
+        return values.astype(np.float64)
 
-# 9. residual add
-A = torch.randn(R, C, dtype=torch.float32)
-B = torch.randn(R, C, dtype=torch.float32)
-C_out = A + B
-save_tensor(A, 'tests/golden/residual_add_A.bin')
-save_tensor(B, 'tests/golden/residual_add_B.bin')
-save_tensor(C_out, 'tests/golden/residual_add_C.bin')
+    # Elementwise primitives and row reductions.
+    values = normal(1024)
+    save("vec_copy_in", values)
+    save("vec_copy_out", values)
+    values = normal(1024)
+    save("scalar_mul_in", values)
+    save("scalar_mul_out", real(values) * 2.5)
 
-print("Golden vectors generated.")
+    rows, cols = 32, 64
+    a, b = normal(rows, cols), normal(cols)
+    save("rowwise_add_A", a)
+    save("rowwise_add_B", b)
+    save("rowwise_add_C", real(a) + real(b))
+    values = normal(rows, cols)
+    save("reduce_sum_in", values)
+    save("reduce_sum_out", real(values).sum(axis=1))
 
-# 10. embeddings
-vocab_size = 50257
-max_seq_len = 1024
-seq_len = 32
-hidden_dim = 64
-w_tok = torch.randn(vocab_size, hidden_dim, dtype=torch.float32)
-w_pos = torch.randn(max_seq_len, hidden_dim, dtype=torch.float32)
-tokens = torch.randint(0, vocab_size, (seq_len,), dtype=torch.int32)
+    a, b = normal(16, 32), normal(32, 16)
+    save("matmul_A", a)
+    save("matmul_B", b)
+    save("matmul_C", real(a) @ real(b))
 
-tok_emb = w_tok[tokens.to(torch.long)] # [seq_len, hidden_dim]
-pos_emb = w_pos[:seq_len] # [seq_len, hidden_dim]
-out = tok_emb + pos_emb
+    # Population variance and affine transform define LayerNorm independently
+    # of the GPU reduction order and reciprocal-square-root implementation.
+    values, weight, bias = normal(rows, cols), normal(cols), normal(cols)
+    centered = real(values) - real(values).mean(axis=1, keepdims=True)
+    normalized = centered / np.sqrt((centered * centered).mean(axis=1, keepdims=True) + 1e-5)
+    save("layernorm_in", values)
+    save("layernorm_w", weight)
+    save("layernorm_b", bias)
+    save("layernorm_out", normalized * real(weight) + real(bias))
 
-save_tensor(w_tok, 'tests/golden/emb_w_tok.bin')
-save_tensor(w_pos, 'tests/golden/emb_w_pos.bin')
-with open('tests/golden/emb_tokens.bin', 'wb') as f:
-    f.write(tokens.numpy().tobytes())
-save_tensor(out, 'tests/golden/emb_out.bin')
+    values = normal(rows, cols)
+    save("softmax_in", values)
+    save("softmax_out", softmax(values))
+    values = normal(rows, cols)
+    x = real(values)
+    save("gelu_in", values)
+    save("gelu_out", 0.5 * x * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x + 0.044715 * x**3))))
 
-print("Golden vectors generated for embeddings.")
+    a, b = normal(rows, cols), normal(rows, cols)
+    save("residual_add_A", a)
+    save("residual_add_B", b)
+    save("residual_add_C", real(a) + real(b))
 
-# Shared-memory tiled matmul with non-multiple dimensions.
-M_tiled, K_tiled, N_tiled = 31, 19, 27
-tiled_a = torch.randn(M_tiled, K_tiled, dtype=torch.float32)
-tiled_b = torch.randn(K_tiled, N_tiled, dtype=torch.float32)
-tiled_out = tiled_a @ tiled_b
-save_tensor(tiled_a, 'tests/golden/tiled_matmul_A.bin')
-save_tensor(tiled_b, 'tests/golden/tiled_matmul_B.bin')
-save_tensor(tiled_out, 'tests/golden/tiled_matmul_out.bin')
+    vocab_size, max_seq_len, seq_len, hidden_dim = 50257, 1024, 32, 64
+    token_weights = normal(vocab_size, hidden_dim)
+    position_weights = normal(max_seq_len, hidden_dim)
+    tokens = rng.integers(0, vocab_size, seq_len, dtype=np.int32)
+    save("emb_w_tok", token_weights)
+    save("emb_w_pos", position_weights)
+    save("emb_tokens", tokens, "<i4")
+    save("emb_out", real(token_weights[tokens]) + real(position_weights[:seq_len]))
 
-gram_tall = torch.randn(31, 19, dtype=torch.float32)
-gram_wide = torch.randn(19, 31, dtype=torch.float32)
-save_tensor(gram_tall, 'tests/golden/muon_gram_tall_X.bin')
-save_tensor(gram_tall.T @ gram_tall, 'tests/golden/muon_gram_tall_out.bin')
-save_tensor(gram_wide, 'tests/golden/muon_gram_wide_X.bin')
-save_tensor(gram_wide @ gram_wide.T, 'tests/golden/muon_gram_wide_out.bin')
+    # Ragged shapes exercise partial tiles and both Gram matrix orientations.
+    a, b = normal(31, 19), normal(19, 27)
+    save("tiled_matmul_A", a)
+    save("tiled_matmul_B", b)
+    save("tiled_matmul_out", real(a) @ real(b))
+    tall, wide = normal(31, 19), normal(19, 31)
+    save("muon_gram_tall_X", tall)
+    save("muon_gram_tall_out", real(tall).T @ real(tall))
+    save("muon_gram_wide_X", wide)
+    save("muon_gram_wide_out", real(wide) @ real(wide).T)
 
-# 11. qkv_split
-seq_len = 32
-hidden_dim = 64
-num_heads = 4
-head_dim = hidden_dim // num_heads
+    # Attention is split into independently testable stages. Each stage consumes
+    # the rounded float32 fixture that the assembly harness actually uploads.
+    heads = 4
+    head_dim = hidden_dim // heads
+    qkv = normal(seq_len, 3 * hidden_dim)
+    packed = qkv.reshape(seq_len, 3, heads, head_dim)
+    q, k, v = [np.ascontiguousarray(packed[:, i].transpose(1, 0, 2)) for i in range(3)]
+    save("qkv", qkv)
+    for name, values in (("Q_out", q), ("K_out", k), ("V_out", v)):
+        save(name, values)
+    scores = (real(q) @ real(k).transpose(0, 2, 1)).astype(np.float32)
+    save("scores_out", scores)
+    masked_scores = (real(scores) / np.sqrt(head_dim)).astype(np.float32)
+    upper_rows, upper_cols = np.triu_indices(seq_len, 1)
+    masked_scores[:, upper_rows, upper_cols] = -np.inf
+    save("masked_scores_out", masked_scores)
+    probabilities = softmax(masked_scores).astype(np.float32)
+    save("attn_probs", probabilities)
+    attended = (real(probabilities) @ real(v)).astype(np.float32)
+    save("attn_out", attended)
+    save("final_out", attended.transpose(1, 0, 2).reshape(seq_len, hidden_dim))
+    print(f"Generated {count} NumPy golden fixtures in {output_dir} (seed={seed}).")
 
-qkv = torch.randn(seq_len, 3 * hidden_dim, dtype=torch.float32)
-# QKV format: [seq_len, 3, num_heads, head_dim] -> we want Q, K, V as [num_heads, seq_len, head_dim]
-qkv_reshaped = qkv.view(seq_len, 3, num_heads, head_dim)
-Q = qkv_reshaped[:, 0, :, :].permute(1, 0, 2).contiguous() # [num_heads, seq_len, head_dim]
-K = qkv_reshaped[:, 1, :, :].permute(1, 0, 2).contiguous()
-V = qkv_reshaped[:, 2, :, :].permute(1, 0, 2).contiguous()
 
-save_tensor(qkv, 'tests/golden/qkv.bin')
-save_tensor(Q, 'tests/golden/Q_out.bin')
-save_tensor(K, 'tests/golden/K_out.bin')
-save_tensor(V, 'tests/golden/V_out.bin')
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=Path("tests/golden"))
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    generate(args.output_dir, args.seed)
 
-# 12. bmm_qk_trans
-# Q @ K^T
-# Q: [num_heads, seq_len, head_dim]
-# K: [num_heads, seq_len, head_dim]
-# Out: [num_heads, seq_len, seq_len]
-scores = torch.bmm(Q, K.transpose(1, 2)).contiguous()
-save_tensor(scores, 'tests/golden/scores_out.bin')
 
-# 13. causal_mask_scale
-# scale = 1.0 / sqrt(head_dim)
-scale = 1.0 / (head_dim ** 0.5)
-scaled_scores = scores * scale
-# mask
-mask = torch.tril(torch.ones(seq_len, seq_len)).view(1, seq_len, seq_len)
-masked_scores = scaled_scores.masked_fill(mask == 0, float('-inf'))
-save_tensor(masked_scores, 'tests/golden/masked_scores_out.bin')
-
-# 14. softmax (we can just use the existing softmax on masked_scores)
-attn_probs = torch.nn.functional.softmax(masked_scores, dim=-1)
-save_tensor(attn_probs, 'tests/golden/attn_probs.bin')
-
-# 15. bmm_sv
-# Scores @ V
-# Scores: [num_heads, seq_len, seq_len]
-# V: [num_heads, seq_len, head_dim]
-# Out: [num_heads, seq_len, head_dim]
-attn_out = torch.bmm(attn_probs, V).contiguous()
-save_tensor(attn_out, 'tests/golden/attn_out.bin')
-
-# 16. transpose_out
-# Input: [num_heads, seq_len, head_dim]
-# Output: [seq_len, hidden_dim]
-final_out = attn_out.permute(1, 0, 2).reshape(seq_len, hidden_dim).contiguous()
-save_tensor(final_out, 'tests/golden/final_out.bin')
-
-print("Golden vectors generated for attention internals.")
+if __name__ == "__main__":
+    main()
