@@ -3310,10 +3310,11 @@ extern adamw_packed_parameter_offset
     mov rcx, 1
     mov r8, 16
     ; Moderate sequence rows still underfill 128x128 tiles. Keep the
-    ; asynchronous 32-column products through 512 rows; longer rows retain
-    ; the large-matrix path. Sixteen-row tiles help only the shorter grids.
+    ; asynchronous 32-column products through 512 rows. Longer matrices
+    ; also use them while their output grid remains too small for the large
+    ; tile. Sixteen-row tiles help only the shorter grids.
     cmp edx, 512
-    ja %%large
+    ja %%long
     mov r9, 8
     cmp edx, 256
     ja %%wide
@@ -3333,6 +3334,13 @@ extern adamw_packed_parameter_offset
     add edx, 15
     shr edx, 4
     jmp %%ready
+%%long:
+    mov eax, edx
+    imul rax, rsi
+    cmp rax, 1048576
+    ja %%large
+    mov r9, 8
+    jmp %%wide
 %%large:
     mov rdi, [cu_func_matmul_transb_tiled128]
     add esi, 127
