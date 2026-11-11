@@ -98,6 +98,9 @@ further evaluation.
 
 Component checks:
 
+These cover plan and parameter tools, optimizer updates, partial matrix tiles,
+attention masks and BF16 kernel arithmetic.
+
 ```bash
 bash tests/test_byte_tokens.sh
 bash build/build_test_benchmark_schedule.sh
