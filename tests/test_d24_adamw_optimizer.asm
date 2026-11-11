@@ -382,6 +382,7 @@ section .bss
     schedule_fd resq 1
     h_param resb SAMPLE_BYTES
     h_grad resb SAMPLE_BYTES
+    d_chunk_source resq 1
     h_summary resq (ADAMW_CHUNK_ROWS * SUMMARY_FIELDS)
 
 section .text
@@ -757,6 +758,10 @@ _start:
 %endif
     xor r12, r12
 .chunk_source_loop:
+    ; The default source is owned staging. Full resident mean slices may bind
+    ; directly for this chunk without changing ownership or subsequent writes.
+    mov rax, [d_ptrs + 0]
+    mov [d_chunk_source], rax
     mov qword [fail_code], 31
     cmp r12, ADAMW_CHUNK_ROWS
     jge .chunk_source_done
@@ -920,9 +925,7 @@ _start:
     test rsi, rsi
     jz .resident_wte_direct_host
     lea rsi, [rsi + rdx * 4]
-    mov rdi, [d_ptrs + 0]
-    mov rdx, [current_sample_bytes]
-    call cuda_memcpy_dtod
+    mov [d_chunk_source], rsi
     jmp .chunk_gradient_source_ready
 .resident_wte_direct_host:
 %endif
@@ -1019,9 +1022,7 @@ _start:
     test rsi, rsi
     jz .resident_ve_direct_host
     lea rsi, [rsi + rdx * 4]
-    mov rdi, [d_ptrs + 0]
-    mov rdx, [current_sample_bytes]
-    call cuda_memcpy_dtod
+    mov [d_chunk_source], rsi
     jmp .chunk_gradient_source_ready
 .resident_ve_direct_host:
 %endif
@@ -1095,9 +1096,7 @@ _start:
     test rsi, rsi
     jz .resident_lm_direct_host
     lea rsi, [rsi + rdx * 4]
-    mov rdi, [d_ptrs + 0]
-    mov rdx, [current_sample_bytes]
-    call cuda_memcpy_dtod
+    mov [d_chunk_source], rsi
     jmp .chunk_gradient_source_ready
 .resident_lm_direct_host:
 %endif
@@ -1178,7 +1177,8 @@ _start:
     jge .chunk_gradient_contributions_done
     lea rax, [d_chunk_grad]
     mov [kernel_args + 0], rax
-    SET_PTR_ARG 8, 0
+    lea rax, [d_chunk_source]
+    mov [kernel_args + 8], rax
     mov eax, [contribution_scales_in + r14 * 4]
     PUSH_ARG 16, rax
     mov rax, CONTRIBUTIONS
