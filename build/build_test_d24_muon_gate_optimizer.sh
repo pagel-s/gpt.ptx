@@ -48,11 +48,8 @@ if [ "${D24_MUON_CARRY_STATE}" = "1" ]; then
   D24_SKIP_REFERENCE_CHECKS=1
 fi
 # the runtime selects the schedule step from the full table via this step file
-./.venv/bin/python - "${D24_MUON_STEP}" <<'PY'
-import struct, sys
-from pathlib import Path
-Path("tests/benchmark_schedule/d24_muon_step_i64.bin").write_bytes(struct.pack("<q", int(sys.argv[1])))
-PY
+bash build/build_native_plan_info.sh
+./build/native_plan_info step "tests/benchmark_schedule/d24_muon_step_i64.bin" "${D24_MUON_STEP}"
 FRONTIER_PARAMETER_SOURCE="tests/benchmark_schedule/${BENCHMARK_PREFIX}_frontier_parameter_source_f32.bin"
 if [ -n "${D24_FRONTIER_SOURCE_SUFFIX}" ]; then
   FRONTIER_PARAMETER_SOURCE="tests/benchmark_schedule/${BENCHMARK_PREFIX}_frontier_parameter_source_${D24_FRONTIER_SOURCE_SUFFIX}_f32.bin"
@@ -71,45 +68,8 @@ else
   BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" ./build/build_test_d24_gradient_reduction.sh
 fi
 
-eval "$(
-  ./.venv/bin/python - "${BENCHMARK_PREFIX}" <<'PY'
-from pathlib import Path
-import sys
-
-import numpy as np
-
-prefix = sys.argv[1]
-root = Path("tests/benchmark_schedule")
-gate_path = root / f"{prefix}_muon_gate_plan_i64.bin"
-matrix_path = root / f"{prefix}_muon_matrix_plan_i64.bin"
-topology_path = root / f"{prefix}_topology_meta_i64.bin"
-for path in (gate_path, matrix_path, topology_path):
-    if not path.exists():
-        raise SystemExit(f"missing Muon build input: {path}")
-gate = np.fromfile(gate_path, dtype=np.int64).reshape(-1, 15)
-matrix = np.fromfile(matrix_path, dtype=np.int64).reshape(-1, 15)
-topology = np.fromfile(topology_path, dtype=np.int64)
-first = gate[0]
-if not np.all(gate[:, 10] == first[10]) or not np.all(gate[:, 11] == first[11]):
-    raise SystemExit(f"{prefix} gate plan has mixed gate shapes")
-if not np.all(gate[:, 12] == first[12]):
-    raise SystemExit(f"{prefix} gate plan has mixed optimizer groups")
-if not np.all(gate[:, 13] == first[13]) or not np.all(gate[:, 14] == first[14]):
-    raise SystemExit(f"{prefix} gate plan has mixed Muon orientation flags")
-large_dim = int(topology[1])
-print(f"PLAN_ROWS={gate.shape[0]}")
-print(f"GATE_DIM0={int(first[10])}")
-print(f"GATE_DIM1={int(first[11])}")
-print(f"GATE_VALUES={int(first[8])}")
-print(f"FACTOR_VALUES={int(first[9])}")
-print(f"GATE_POLAR_TALL={int(first[13])}")
-print(f"GATE_VARIANCE_TALL={int(first[14])}")
-print(f"GROUP_ID={int(first[12])}")
-print(f"LARGE_DIM={large_dim}")
-print(f"MAX_DIM={4 * large_dim}")
-print(f"MATRIX_PLAN_ROWS={matrix.shape[0]}")
-PY
-)"
+NATIVE_BUILD_VALUES=$(bash tools/native_build_info.sh muon "${BENCHMARK_PREFIX}")
+eval "${NATIVE_BUILD_VALUES}"
 
 echo "Building ${BENCHMARK_PREFIX} Muon gate optimizer test..."
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o

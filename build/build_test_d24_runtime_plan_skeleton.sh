@@ -24,6 +24,7 @@ FUSE_DEFINES=()
 # bf16 activation storage (Slice 1: MLP activation). Bare -D since the asm uses %ifdef.
 D24_BF16_ACT="${D24_BF16_ACT:-0}"
 if [ "${D24_BF16_ACT}" = "1" ]; then FUSE_DEFINES+=("-DD24_BF16_ACT"); fi
+if [ "${NATIVE_EMBEDDINGS:-0}" = "1" ]; then FUSE_DEFINES+=("-DNATIVE_EMBEDDINGS"); fi
 # Block-diagonal (same-document) attention masking for packed-sequence training. Off by default.
 # D24_SUBSEQ_LEN is the document length within the token_rows block; default (unset) = seq_len (no-op).
 D24_BLOCK_DIAG="${D24_BLOCK_DIAG:-0}"
@@ -49,14 +50,7 @@ FUSE_KLOOP="${FUSE_KLOOP:-0}"
 if [ "${FUSE_KLOOP}" = "1" ]; then
   # K-step loop: forward stages matrix params from a resident on-device frontier
   # source (checkpoint layout). Needs its byte size (max checkpoint_off + count).
-  FUSE_KLOOP_SOURCE_BYTES=$(./.venv/bin/python - "${BENCHMARK_PREFIX}" <<'PY'
-import numpy as np, sys
-from pathlib import Path
-p = Path("tests/benchmark_schedule") / f"{sys.argv[1]}_frontier_parameter_stream_i64.bin"
-s = np.fromfile(p, np.int64).reshape(-1, 11)
-print(int((s[:, 7] + s[:, 10]).max()))
-PY
-)
+  FUSE_KLOOP_SOURCE_BYTES=$(bash tools/native_build_info.sh source-bytes "${BENCHMARK_PREFIX}")
   FUSE_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_SOURCE_BYTES=${FUSE_KLOOP_SOURCE_BYTES}")
   # FUSE_KLOOP_STEPS gates the ~2.9GB reduced-grad disk emit to the FINAL step only (both the
   # kloop_skip_emit gate and the DP all-reduce re-emit). It was never forwarded to nasm, so the
@@ -198,124 +192,8 @@ else
   fi
 fi
 
-eval "$(
-  ./.venv/bin/python - "${BENCHMARK_PREFIX}" <<'PY'
-from pathlib import Path
-import sys
-
-import numpy as np
-
-sys.path.insert(0, "tools")
-from gen_benchmark_schedule import D24_MICROBATCH_PLAN_FIELDS
-from gen_benchmark_schedule import (
-    ACTIVATION_WORKSPACE_PLAN_FIELDS,
-    FORWARD_RESIDENCY_PLAN_FIELDS,
-    FRONTIER_PARAMETER_STREAM_FIELDS,
-    LAYER_FORWARD_PLAN_FIELDS,
-    LAYER_PARAM_INDEX_FIELDS,
-    PARAMETER_STAGE_PLAN_FIELDS,
-    TOPOLOGY_ROW_FIELDS,
-)
-
-prefix = sys.argv[1]
-fields = Path("tests/benchmark_schedule") / f"{prefix}_schedule_fields.txt"
-microbatch_plan = Path("tests/benchmark_schedule") / f"{prefix}_microbatch_plan_i64.bin"
-topology_rows = Path("tests/benchmark_schedule") / f"{prefix}_topology_rows_i64.bin"
-activation_rows = Path("tests/benchmark_schedule") / f"{prefix}_activation_workspace_plan_i64.bin"
-layer_param_rows = Path("tests/benchmark_schedule") / f"{prefix}_layer_param_index_i64.bin"
-layer_forward_rows = Path("tests/benchmark_schedule") / f"{prefix}_layer_forward_plan_i64.bin"
-forward_residency_rows = Path("tests/benchmark_schedule") / f"{prefix}_forward_residency_plan_i64.bin"
-parameter_stage_rows = Path("tests/benchmark_schedule") / f"{prefix}_parameter_stage_plan_i64.bin"
-frontier_parameter_stream_rows = Path("tests/benchmark_schedule") / f"{prefix}_frontier_parameter_stream_i64.bin"
-if not fields.exists():
-    raise SystemExit(f"missing schedule fields for {prefix}: {fields}")
-if not microbatch_plan.exists():
-    raise SystemExit(f"missing microbatch plan for {prefix}: {microbatch_plan}")
-if not topology_rows.exists():
-    raise SystemExit(f"missing topology rows for {prefix}: {topology_rows}")
-if not activation_rows.exists():
-    raise SystemExit(f"missing activation workspace plan for {prefix}: {activation_rows}")
-if not layer_param_rows.exists():
-    raise SystemExit(f"missing layer param index for {prefix}: {layer_param_rows}")
-if not layer_forward_rows.exists():
-    raise SystemExit(f"missing layer forward plan for {prefix}: {layer_forward_rows}")
-if not forward_residency_rows.exists():
-    raise SystemExit(f"missing forward residency plan for {prefix}: {forward_residency_rows}")
-if not parameter_stage_rows.exists():
-    raise SystemExit(f"missing parameter stage plan for {prefix}: {parameter_stage_rows}")
-if not frontier_parameter_stream_rows.exists():
-    raise SystemExit(f"missing frontier parameter stream for {prefix}: {frontier_parameter_stream_rows}")
-
-required = {
-    "D24_LAYER_COUNT": "depth",
-    "D24_BATCH_SIZE": "device_batch_size",
-    "D24_SEQ_LEN": "seq_len",
-    "D24_HIDDEN_DIM": "model_dim",
-    "D24_HEAD_DIM": "head_dim",
-    "LM_HEAD_BOUND_VOCAB": "padded_vocab_size",
-}
-wanted = set(required.values())
-values = {}
-for line in fields.read_text(encoding="utf-8").splitlines():
-    if not line or line.startswith("#") or "=" not in line:
-        continue
-    key, value = line.split("=", 1)
-    if key in wanted:
-        values[key] = int(value)
-
-for define, key in required.items():
-    if key not in values:
-        raise SystemExit(f"missing {key} in {fields}")
-    print(f"{define}={values[key]}")
-
-plan = np.fromfile(microbatch_plan, dtype=np.int64).reshape(
-    -1, len(D24_MICROBATCH_PLAN_FIELDS)
-)
-token_counts = np.unique(plan[:, 7])
-if token_counts.shape != (1,):
-    raise SystemExit(f"microbatch token counts must be uniform for {prefix}: {token_counts}")
-print(f"MICRO_TOKEN_COUNT_VALUE={int(token_counts[0])}")
-train_row_indices = np.flatnonzero(plan[:, 0] == 0)
-if train_row_indices.size == 0:
-    raise SystemExit(f"missing train microbatch rows for {prefix}")
-eligible_train_rows = train_row_indices[train_row_indices <= 31]
-if eligible_train_rows.size == 0:
-    raise SystemExit(f"missing bounded train microbatch row for {prefix}")
-print(f"MICRO_SMOKE_ROW={int(eligible_train_rows[-1])}")
-topology = np.fromfile(topology_rows, dtype=np.int64).reshape(
-    -1, len(TOPOLOGY_ROW_FIELDS)
-)
-activation = np.fromfile(activation_rows, dtype=np.int64).reshape(
-    -1, len(ACTIVATION_WORKSPACE_PLAN_FIELDS)
-)
-layer_param = np.fromfile(layer_param_rows, dtype=np.int64).reshape(
-    -1, len(LAYER_PARAM_INDEX_FIELDS)
-)
-layer_forward = np.fromfile(layer_forward_rows, dtype=np.int64).reshape(
-    -1, len(LAYER_FORWARD_PLAN_FIELDS)
-)
-forward_residency = np.fromfile(forward_residency_rows, dtype=np.int64).reshape(
-    -1, len(FORWARD_RESIDENCY_PLAN_FIELDS)
-)
-parameter_stage = np.fromfile(parameter_stage_rows, dtype=np.int64).reshape(
-    -1, len(PARAMETER_STAGE_PLAN_FIELDS)
-)
-frontier_parameter_stream = np.fromfile(
-    frontier_parameter_stream_rows, dtype=np.int64
-).reshape(-1, len(FRONTIER_PARAMETER_STREAM_FIELDS))
-print(f"TOPOLOGY_ROWS={topology.shape[0]}")
-print(f"ACTIVATION_WORKSPACE_PLAN_ROWS={activation.shape[0]}")
-print(f"LAYER_PARAM_INDEX_ROWS={layer_param.shape[0]}")
-print(f"ALL_LAYER_FORWARD_PLAN_ROWS={layer_forward.shape[0]}")
-print(f"FORWARD_RESIDENCY_ROWS={forward_residency.shape[0]}")
-print(f"PARAMETER_STAGE_PLAN_ROWS={parameter_stage.shape[0]}")
-print(f"FRONTIER_PARAMETER_STREAM_ROWS={frontier_parameter_stream.shape[0]}")
-bounded_token_rows = np.unique(layer_forward[:, LAYER_FORWARD_PLAN_FIELDS.index("token_rows")])
-if bounded_token_rows.shape != (1,):
-    raise SystemExit(f"mixed bounded token rows for {prefix}: {bounded_token_rows}")
-print(f"D24_BOUNDED_TOKEN_ROWS={int(bounded_token_rows[0])}")
-PY
-)"
+NATIVE_BUILD_VALUES=$(bash tools/native_build_info.sh runtime "${BENCHMARK_PREFIX}")
+eval "${NATIVE_BUILD_VALUES}"
 
 echo "Generating D24 microbatch corpus..."
 BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" ./.venv/bin/python tools/gen_d24_microbatch_materialization.py
@@ -344,6 +222,7 @@ nasm_retry "${RUNTIME_OBJ}" \
   -DD24_SEQ_LEN="${D24_SEQ_LEN}" \
   -DD24_HIDDEN_DIM="${D24_HIDDEN_DIM}" \
   -DD24_HEAD_DIM="${D24_HEAD_DIM}" \
+  -DD24_VOCAB_SIZE="${D24_VOCAB_SIZE}" \
   -DLM_HEAD_BOUND_VOCAB="${LM_HEAD_BOUND_VOCAB}" \
   -DTOPOLOGY_ROWS="${TOPOLOGY_ROWS}" \
   -DACTIVATION_WORKSPACE_PLAN_ROWS="${ACTIVATION_WORKSPACE_PLAN_ROWS}" \
