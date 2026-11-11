@@ -20107,7 +20107,7 @@ section .rodata
     generation_prefix_mask_name db "generation_prefix_mask_f32", 0
 %endif
 section .bss
-    align 8
+    alignb 8
     cu_func_generation_prefix_mask resq 1
     generation_mask_rows resq 1
     generation_mask_heads resq 1
