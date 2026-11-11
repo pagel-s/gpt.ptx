@@ -1525,6 +1525,7 @@ section .data
     copy_cached_slices_kernel_name db "copy_cached_activation_slices_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
     matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
+    matmul_transb_async64_reg8x8_kernel_name db "matmul_transb_async64_reg8x8_f32", 0
     matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
     weight_mirror_gen dq 1
@@ -2195,6 +2196,7 @@ section .bss
     cu_func_matmul_transb_tiled128 resq 1
     cu_func_matmul_transb_small resq 1
     cu_func_matmul_transb_async64 resq 1
+    cu_func_matmul_transb_async64_reg8x8 resq 1
     cu_func_matmul_transb_async64x32 resq 1
     cu_func_matmul_transb_small16 resq 1
     cu_func_matmul_transb_bf16 resq 1
@@ -3527,11 +3529,16 @@ extern adamw_packed_parameter_offset
     cmp rax, 262144
     jb %%medium_grid
     mov rdi, [cu_func_matmul_transb_async64]
+    mov r9, 8
+    cmp rax, 1048576
+    jb %%tile64_grid
+    mov rdi, [cu_func_matmul_transb_async64_reg8x8]
+    mov r9, 4
+%%tile64_grid:
     add esi, 63
     shr esi, 6
     add edx, 63
     shr edx, 6
-    mov r9, 8
     jmp %%ready
 %%medium_grid:
     ; Rectangular tiles expose enough blocks for the intermediate grids.
@@ -7698,6 +7705,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_async64]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_async64_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_async64_reg8x8]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_async64_reg8x8_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [cu_module]
