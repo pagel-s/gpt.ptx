@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | After five agents ms | After seventeen agents ms | Latest speedup |
+| Layers × width | Parameters | Original ms | After five agents ms | After nineteen agents ms | Latest speedup |
 |---|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.13 | 3.51× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.44 | 4.20× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.94 | 5.17× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 24.04 | 5.69× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 47.69 | 7.04× |
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.34 | 3.28× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.23 | 4.37× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.51 | 5.43× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 23.46 | 5.83× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 44.23 | 7.59× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -70,6 +70,23 @@ revision passed all five numerical gates, all 32 CPU tests and all three
 production workflows. The selected changes separately passed byte-exact
 41-step parameter and optimizer-state comparisons. All historical curves use
 batch one and context 128; batch-size and sequence-length sweeps are separate.
+
+The nineteen-agent milestone is `df67cc2`. A bounded 64 MiB activation cache
+avoids repeated block reconstruction, and warp-aligned ownership accelerates
+wide Muon products. The combined revision passed all five numerical gates,
+32 CPU tests and three production workflows. The smallest model's timing
+increased in this sweep; the other four decreased. Each point retains its
+ninety samples.
+
+Multi-step validation found that terminal FC reconstruction could retain the
+previous pass's layer-zero parameter binding. Restoring owned terminal bindings
+before backward entry corrects this. Cache and identically corrected control
+produce byte-identical complete states and gradients after 41 steps on all five
+models. Independent small-model trajectories through 41 steps pass the original
+tolerances. A fully independent large-model trajectory accumulates F32 drift
+and fails 228 elementwise checks in 26 tensor/field pairs; a final step seeded
+from the native step-40 state passes every original tolerance. The raw history
+records both results, including per-tensor failures. Tolerances are unchanged.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and
