@@ -1018,6 +1018,17 @@ extern print_uint
 ; 156-row merge stages each row back through this same 36MB scratch. Caller sets
 ; reduce_grad_ptr, reduce_dst_offset, reduce_value_count, reduce_scale_bits, reduce_divisor.
 %macro ANCHOR_STAGE_TO_HOST 0
+    ; With one microstep there are no earlier contributions to order before
+    ; the anchor. Accumulate directly into the zeroed final gradient, avoiding
+    ; a full matrix-gradient round trip through host memory. Keep the deferred
+    ; host path for multiple contributions, whose addition order is observable.
+    cmp qword [train_microstep_count], 1
+    jne %%defer_anchor
+    mov rax, [d_reduced]
+    mov [reduce_dst_base], rax
+    REDUCE_ACCUMULATE_SLICE
+    jmp %%done
+%%defer_anchor:
     mov rdi, [d_reduce_scratch]
     xor rsi, rsi
     mov rdx, [reduce_value_count]
@@ -1040,6 +1051,7 @@ extern print_uint
     mov rdx, [reduce_value_count]
     shl rdx, 2
     call cuda_memcpy_dtoh
+%%done:
 %endmacro
 %endif
 
@@ -3605,6 +3617,13 @@ extern adamw_packed_parameter_offset
     mov [reduce_dst_offset], rax
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
     mov [reduce_value_count], rax
+    mov rax, [d_reduced]
+    add rax, [reduce_dst_offset]
+    mov [reduce_dst_ptr], rax
+    ; The single contribution is already in d_reduced. Multiple microsteps
+    ; still fold their deferred anchor in last, preserving reduction order.
+    cmp qword [train_microstep_count], 1
+    je .reduce_anchor_merged
     cmp qword [train_microstep], 0
     jne %%reduce_to_device
     ANCHOR_STAGE_TO_HOST
@@ -17407,6 +17426,7 @@ backward_block_complete:
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
     REDUCE_LAUNCH_1D cu_func_accum
+.reduce_anchor_merged:
 %ifdef FUSE_KLOOP
     cmp byte [kloop_skip_emit], 0
     jne .kloop_row_no_emit
