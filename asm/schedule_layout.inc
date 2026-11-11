@@ -257,20 +257,22 @@ layout_generate:
     mov rax, [topology_meta + TOPOLOGY_META_SCALING_PARAMS * 8]
     shl rax, 1
     mov [schedule_i64 + SCHEDULE_I64_TARGET_TOKENS * 8], rax
+    mov rcx, [cfg_context]
+    imul rcx, [cfg_grad_accum]
+    mov [schedule_i64 + SCHEDULE_I64_TOTAL_BATCH_SIZE * 8], rcx
     xor edx, edx
-    div qword [cfg_context]
+    div rcx
     test rax, rax
     jz schedule_fail
     cmp rax, SCHEDULE_MAX_ITERATIONS
     ja schedule_fail
     mov [cfg_iterations], rax
     mov [schedule_i64 + SCHEDULE_I64_NUM_ITERATIONS * 8], rax
-    imul rax, [cfg_context]
+    imul rax, rcx
     mov [schedule_i64 + SCHEDULE_I64_TOTAL_TOKENS * 8], rax
-    LAYOUT_COPY schedule_i64, SCHEDULE_I64_TOTAL_BATCH_SIZE, cfg_context
     mov qword [schedule_i64 + SCHEDULE_I64_DEVICE_BATCH_SIZE * 8], 1
     mov qword [schedule_i64 + SCHEDULE_I64_WORLD_SIZE * 8], 1
-    mov qword [schedule_i64 + SCHEDULE_I64_GRAD_ACCUM_STEPS * 8], 1
+    LAYOUT_COPY schedule_i64, SCHEDULE_I64_GRAD_ACCUM_STEPS, cfg_grad_accum
     shl rax, 1
     mov [schedule_i64 + SCHEDULE_I64_EVAL_TOKENS * 8], rax
     mov qword [schedule_i64 + SCHEDULE_I64_EVAL_STEPS * 8], 2
