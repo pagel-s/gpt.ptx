@@ -1131,6 +1131,14 @@ extern print_uint
 %define PSEUDO_BASE 0x100000000
 %define PROBE_VALUES 8
 %define PROBE_BYTES (PROBE_VALUES * 4)
+; Token/target tensors contain one device microbatch. Valid short contexts
+; can hold fewer than eight values, so the startup probe must fit both slots.
+%if MICRO_TOKEN_COUNT_VALUE < PROBE_VALUES
+%define TOKEN_PROBE_VALUE_COUNT MICRO_TOKEN_COUNT_VALUE
+%else
+%define TOKEN_PROBE_VALUE_COUNT PROBE_VALUES
+%endif
+%define TOKEN_PROBE_BYTE_COUNT (TOKEN_PROBE_VALUE_COUNT * 4)
 ; The parameter probe targets the per-layer residual scalars. Small models
 ; have fewer than eight scalars, so its transfers must fit that actual tensor.
 %if D24_LAYER_COUNT < PROBE_VALUES
@@ -8865,12 +8873,12 @@ generation_reforward:
     mov r15, [activation_workspace_plan_in + ACT_TARGETS_ROW * ACTIVATION_WORKSPACE_PLAN_ROW_BYTES + ACT_WORKSPACE_SLOT * 8]
     mov rdi, [d_ptrs + r14]
     lea rsi, [probe_in]
-    mov rdx, PROBE_BYTES
+    mov rdx, TOKEN_PROBE_BYTE_COUNT
     call cuda_memcpy_htod
 
     mov rdi, [d_ptrs + r15]
     lea rsi, [probe_in]
-    mov rdx, PROBE_BYTES
+    mov rdx, TOKEN_PROBE_BYTE_COUNT
     call cuda_memcpy_htod
 
     call cuda_ctx_synchronize
@@ -8878,13 +8886,13 @@ generation_reforward:
 %ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r15]
-    mov rdx, PROBE_BYTES
+    mov rdx, TOKEN_PROBE_BYTE_COUNT
     call cuda_memcpy_dtoh
 
     xor rcx, rcx
     xor rbx, rbx
 .probe_verify_loop:
-    cmp rcx, PROBE_VALUES
+    cmp rcx, TOKEN_PROBE_VALUE_COUNT
     jge .probe_verify_done
     mov eax, [probe_out + rcx * 4]
     cmp eax, [probe_in + rcx * 4]
@@ -8895,8 +8903,8 @@ generation_reforward:
 .probe_verify_done:
     mov [summary_buf + 26 * 8], r14
     mov [summary_buf + 27 * 8], r15
-    mov qword [summary_buf + 28 * 8], PROBE_VALUES
-    mov qword [summary_buf + 29 * 8], PROBE_BYTES
+    mov qword [summary_buf + 28 * 8], TOKEN_PROBE_VALUE_COUNT
+    mov qword [summary_buf + 29 * 8], TOKEN_PROBE_BYTE_COUNT
     mov qword [summary_buf + 30 * 8], 1
     mov [summary_buf + 31 * 8], rbx
 %endif
