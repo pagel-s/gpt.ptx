@@ -13559,16 +13559,22 @@ generation_reforward:
     ; Race builds keep the 201MB running sum on device; single-microstep
     ; profiles retain the existing sample output contract.
 %ifdef FUSE_RACE_DEVICE_LM_HEAD_ACCUM
+%ifdef FUSE_KLOOP
+    jmp .lm_head_grad_accumulate_device
+%else
     cmp qword [train_microstep_count], 1
     jne .lm_head_grad_accumulate_device
+%endif
 %endif
     mov rdi, [lm_head_grad_out_ptr]
     mov rsi, [d_lm_head_grad]
     mov rdx, LM_HEAD_SAMPLE_BYTES
     call cuda_memcpy_dtoh
     WRITE_OUTPUT_PTR lm_head_weight_grad_sample_output_file, lm_head_grad_out_ptr, LM_HEAD_SAMPLE_BYTES
+%ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
     je .lm_head_grad_accumulated
+%endif
     mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rsi, [lm_head_grad_out_ptr]
     mov rcx, LM_HEAD_SAMPLE_VALUES
@@ -13630,10 +13636,13 @@ generation_reforward:
 %endif
 %if D24_INRUNTIME_REDUCE
     ; Phase 3 S1: per-pass reduction params + one-time resident accumulators.
-    ; Active only for multi-microstep accumulation (the reduced grad needs >1
-    ; contribution); single-step profiles leave d_reduced NULL and are untouched.
+    ; Fused optimizers consume d_reduced even when the entire batch is one
+    ; microstep. Its sole contribution uses the same scale/divisor (both1).
+    ; Standalone single-row fixtures retain their original sample-only contract.
+%ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
     jle .reduce_setup_done
+%endif
     mov rax, [microbatch_active_row]
     imul rax, MICRO_BATCH_ROW_BYTES
     mov rax, [microbatch_plan_in + rax + MICRO_ORDINAL * 8]
@@ -14119,8 +14128,10 @@ run_backward_transition:
     call cuda_ctx_synchronize
 
 %ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+%ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
     je .backward_transition_scalar_host_sample
+%endif
     ACCUMULATE_TRANSITION_SCALARS_DEVICE [backward_transition_predecessor]
     jmp .backward_transition_scalar_sample_done
 .backward_transition_scalar_host_sample:
@@ -16352,8 +16363,10 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+%ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
     je .frontier_backward_value_stream_host_sample
+%endif
     cmp qword [d_value_stream_accum], 0
     jne .frontier_backward_value_stream_accum_ready
     lea rdi, [d_value_stream_accum]
@@ -16680,8 +16693,10 @@ backward_block_complete:
     add rsp, 40
     call cuda_ctx_synchronize
 %ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
+%ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
     je .frontier_backward_transition_scalar_host_sample
+%endif
     ACCUMULATE_TRANSITION_SCALARS_DEVICE FORWARD_RESIDENCY_ROWS - 2
     jmp .frontier_backward_transition_scalar_sample_done
 .frontier_backward_transition_scalar_host_sample:
@@ -16894,8 +16909,10 @@ backward_block_complete:
     WRITE_OUTPUT frontier_backward_x0_output_file, probe_out, RMS_PROBE_BYTES
 %endif
     WRITE_OUTPUT frontier_backward_all_transition_scalars_output_file, backward_transition_scalar_host, BACKWARD_TRANSITION_SCALAR_BYTES
+%ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
     je .adamw_grads_accumulated
+%endif
     mov rdi, [adamw_x0_grad_accum]
     lea rsi, [probe_out]
     mov rcx, RMS_PROBE_VALUES
@@ -17058,8 +17075,10 @@ backward_block_complete:
     call print_uint
 %endif
     ; AdamW-side mean gradients over all microsteps
+%ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
     je .adamw_mean_done
+%endif
     cvtsi2ss xmm1, qword [train_microstep_count]
 %if (D24_DP_WORLD > 1) && D24_DP_ADAMW_ALLREDUCE
     ; DP: the AdamW mean must be over the GLOBAL microstep count (per-rank count * world),
@@ -17198,7 +17217,11 @@ backward_block_complete:
     cmp byte [gen_active], 0
     jne .reduce_finalize_done
     cmp qword [d_reduced], 0
+%ifdef FUSE_KLOOP
+    je fail                           ; a fused training step must reach its optimizers
+%else
     je .reduce_finalize_done
+%endif
 %ifdef FUSE_KLOOP
     ; K-loop: the ~2.9GB reduced-grad disk emit is only needed once (external
     ; consumers/verification read the final step's gradient); intermediate steps
