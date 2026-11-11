@@ -49780,3 +49780,47 @@ $L_mtr_reduce:
 $L_mtr_ret:
     ret;
 }
+
+// Balanced F32 Gram-square reduction and unchanged polynomial epilogue.
+.visible .entry muon_polynomial_reduce4_f32(
+    .param .u64 Partials, .param .u64 Gram, .param .u64 Base,
+    .param .u32 Elements, .param .f32 alpha, .param .f32 beta
+)
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<6>;
+    .reg .b64 %rd<9>;
+    .reg .f32 %f<11>;
+    ld.param.u64 %rd1, [Partials];
+    ld.param.u64 %rd2, [Gram];
+    ld.param.u32 %r1, [Elements];
+    ld.param.u64 %rd7, [Base];
+    ld.param.f32 %f7, [alpha];
+    ld.param.f32 %f8, [beta];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %tid.x;
+    mad.lo.u32 %r4, %r2, 256, %r3;
+    setp.ge.u32 %p1, %r4, %r1;
+    @%p1 bra $L_mp_reduce4_ret;
+    mul.wide.u32 %rd3, %r4, 4;
+    mul.wide.u32 %rd4, %r1, 4;
+    add.u64 %rd5, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd5];
+    add.u64 %rd5, %rd5, %rd4;
+    ld.global.f32 %f2, [%rd5];
+    add.u64 %rd5, %rd5, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    add.u64 %rd5, %rd5, %rd4;
+    ld.global.f32 %f4, [%rd5];
+    add.rn.f32 %f5, %f1, %f2;
+    add.rn.f32 %f6, %f3, %f4;
+    add.rn.f32 %f5, %f5, %f6;
+    add.u64 %rd8, %rd7, %rd3;
+    ld.global.f32 %f9, [%rd8];
+    mul.f32 %f10, %f8, %f5;
+    fma.rn.f32 %f5, %f7, %f9, %f10;
+    add.u64 %rd6, %rd2, %rd3;
+    st.global.f32 [%rd6], %f5;
+$L_mp_reduce4_ret:
+    ret;
+}

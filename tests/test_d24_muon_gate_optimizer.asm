@@ -143,6 +143,7 @@ section .data
     gram_split4_tail_name db "muon_gram_split4_symmetric32_async_f32", 0
     gram_split4_name db "muon_gram_split4_symmetric64_async_f32", 0
     gram_split4_small_name db "muon_gram_split4_symmetric32_f32", 0
+    polynomial_reduce4_name db "muon_polynomial_reduce4_f32", 0
     gram_reduce4_name db "muon_gram_reduce4_f32", 0
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
@@ -206,6 +207,7 @@ section .bss
     f_gram_split4_tail resq 1
     f_gram_split4 resq 1
     f_gram_split4_small resq 1
+    f_polynomial_reduce4 resq 1
     f_gram_reduce4 resq 1
     f_gram64 resq 1
     f_gram_tall64 resq 1
@@ -543,6 +545,7 @@ _start:
     GET_FUNC f_gram_split4_tail, gram_split4_tail_name
     GET_FUNC f_gram_split4, gram_split4_name
     GET_FUNC f_gram_split4_small, gram_split4_small_name
+    GET_FUNC f_polynomial_reduce4, polynomial_reduce4_name
     GET_FUNC f_gram_reduce4, gram_reduce4_name
     GET_FUNC f_gram64, gram64_name
     GET_FUNC f_gram_tall64, gram_tall64_name

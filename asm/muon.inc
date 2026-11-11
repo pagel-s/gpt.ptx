@@ -65,7 +65,33 @@
     LAUNCH f_gram, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), (((%8 * %7 + (1 - %8) * %6) + 31) / 32), 16, 8, 24
 %endif
 
+%if (%8 * %7 + (1 - %8) * %6) >= 128 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0
+    ; The Gram is symmetric, so G*G equals the existing split-K G*transpose(G).
+    ; Reuse the four-part scratch after the first Gram has been reduced.
+    SET_PTR_ARG 0, 64
+    SET_PTR_ARG 8, 88
+    PUSH_ARG 32, 0
+    PUSH_ARG 24, (%8 * %7 + (1 - %8) * %6)
+    PUSH_ARG 16, (%8 * %7 + (1 - %8) * %6)
+%if ((%8 * %7 + (1 - %8) * %6) % 128) != 0
+    LAUNCH f_gram_split4_tail, ((%8 * %7 + (1 - %8) * %6) / 32), (((%8 * %7 + (1 - %8) * %6) / 32) * 4), 16, 8, 24
+%elif (%8 * %7 + (1 - %8) * %6) <= 128
+    LAUNCH f_gram_split4_small, ((%8 * %7 + (1 - %8) * %6) / 32), (((%8 * %7 + (1 - %8) * %6) / 32) * 4), 16, 8, 24
+%else
+    LAUNCH f_gram_split4, ((%8 * %7 + (1 - %8) * %6) / 64), (((%8 * %7 + (1 - %8) * %6) / 64) * 4), 16, 8, 24
+%endif
+    SET_PTR_ARG 0, 88
+    SET_PTR_ARG 8, 80
+    SET_PTR_ARG 16, 64
+    PUSH_ARG 24, ((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6))
+    mov eax, %4
+    PUSH_ARG 32, rax
+    mov eax, %5
+    PUSH_ARG 40, rax
+    LAUNCH f_polynomial_reduce4, ((((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6)) + 255) / 256), 1, 256, 1, 24
+%else
     MUON_PRODUCT 64, 64, 80, 64, (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), %4, %5
+%endif
 %if %8 = 1
     MUON_PRODUCT %1, 80, %2, %1, %6, %7, %7, %3, 0x3f800000
 %else
