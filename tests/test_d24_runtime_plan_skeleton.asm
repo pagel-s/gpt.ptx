@@ -19641,10 +19641,6 @@ write_native_checkpoint_receipt:
 ; .text (own scope) so the global label does not split any local-label region.
 kloop_reenter:
     call advance_dataloader_cursor
-    ; AdamW has published new WTE rows to the host image. Re-entry skips the
-    ; initial embedding cleanup, so discard both jointly allocated mirrors.
-    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_wte
-    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_pos
 %ifdef FUSE_PROFILE
     call kloop_step_mark               ; PS = full previous-step wall (incl. the untimed optimizer)
 %endif
@@ -19658,10 +19654,6 @@ kloop_reenter:
     FREE_DEVICE_PTR d_reduced
     FREE_DEVICE_PTR_IF_ALLOCATED d_reduced_anchor
     FREE_DEVICE_PTR_IF_ALLOCATED d_reduce_scratch
-    ; Embedding replay retains these allocations across microbatches. AdamW has
-    ; updated WTE, so rebuild its device copy and paired position buffer together.
-    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_wte
-    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_pos
 %ifdef FUSE_RACE
     ; head buffers persist across passes; the optimizer just rewrote the
     ; lm-head weights, so drop the device copy to force a fresh upload
