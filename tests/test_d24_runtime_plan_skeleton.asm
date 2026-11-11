@@ -2,6 +2,7 @@
 %include "cuda.inc"
 %include "token_shards.inc"
 %include "native_finite.inc"
+%include "token_embedding_scatter.inc"
 
 extern sys_exit
 extern cuda_report_launches
@@ -942,7 +943,9 @@ extern print_uint
 %if D24_INRUNTIME_REDUCE
 %ifdef FUSE_RACE
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
+%ifndef NATIVE_EMBEDDINGS
 %define FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM 1
+%endif
 %define FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM 1
 %endif
 %endif
@@ -1093,6 +1096,17 @@ extern print_uint
 %define LAYER_TILE_VALUES 144
 %define LAYER_TILE_BYTES (LAYER_TILE_VALUES * 4)
 %define RMS_PROBE_VALUES (D24_BOUNDED_TOKEN_ROWS * D24_HIDDEN_DIM)
+%ifdef NATIVE_EMBEDDINGS
+%ifndef D24_VOCAB_SIZE
+%error NATIVE_EMBEDDINGS requires the actual D24_VOCAB_SIZE
+%endif
+%define ADAMW_X0_ACCUM_VALUES (D24_VOCAB_SIZE * D24_HIDDEN_DIM)
+%else
+%define ADAMW_X0_ACCUM_VALUES RMS_PROBE_VALUES
+%endif
+%define ADAMW_X0_ACCUM_BYTES (ADAMW_X0_ACCUM_VALUES * 4)
+%define ADAMW_VE_ACCUM_VALUES (FORWARD_RESIDENCY_ROWS * ADAMW_X0_ACCUM_VALUES)
+%define ADAMW_VE_ACCUM_BYTES (ADAMW_VE_ACCUM_VALUES * 4)
 %define RMS_PROBE_BYTES (RMS_PROBE_VALUES * 4)
 ; weight-gradient samples are the first probe-sized slice of the gradient
 ; tensor, so they cap at the tensor itself once token rows exceed the
@@ -1928,6 +1942,10 @@ section .bss
     gen_window_buf resd D24_BOUNDED_TOKEN_ROWS + 1
     ve_table_fd resq 1
     ve_active resb 1
+%ifdef NATIVE_EMBEDDINGS
+    global ve_table_fd
+    global ve_active
+%endif
     ve_lookup_rows resq 1
     ve_lookup_buf resq D24_LAYER_COUNT * VE_LOOKUP_FIELDS
     fd resq 1
@@ -6263,8 +6281,8 @@ _start:
     ; .bss 2GB diet: the large host mirrors live in anonymous mmaps (zero-filled
     ; like bss) so wide token-row profiles stay under the R_X86_64_32S limit.
     MMAP_HOST_BUF value_stream_carried_seed_ptr, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
-    MMAP_HOST_BUF adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES * 4)
-    MMAP_HOST_BUF adamw_x0_grad_accum, (RMS_PROBE_VALUES * 4)
+    MMAP_HOST_BUF adamw_value_stream_accum_ptr, ADAMW_VE_ACCUM_BYTES
+    MMAP_HOST_BUF adamw_x0_grad_accum, ADAMW_X0_ACCUM_BYTES
     MMAP_HOST_BUF microbatch_frontier_seed_host, (RMS_PROBE_VALUES * 4)
     MMAP_HOST_BUF adamw_lm_head_grad_accum_ptr, (LM_HEAD_SAMPLE_VALUES * 4)
     MMAP_HOST_BUF lm_head_logit_out_ptr, (LM_HEAD_LOGIT_VALUES * 4)
@@ -6290,6 +6308,23 @@ _start:
     mov byte [lean_mode], 1
 .lean_marker_absent:
     call load_runtime_manifest
+%ifdef NATIVE_EMBEDDINGS
+    ; Native model state must include the initial/full checkpoint parameter
+    ; image and a real value-table lookup plan, before any numerical work.
+    cmp byte [ve_active], 1
+    jne fail
+    cmp qword [ve_table_fd], 0
+    jl fail
+    cmp qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8], D24_HIDDEN_DIM
+    jne fail
+    mov rax, [value_stream_in + VALUE_STREAM_SOURCE_VALUES * 8]
+    xor edx, edx
+    div qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8]
+    test rdx, rdx
+    jnz fail
+    cmp rax, D24_VOCAB_SIZE
+    jne fail
+%endif
     call load_dataloader_manifest
     call load_generation_manifest
 %ifdef FUSE_KLOOP
@@ -13419,13 +13454,13 @@ generation_reforward:
 %else
     call compute_ce_loss
 %endif
-    WRITE_OUTPUT_KEEP ce_loss_output_file, ce_loss_record, CE_LOSS_RECORD_BYTES
-    jmp .train_loss_committed
-
     mov eax, [ce_loss_record + 24]
     call native_f32_loss_bits
     test eax, eax
     jnz fail
+    WRITE_OUTPUT_KEEP ce_loss_output_file, ce_loss_record, CE_LOSS_RECORD_BYTES
+    jmp .train_loss_committed
+
     ; validation replay: one held-out window per re-entry. Commit this
     ; window's logits (indexed) and accumulate its CE, then advance to the
     ; next val-split row; after the last window commit the mean CE, restore
@@ -13438,13 +13473,13 @@ generation_reforward:
     mov [val_logits_win_digit], al
     WRITE_OUTPUT_PTR val_logits_win_path, lm_head_logit_out_ptr, LM_HEAD_LOGIT_BYTES
     call compute_ce_loss
-    movss xmm0, [val_ce_sum]
-    addss xmm0, [ce_loss_record + 24]
-    movss [val_ce_sum], xmm0
     mov eax, [ce_loss_record + 24]
     call native_f32_loss_bits
     test eax, eax
     jnz fail
+    movss xmm0, [val_ce_sum]
+    addss xmm0, [ce_loss_record + 24]
+    movss [val_ce_sum], xmm0
     inc qword [val_window_index]
     mov rcx, [val_row_cursor]
     inc rcx
@@ -13469,14 +13504,14 @@ generation_reforward:
     cvtsi2ss xmm1, qword [val_window_index]
     divss xmm0, xmm1
     movss [ce_loss_record + 24], xmm0
-    mov rax, [ce_loss_magic_ref]
-    mov [ce_loss_record], rax
-    mov qword [ce_loss_record + 8], 1
     ; Validation means must remain finite too, including their accumulation.
     mov eax, [ce_loss_record + 24]
     call native_f32_loss_bits
     test eax, eax
     jnz fail
+    mov rax, [ce_loss_magic_ref]
+    mov [ce_loss_record], rax
+    mov qword [ce_loss_record + 8], 1
     mov rax, [lm_head_token_rows]
     imul rax, [val_window_index]
     mov [ce_loss_record + 16], rax
@@ -16950,8 +16985,18 @@ backward_block_complete:
 %endif
     mov rdi, [adamw_x0_grad_accum]
     lea rsi, [probe_out]
+%ifdef NATIVE_EMBEDDINGS
+    lea rdx, [gen_window_buf]
+    mov rcx, D24_BOUNDED_TOKEN_ROWS
+    mov r8, D24_HIDDEN_DIM
+    mov r9, D24_VOCAB_SIZE
+    call token_embedding_scatter
+    test eax, eax
+    jnz fail
+%else
     mov rcx, RMS_PROBE_VALUES
     call adamw_grad_accumulate
+%endif
 %ifndef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     lea rdi, [adamw_transition_scalar_accum]
     lea rsi, [backward_transition_scalar_host]
@@ -16959,10 +17004,14 @@ backward_block_complete:
     call adamw_grad_accumulate
 %endif
 %ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+%ifdef NATIVE_EMBEDDINGS
+    call native_scatter_value_embedding_gradients
+%else
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rsi, [backward_all_value_stream_samples_ptr]
     mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
     call adamw_grad_accumulate
+%endif
 %endif
 .adamw_grads_accumulated:
 %ifndef FUSE_RACE
@@ -17091,14 +17140,14 @@ backward_block_complete:
     cvtsi2ss xmm1, qword [train_microstep_count]
     divss xmm0, xmm1
     movss [ce_loss_record + 24], xmm0
-    mov rax, [ce_loss_magic_ref]
-    mov [ce_loss_record], rax
-    mov qword [ce_loss_record + 8], 1
     ; Numeric failure must not reach optimizers, cursor commit, or receipt.
     mov eax, [ce_loss_record + 24]
     call native_f32_loss_bits
     test eax, eax
     jnz fail
+    mov rax, [ce_loss_magic_ref]
+    mov [ce_loss_record], rax
+    mov qword [ce_loss_record + 8], 1
     mov rax, [lm_head_token_rows]
     imul rax, [train_microstep_count]
     mov [ce_loss_record + 16], rax
@@ -17111,13 +17160,13 @@ backward_block_complete:
     call sys_print
     movss xmm0, [ce_loss_record + 24]
     mulss xmm0, [kloop_loss_scale]
-    cvttss2si rdi, xmm0
-    call print_uint
-%endif
     movd eax, xmm0
     call native_f32_trace_bits
     test eax, eax
     jnz fail
+    cvttss2si rdi, xmm0
+    call print_uint
+%endif
     ; AdamW-side mean gradients over all microsteps
 %ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
@@ -17139,7 +17188,7 @@ backward_block_complete:
 %endif
     movaps xmm1, xmm0
     mov rdi, [adamw_x0_grad_accum]
-    mov rcx, RMS_PROBE_VALUES
+    mov rcx, ADAMW_X0_ACCUM_VALUES
     call adamw_grad_scale
 %ifndef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     lea rdi, [adamw_transition_scalar_accum]
@@ -17166,7 +17215,7 @@ backward_block_complete:
 %endif
 %ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     mov rdi, [adamw_value_stream_accum_ptr]
-    mov rcx, FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES
+    mov rcx, ADAMW_VE_ACCUM_VALUES
     call adamw_grad_scale
 %endif
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
@@ -17219,7 +17268,7 @@ backward_block_complete:
     DP_MARK 'M'
     DP_MARK '1'
     mov rdi, [adamw_x0_grad_accum]
-    mov rsi, RMS_PROBE_BYTES
+    mov rsi, ADAMW_X0_ACCUM_BYTES
     call dp_host_allreduce
     DP_MARK '2'
     lea rdi, [adamw_transition_scalar_accum]
@@ -17227,7 +17276,7 @@ backward_block_complete:
     call dp_host_allreduce
     DP_MARK '3'
     mov rdi, [adamw_value_stream_accum_ptr]
-    mov rsi, FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES
+    mov rsi, ADAMW_VE_ACCUM_BYTES
     call dp_host_allreduce
     DP_MARK '4'
     mov rdi, [adamw_lm_head_grad_accum_ptr]
@@ -17243,9 +17292,9 @@ backward_block_complete:
     cmp rax, FUSE_KLOOP_STEPS
     jl .adamw_mean_done
 %endif
-    WRITE_OUTPUT_KEEP_PTR backward_x0_mean_output_file, adamw_x0_grad_accum, RMS_PROBE_BYTES
+    WRITE_OUTPUT_KEEP_PTR backward_x0_mean_output_file, adamw_x0_grad_accum, ADAMW_X0_ACCUM_BYTES
     WRITE_OUTPUT_KEEP transition_scalars_mean_output_file, adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_BYTES
-    WRITE_OUTPUT_KEEP_PTR value_stream_samples_mean_output_file, adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+    WRITE_OUTPUT_KEEP_PTR value_stream_samples_mean_output_file, adamw_value_stream_accum_ptr, ADAMW_VE_ACCUM_BYTES
     WRITE_OUTPUT_KEEP_PTR lm_head_grad_mean_output_file, adamw_lm_head_grad_accum_ptr, LM_HEAD_SAMPLE_BYTES
 .adamw_mean_done:
 .accum_mean_done:
@@ -18878,6 +18927,24 @@ gather_value_embedding_rows:
     jmp .token_loop
 .layer_gathered:
     mov [value_stream_seed_layer_table + r14 * 8], r15
+%ifdef FUSE_RACE
+    ; Race forwards read the resident table, not this host pointer. Refresh it
+    ; for the first native training step and every checkpoint-backed replay.
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, r14
+    imul rdi, layer3_value_stream_seed_in_size
+    add rdi, [d_value_stream_seed_table]
+    mov rsi, r15
+    mov rdx, layer3_value_stream_seed_in_size
+    call cuda_memcpy_htod
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+%endif
     ; the layer3 value-residual reference path reads its fixture buffer
     ; directly, so keep it coherent with the gathered rows
     cmp r14, [layer3_value_residual_in + VR_LAYER_IDX * 8]
@@ -19037,6 +19104,14 @@ gen_uniform:
 ; called after each LM head pass in generation mode; returns rax = 0 to
 ; replay the forward with the slid window, rax = 1 when generation is done
 generation_step:
+    ; Replay and decode share this final-row sampler. Check BEFORE argmax/top-k
+    ; comparisons can silently choose a token from NaN/Inf model outputs.
+    mov rdi, [lm_head_logit_out_ptr]
+    add rdi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
+    mov rsi, LM_HEAD_BOUND_VOCAB
+    call native_f32_logits
+    test eax, eax
+    jnz fail
     mov rsi, [lm_head_logit_out_ptr]
     add rsi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
     ; top-k selection by repeated masked argmax over the real vocab; slot 0
@@ -19047,14 +19122,6 @@ generation_step:
     jge .topk_done
     mov rax, -1
     xor rcx, rcx
-    ; Replay and decode share this final-row sampler. Check BEFORE argmax/top-k
-    ; comparisons can silently choose a token from NaN/Inf model outputs.
-    mov rdi, [lm_head_logit_out_ptr]
-    add rdi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
-    mov rsi, LM_HEAD_BOUND_VOCAB
-    call native_f32_logits
-    test eax, eax
-    jnz fail
 .topk_scan_loop:
     cmp rcx, [gen_argmax_vocab]
     jge .topk_scan_done
@@ -19650,7 +19717,7 @@ kloop_reenter:
     ; reported per-step CE is the running total -> K x inflation, e.g. 2x at step 1)
     mov dword [train_ce_loss_sum], 0
     mov byte [accum_summary_saved], 0
-    ZERO_ADAMW_ACCUM_PTR adamw_x0_grad_accum, RMS_PROBE_VALUES
+    ZERO_ADAMW_ACCUM_PTR adamw_x0_grad_accum, ADAMW_X0_ACCUM_VALUES
     ZERO_ADAMW_ACCUM adamw_transition_scalar_accum, BACKWARD_TRANSITION_SCALAR_VALUES
 %ifdef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     cmp qword [d_transition_scalar_accum], 0
@@ -19661,7 +19728,7 @@ kloop_reenter:
     call cuda_mem_set_d8
 .kloop_transition_scalar_accum_reset_done:
 %endif
-    ZERO_ADAMW_ACCUM_PTR adamw_value_stream_accum_ptr, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_VALUES)
+    ZERO_ADAMW_ACCUM_PTR adamw_value_stream_accum_ptr, ADAMW_VE_ACCUM_VALUES
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     cmp qword [d_value_stream_accum], 0
     je .kloop_value_stream_accum_reset_done
@@ -19963,7 +20030,6 @@ kloop_step_mark:
     mov rdx, rdi
     sub rdx, rsi
     mov rdi, 1
-NATIVE_FINITE_IMPLEMENTATION
     call sys_write
 .kls_done:
     ret
@@ -19995,3 +20061,39 @@ kloop_opt_start_mark:
 
 ; Shared CPU-only token-shard implementation, also tested independently.
 TOKEN_SHARDS_IMPLEMENTATION
+
+NATIVE_FINITE_IMPLEMENTATION
+
+%ifdef NATIVE_EMBEDDINGS
+; Convert the real per-token VE gradients into dense tables. Only layers which
+; own a value-embedding table contribute; the remaining dense layer slots stay0.
+native_scatter_value_embedding_gradients:
+    push r12
+    xor r12d, r12d
+.layer:
+    cmp r12, FORWARD_RESIDENCY_ROWS
+    jae .done
+    imul rax, r12, LAYER_FORWARD_PLAN_ROW_BYTES
+    cmp qword [layer_forward_plan_in + rax + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
+    je .next
+    cmp [layer_forward_plan_in + rax + FORWARD_PLAN_LAYER_IDX * 8], r12
+    jne fail
+    imul rdi, r12, ADAMW_X0_ACCUM_BYTES
+    add rdi, [adamw_value_stream_accum_ptr]
+    imul rsi, r12, RMS_PROBE_BYTES
+    add rsi, [backward_all_value_stream_samples_ptr]
+    lea rdx, [gen_window_buf]
+    mov rcx, D24_BOUNDED_TOKEN_ROWS
+    mov r8, D24_HIDDEN_DIM
+    mov r9, D24_VOCAB_SIZE
+    call token_embedding_scatter
+    test eax, eax
+    jnz fail
+.next:
+    inc r12
+    jmp .layer
+.done:
+    pop r12
+    ret
+%endif
+TOKEN_EMBEDDING_SCATTER_IMPLEMENTATION
