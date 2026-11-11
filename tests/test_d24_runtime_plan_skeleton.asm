@@ -1539,6 +1539,7 @@ section .data
     matmul_transb_mma_tiled_f32both_kernel_name db "matmul_transb_mma_tiled_f32both", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64", 0
+    matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32", 0
     matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16", 0
     matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
@@ -2206,6 +2207,7 @@ section .bss
     cu_func_matmul_transb_mma_tiled_f32both resq 1
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a_tile64 resq 1
+    cu_func_matmul_transb_backward_a_reg32 resq 1
     cu_func_matmul_transb_backward_a_tile16 resq 1
     cu_func_matmul_transb_backward_a_tile32 resq 1
     cu_func_matmul_transb_backward_a resq 1
@@ -4206,7 +4208,7 @@ extern adamw_packed_parameter_offset
 
 ; Select enough independent backward tiles for short-context matrix products.
 ; Inputs are canonical M/K/N; an optional frontier stage enables fused reduction.
-; Backward-b also returns the selected block height in r9 (16 or 8).
+; Both gradient directions return the selected block height in r9 (16 or 8).
 %macro SELECT_BACKWARD_F32_TILE 1-2 -1
 %ifdef FUSE_RACE_BACKWARD_REDUCE
 %ifidni %1, b
@@ -4215,9 +4217,7 @@ extern adamw_packed_parameter_offset
 %endif
 %endif
 %endif
-%ifidni %1, b
     mov r9, 16
-%endif
     mov rax, [kernel_args + 4 * 8]
     mov esi, [rax]
 %ifidni %1, a
@@ -4299,6 +4299,23 @@ extern adamw_packed_parameter_offset
     mov r9, 8
 %%long_ready:
 %endif
+; Larger input-gradient outputs reuse eight rows per thread on aligned matrices.
+; A separate entry leaves the original partial-dimension and short kernels intact.
+%ifidni %1, a
+    cmp rdi, [cu_func_matmul_transb_backward_a_tile64]
+    jne %%reg32_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 63
+    jnz %%reg32_ready
+    mov rax, [kernel_args + 5 * 8]
+    cmp dword [rax], 0
+    je %%reg32_ready
+    test dword [rax], 31
+    jnz %%reg32_ready
+    mov rdi, [cu_func_matmul_transb_backward_a_reg32]
+    mov r9, 8
+%%reg32_ready:
+%endif
 %endmacro
 
 %macro RUN_BACKWARD_PROJECTION 8
@@ -4375,7 +4392,6 @@ extern adamw_packed_parameter_offset
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -7782,6 +7798,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_backward_a_tile64]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_a_tile64_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_reg32]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_reg32_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_a_tile16]
     mov rsi, [cu_module]
@@ -14683,7 +14703,6 @@ generation_reforward:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15572,7 +15591,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15900,7 +15918,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -16444,7 +16461,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
