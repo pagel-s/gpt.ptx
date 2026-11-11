@@ -1,0 +1,99 @@
+"""CPU-only protocol tests for the Python-free manifest executable.
+
+Build first: bash build/build_native_manifest.sh
+Run: python -m unittest discover -s tests -p test_native_manifest.py
+"""
+
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = Path(os.environ.get("NATIVE_MANIFEST_BIN", ROOT / "build/native_manifest"))
+
+
+class NativeManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="native-manifest-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.output = self.root / "manifest.bin"
+
+    def run_writer(self, *args, ok=True):
+        result = subprocess.run(
+            [str(BIN), *map(str, args)], capture_output=True, check=False
+        )
+        self.assertEqual(result.returncode == 0, ok, result.stderr.decode())
+        return result
+
+    def shard(self, name, tokens):
+        path = self.root / name
+        path.write_bytes(struct.pack(f"<{len(tokens)}i", *tokens))
+        return path
+
+    def test_multi_shard_manifest_is_exact_existing_abi(self):
+        # Cross the native reader's 64KiB chunk boundary as well as shard paths.
+        paths = [self.shard("a.i32", [i % 256 for i in range(17000)]),
+                 self.shard("b.i32", [255, 1, 0])]
+        self.run_writer("dataloader", self.output, 256, 32, 64, 17, *paths)
+        expected = b"D24DLMF2" + struct.pack("<5q", 256, 32, 64, 17, 2)
+        expected += b"".join(str(p).encode().ljust(256, b"\0") for p in paths)
+        expected += bytes(14 * 256)
+        self.assertEqual(self.output.read_bytes(), expected)
+
+    def test_invalid_shards_do_not_overwrite_output(self):
+        self.output.write_bytes(b"existing manifest")
+        invalid = [self.shard("negative.i32", [-1]),
+                   self.shard("outside.i32", [256]),
+                   self.shard("empty.i32", [])]
+        unaligned = self.root / "unaligned.i32"
+        unaligned.write_bytes(b"abc")
+        for path in [*invalid, unaligned, self.root / "missing.i32"]:
+            with self.subTest(path=path):
+                self.run_writer("dataloader", self.output, 256, 1, 1, 0, path, ok=False)
+                self.assertEqual(self.output.read_bytes(), b"existing manifest")
+
+    def test_numeric_validation_and_window_bounds(self):
+        path = self.shard("tokens.i32", [1, 2])
+        for cursor in ["-1", "+1", "1x", "", "9223372036854775808", "99999999999999999999999"]:
+            with self.subTest(cursor=cursor):
+                self.run_writer("dataloader", self.output, 256, 1, 1, cursor, path, ok=False)
+        self.run_writer("dataloader", self.output, 256, 3, 1, 0, path, ok=False)
+        self.assertFalse(self.output.exists())
+
+    def test_runtime_manifest_supports_different_depth_and_ordered_paths(self):
+        entries = ["frontier.bin", "params.bin", "", "head.bin"]
+        self.run_writer("runtime", self.output, 12, *entries)
+        expected = b"D24RTMF1" + struct.pack("<q", 21)
+        expected += b"".join(s.encode().ljust(256, b"\0") for s in entries)
+        expected += bytes((21 - len(entries)) * 256)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.run_writer("runtime", self.output, 4, "x" * 256, ok=False)
+        self.run_writer("runtime", self.output, 0, ok=False)
+        self.run_writer("runtime", self.output, 257, ok=False)
+
+    def test_generation_manifest_greedy_and_sampling(self):
+        self.run_writer("generation", self.output, 2, 256, 10, 1000, 42, 2, 3, 8)
+        expected = b"D24GENM3" + struct.pack("<7q", 2, 256, 1, 0x3F800000, 42, 2, 3)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.run_writer("generation", self.output, 4, 50257, 32, 750, 12, 7, 10, 32)
+        expected = b"D24GENM3" + struct.pack("<7q", 4, 50257, 32, 0x3F400000, 12, 7, 10)
+        self.assertEqual(self.output.read_bytes(), expected)
+
+    def test_generation_rejects_incompatible_context_and_flags(self):
+        for max_new, top_k, temp, flags, prompt, rows in [
+            (2, 1, 1000, 2, 7, 8), (2, 1, 1000, 4, 3, 8),
+            (2, 65, 1000, 1, 3, 8), (2, 1, 0, 1, 3, 8),
+            (2, 1, 1000, 8, 3, 8), (2, 1, 1000, 2, 0, 8),
+        ]:
+            self.run_writer("generation", self.output, max_new, 256, top_k,
+                            temp, 42, flags, prompt, rows, ok=False)
+        self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
