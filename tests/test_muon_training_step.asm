@@ -26,8 +26,8 @@ section .data
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
     gram_name db "muon_gram32_f32", 0
-    gram64_name db "matmul_transb_tiled64", 0
-    gram_tall64_name db "matmul_transb_backward_b_tiled64", 0
+    gram64_name db "muon_gram_wide64_f32", 0
+    gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
     matmul64_name db "muon_product64_f32", 0
     combine_name db "muon_polar_combine_f32", 0
