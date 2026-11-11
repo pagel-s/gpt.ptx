@@ -38,6 +38,7 @@ section .data
     ptx_src incbin "ptx/kernels.ptx"
     db 0
     naive_name db "matmul_transb", 0
+    small16_name db "matmul_transb_small16_f32", 0
     small_name db "matmul_transb_small_f32", 0
     t128_name db "matmul_transb_tiled128", 0
     a_in incbin "tests/golden/mtb64_A.bin"
@@ -149,7 +150,7 @@ _start:
     call cuda_mem_alloc
 
     mov dword [p_m], MM
-    mov dword [p_k], KK
+    mov dword [p_k], 64
     mov dword [p_n], NN
     lea rax, [d_a]
     mov [kernel_args + 0 * 8], rax
@@ -164,6 +165,7 @@ _start:
     lea rax, [p_n]
     mov [kernel_args + 5 * 8], rax
 
+validate_shape:
     mov qword [block_y], 16
     BIND naive_name
     LAUNCH (NN + 15) / 16, (MM + 15) / 16
@@ -171,13 +173,20 @@ _start:
 
     mov qword [block_y], 8
     BIND small_name
-    LAUNCH (NN + 31) / 32, (MM + 15) / 16
+    LAUNCH (NN + 31) / 32, (MM + 31) / 32
     FETCH h_out
     mov rcx, C_BYTES / 4
     call compare
     lea rdi, [msg_small_ok]
     mov rsi, msg_small_ok_len
     call sys_print
+
+    mov qword [block_y], 8
+    BIND small16_name
+    LAUNCH (NN + 31) / 32, (MM + 15) / 16
+    FETCH h_out
+    mov rcx, C_BYTES / 4
+    call compare
 
     mov qword [block_y], 16
     BIND t128_name
@@ -189,6 +198,11 @@ _start:
     mov rsi, msg_t128_ok_len
     call sys_print
 
+    cmp dword [p_k], KK
+    je .validated
+    mov dword [p_k], KK
+    jmp validate_shape
+.validated:
     mov rdi, [d_a]
     call cuda_mem_free
     mov rdi, [d_b]
@@ -213,7 +227,7 @@ _start:
     mov qword [block_y], 16
     BIND naive_name
     mov r14, (BN + 15) / 16
-    mov r15, (BM + 15) / 16
+    mov r15, (BM + 31) / 32
     call bench_kernel
     lea rdi, [msg_naive]
     mov rsi, msg_naive_len

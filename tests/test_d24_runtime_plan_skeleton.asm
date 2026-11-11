@@ -1253,6 +1253,7 @@ section .data
     value_residual_backward_stream_kernel_name db "value_residual_backward_stream_f32", 0
     matmul_transb_kernel_name db "matmul_transb", 0
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
+    matmul_transb_small16_kernel_name db "matmul_transb_small16_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
     weight_mirror_gen dq 1
@@ -2062,6 +2063,7 @@ section .bss
     cu_func_matmul_transb_tiled64 resq 1
     cu_func_matmul_transb_tiled128 resq 1
     cu_func_matmul_transb_small resq 1
+    cu_func_matmul_transb_small16 resq 1
     cu_func_matmul_transb_bf16 resq 1
     cu_func_matmul_transb_mma resq 1
     cu_func_matmul_transb_mma_tiled resq 1
@@ -3115,12 +3117,21 @@ extern adamw_packed_parameter_offset
     mov r8, 16
     cmp edx, 128
     ja %%large
+    mov r9, 8
+    cmp esi, 256
+    jbe %%narrow
     mov rdi, [cu_func_matmul_transb_small]
+    add esi, 31
+    shr esi, 5
+    add edx, 31
+    shr edx, 5
+    jmp %%ready
+%%narrow:
+    mov rdi, [cu_func_matmul_transb_small16]
     add esi, 31
     shr esi, 5
     add edx, 15
     shr edx, 4
-    mov r9, 8
     jmp %%ready
 %%large:
     mov rdi, [cu_func_matmul_transb_tiled128]
@@ -6844,6 +6855,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_tiled64]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_tiled64_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_small16]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_small16_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_small]
     mov rsi, [cu_module]
