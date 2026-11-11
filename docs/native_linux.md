@@ -167,9 +167,9 @@ execution use no Python with either setting.
 
 ## Recorded workflow verification
 
-The complete workflow gate passed on native Linux/RTX 4080 on 2026-11-11, native
-compiler/frontend revision `589fc9c`. The retained run directory was
-`/tmp/baremetalchat-native-verify.Bbkfl9/report`.
+The complete workflow gate passed on native Linux/RTX 4080 on 2026-11-11 at
+revision `8ec36f0`. The retained run directory was
+`/tmp/baremetalchat-native-verify.CNtLTo/report`.
 
 | Model | Parameters | Actual tokens/step | Real steps | Max independent logit error |
 |---|---:|---:|---:|---:|
@@ -179,17 +179,11 @@ compiler/frontend revision `589fc9c`. The retained run directory was
 
 The run checked full checkpoint finiteness and exact extents, token-indexed
 WTE/value-embedding moments, cursor wrap, completion receipts, native promotion,
-decode/replay agreement and preserved training state during generation. Both
+decode/replay agreement and preserved training state during generation. All three
 models' preparation and runtime traces contained no Python execution; `.venv`
-remained absent until the independent post-run oracles. Whole-network derivative verification remains
-a separate check below; a three-step run is not a convergence result.
-
-The custom geometry was checked in a separate native Linux/RTX 4080 run retained
-at `/tmp/baremetalchat-native-verify.qatKmu/report`. Native preparation, K=3
-training, promotion and both generation engines passed with no Python execution
-or visible `.venv`; the independent oracle ran afterward. Decode/replay maximum
-logit difference was `3e-7`. The table's custom error is against that independent
-inference reference.
+remained absent until the independent post-run oracles. The maximum decode/replay
+logit difference was `3e-7`. Whole-network derivative verification remains a
+separate check below; a three-step run is not a convergence result.
 
 A separate small-model run completed 64 steps on four repetitions of
 `baremetal chat.\n`. Mean training CE fell from `5.535273` to `3.790226` (31.53%).

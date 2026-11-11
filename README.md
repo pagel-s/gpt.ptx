@@ -109,16 +109,16 @@ token-indexed embedding moments. Reports are retained; successful exit is the
 acceptance result.
 
 The complete workflow gate passed on native Linux with an RTX 4080 on 2026-11-11
-(native compiler/frontend revision `589fc9c`). Both sizes prepared their models,
+(revision `8ec36f0`). All three geometries prepared their models,
 completed three real steps, promoted checkpoints and generated four tokens
 through decode/replay with no Python preparation/runtime execution. Maximum
-independent inference-logit errors were `1.64e-7` (small) and `7.15e-7` (medium).
-The additional 8-layer custom run passed the same native workflow and independent
-inference checks, with maximum logit error `1.79e-6`.
+independent inference-logit errors were `1.64e-7` (small), `7.15e-7` (medium)
+and `1.79e-6` (custom).
 The independent float64 backward gates also passed: 96 finite-difference probes
 across 32 used parameter tensors for small, 138 across 46 for medium, and 180
-across 60 for custom, with a 0.2% relative tolerance. Each tensor has two directional probes and one sampled
-coordinate; this does not check every scalar derivative. These gates cover F32.
+across 60 for custom, with a 0.2% relative tolerance. Each tensor has two
+directional probes and one sampled coordinate; this does not check every scalar
+derivative. These gates cover F32.
 
 A separate 64-step small-model run reduced loss from `5.535273` to `3.790226`
 on a tiny repeated-text corpus, then promoted and generated 16 tokens natively.

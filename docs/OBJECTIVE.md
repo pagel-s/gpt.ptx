@@ -57,14 +57,15 @@ The configured custom backward command is documented in `native_linux.md`.
 These commands use isolated working copies and retain logs, traces and oracle
 results. The NumPy checkers run after native execution has finished.
 
-The complete workflow gate passed on 2026-11-11 on native Linux/RTX 4080 at native
-compiler/frontend revision `589fc9c`, with both model sizes and the independent
-post-run inference oracle. Both complete native pipelines ran without Python or
-a visible `.venv`, including model preparation.
-The independent F32 backward gates also passed for all three geometries: two full-tensor
-directional derivatives plus one sampled coordinate per used tensor, 96 probes
-for small, 138 for medium and 180 for custom, at 0.2% relative tolerance. This is not an exhaustive
-scalar-gradient check or whole-model BF16 verification. A separate small-model
+The complete workflow gate passed on 2026-11-11 on native Linux/RTX 4080 at
+revision `8ec36f0`, with all three geometries and the independent post-run
+inference oracle. All complete native pipelines ran without Python or a visible
+`.venv`, including model preparation.
+The independent F32 backward gates also passed for all three geometries: two
+full-tensor directional derivatives plus one sampled coordinate per used tensor,
+96 probes for small, 138 for medium and 180 for custom, at 0.2% relative tolerance.
+This is not an exhaustive scalar-gradient check or whole-model BF16 verification.
+A separate small-model
 64-step run lowered loss by 31.53% on a tiny repeated-text corpus; language
 quality remains outside this demonstration.
 
