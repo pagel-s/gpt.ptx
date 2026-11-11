@@ -71,14 +71,18 @@ done
 
 # Compute checkpoint extents from the binary plans and validate exact sizes.
 checkpoint_extent() {
-  local plan=$1 kind=$2 fields row_bytes bytes maximum=0 count offset end i
+  local plan=$1 kind=$2 fields row_bytes bytes maximum=0 count offset end i value parsed=0
   local -a row regions
   if [[ $kind == adamw ]]; then fields=13; regions=(5 7 8); else fields=15; regions=(5 6 7); fi
   row_bytes=$((fields * 8))
   bytes=$(stat -c %s "$plan")
   (( bytes > 0 && bytes % row_bytes == 0 )) || { echo "invalid $kind checkpoint plan size" >&2; return 1; }
-  while read -r -a row; do
-    (( ${#row[@]} == fields )) || { echo "invalid $kind checkpoint plan row" >&2; return 1; }
+  # Read one qword at a time: some od implementations split wide output rows
+  # at their internal read boundaries. Assemble complete binary-plan records.
+  row=()
+  while read -r value; do
+    row+=("$value")
+    (( ${#row[@]} == fields )) || continue
     for i in "${regions[@]}"; do
       offset=${row[$i]}
       if [[ $kind == adamw ]]; then count=${row[9]};
@@ -88,7 +92,10 @@ checkpoint_extent() {
       end=$((offset + count * 4))
       (( end <= maximum )) || maximum=$end
     done
-  done < <(od -An -v -td8 -w"$row_bytes" "$plan")
+    parsed=$((parsed + row_bytes))
+    row=()
+  done < <(od -An -v -td8 -w8 "$plan")
+  (( parsed == bytes && ${#row[@]} == 0 )) || { echo "invalid $kind checkpoint plan row" >&2; return 1; }
   echo "$maximum"
 }
 adamw_extent=$(checkpoint_extent "${base}_adamw_plan_i64.bin" adamw)
