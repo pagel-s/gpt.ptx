@@ -251,6 +251,7 @@ required = {
     "D24_BATCH_SIZE": "device_batch_size",
     "D24_SEQ_LEN": "seq_len",
     "D24_HIDDEN_DIM": "model_dim",
+    "D24_HEAD_DIM": "head_dim",
     "LM_HEAD_BOUND_VOCAB": "padded_vocab_size",
 }
 wanted = set(required.values())
@@ -342,6 +343,7 @@ nasm_retry "${RUNTIME_OBJ}" \
   -DD24_BATCH_SIZE="${D24_BATCH_SIZE}" \
   -DD24_SEQ_LEN="${D24_SEQ_LEN}" \
   -DD24_HIDDEN_DIM="${D24_HIDDEN_DIM}" \
+  -DD24_HEAD_DIM="${D24_HEAD_DIM}" \
   -DLM_HEAD_BOUND_VOCAB="${LM_HEAD_BOUND_VOCAB}" \
   -DTOPOLOGY_ROWS="${TOPOLOGY_ROWS}" \
   -DACTIVATION_WORKSPACE_PLAN_ROWS="${ACTIVATION_WORKSPACE_PLAN_ROWS}" \
