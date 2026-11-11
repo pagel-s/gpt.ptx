@@ -51,6 +51,10 @@ tolerances and results.
 
 ## Verified results
 
+The [hardening report](hardening.md) records runtime failure handling, checkpoint
+publication, inference and geometry checks. It distinguishes compiler bounds,
+initial-update passes and strict multi-update numerical limits.
+
 The complete workflows passed on Linux/RTX 4080 on 2026-11-11. All three
 configurations completed preparation, three real optimizer steps, checkpoint
 promotion, decode/replay and independent inference checks.
