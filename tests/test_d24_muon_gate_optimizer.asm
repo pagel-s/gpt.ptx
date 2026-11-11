@@ -486,6 +486,10 @@ _start:
     ALLOC_EMPTY 120, 4
 %ifdef FUSE_KLOOP
 .kloop_entry_allocs_done:
+    ; File handles belong to the whole native invocation. Later entries reuse
+    ; them; reopening the checkpoint would truncate it and leak prior handles.
+    cmp qword [kloop_step], 1
+    jne .kloop_entry_files_done
 %endif
 
     mov rdi, parameter_source_file
@@ -495,6 +499,7 @@ _start:
     cmp rax, 0
     jl fail
     mov [source_fd], rax
+%ifndef FUSE_MUON
     mov rdi, gradient_file
     mov rsi, O_RDONLY
     xor rdx, rdx
@@ -502,6 +507,7 @@ _start:
     cmp rax, 0
     jl fail
     mov [gradient_fd], rax
+%endif
     mov rdi, checkpoint_out_file
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
@@ -509,6 +515,9 @@ _start:
     cmp rax, 0
     jl fail
     mov [checkpoint_fd], rax
+%ifdef FUSE_KLOOP
+.kloop_entry_files_done:
+%endif
 
     ; select the optimizer schedule step (missing step file => step 1 => base 0,
     ; byte-identical to the original single-step behaviour)
@@ -1071,8 +1080,10 @@ _start:
 
     mov rdi, [source_fd]
     call sys_close
+%ifndef FUSE_MUON
     mov rdi, [gradient_fd]
     call sys_close
+%endif
     mov rdi, [checkpoint_fd]
     call sys_close
 
@@ -1436,8 +1447,10 @@ _start:
 
     mov rdi, [source_fd]
     call sys_close
+%ifndef FUSE_MUON
     mov rdi, [gradient_fd]
     call sys_close
+%endif
     mov rdi, [checkpoint_fd]
     call sys_close
     test rax, rax

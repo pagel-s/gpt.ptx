@@ -13,7 +13,7 @@ profile=$1
 suffix=$2
 step=$3
 input_suffix=${4:-}
-[[ $profile =~ ^[a-zA-Z0-9_]+$ && $suffix =~ ^[a-zA-Z0-9_]+$ && ${#suffix} -lt 64 ]] || {
+[[ $profile =~ ^[a-zA-Z0-9_]+$ && ${#profile} -lt 256 && $suffix =~ ^[a-zA-Z0-9_]+$ && ${#suffix} -lt 64 ]] || {
   echo "profile/suffix must contain only letters, digits, or underscores (suffix <64 bytes)" >&2; exit 2;
 }
 [[ -z $input_suffix || $input_suffix =~ ^[a-zA-Z0-9_]+$ ]] || { echo "invalid input suffix" >&2; exit 2; }
@@ -29,6 +29,33 @@ if [[ -e ${base}_runtime_manifest_${suffix}.bin ]]; then
   exit 2
 fi
 depth=$(awk -F= '$1=="depth" {print $2; found=1; exit} END {if(!found) exit 1}' "${base}_schedule_fields.txt")
+receipt=tests/benchmark_schedule/d24_native_checkpoint_receipt.bin
+if [[ ! -f $receipt || $(stat -c %s "$receipt") != 312 ]]; then
+  echo "missing or malformed native checkpoint receipt; complete a native training run first" >&2
+  exit 1
+fi
+if [[ $(dd if="$receipt" bs=1 count=8 status=none) != BMCNAT01 ]]; then
+  echo "invalid native checkpoint receipt magic" >&2; exit 1
+fi
+receipt_step=$(od -An -v -tu8 -j8 -N8 "$receipt" | tr -d '[:space:]')
+if [[ $receipt_step != "$step" ]] || ! cmp -s \
+  <(dd if="$receipt" bs=1 skip=16 count=256 status=none) \
+  <(printf '%s' "$profile"; head -c "$((256 - ${#profile}))" /dev/zero); then
+  echo "native checkpoint receipt does not match requested profile=$profile step=$step" >&2
+  exit 1
+fi
+read -r receipt_depth receipt_dim receipt_head receipt_vocab receipt_rows < \
+  <(od -An -v -tu8 -w40 -j272 -N40 "$receipt")
+schedule_field() {
+  awk -F= -v key="$1" '$1==key {print $2; found=1; exit} END {if(!found) exit 1}' "${base}_schedule_fields.txt"
+}
+if [[ $receipt_depth != "$depth" || $receipt_dim != "$(schedule_field model_dim)" || \
+      $receipt_head != "$(schedule_field head_dim)" || $receipt_vocab != "$(schedule_field vocab_size)" ]]; then
+  echo "native checkpoint receipt dimensions do not match prepared model" >&2; exit 1
+fi
+[[ $receipt_rows =~ ^[1-9][0-9]*$ ]] || { echo "invalid native checkpoint context size" >&2; exit 1; }
+plan_rows=$(od -An -v -tu8 -j224 -N8 "${base}_layer_forward_plan_i64.bin" | tr -d '[:space:]')
+[[ $receipt_rows == "$plan_rows" ]] || { echo "native checkpoint context does not match the selected plan" >&2; exit 1; }
 source=${base}_frontier_parameter_source_f32.bin
 stream=${base}_frontier_parameter_stream_i64.bin
 if [[ -n $input_suffix ]]; then
@@ -41,6 +68,35 @@ for file in "$source" "$stream" "${base}_muon_matrix_plan_i64.bin" "$muon" \
   "${base}_adamw_plan_i64.bin" "$adamw" "${base}_layer_forward_plan_i64.bin"; do
   [[ -f $file ]] || { echo "missing promotion input: $file" >&2; exit 1; }
 done
+
+# Inspect the actual binary plans, rather than trusting stale text reports or
+# merely accepting checkpoint files which happen to be large enough.
+checkpoint_extent() {
+  local plan=$1 kind=$2 fields row_bytes bytes maximum=0 count offset end i
+  local -a row regions
+  if [[ $kind == adamw ]]; then fields=13; regions=(5 7 8); else fields=15; regions=(5 6 7); fi
+  row_bytes=$((fields * 8))
+  bytes=$(stat -c %s "$plan")
+  (( bytes > 0 && bytes % row_bytes == 0 )) || { echo "invalid $kind checkpoint plan size" >&2; return 1; }
+  while read -r -a row; do
+    (( ${#row[@]} == fields )) || { echo "invalid $kind checkpoint plan row" >&2; return 1; }
+    for i in "${regions[@]}"; do
+      offset=${row[$i]}
+      if [[ $kind == adamw ]]; then count=${row[9]};
+      elif (( i == 7 )); then count=${row[9]}; else count=${row[8]}; fi
+      [[ $offset =~ ^[0-9]+$ && $count =~ ^[1-9][0-9]*$ ]] || { echo "invalid $kind checkpoint extent" >&2; return 1; }
+      (( count <= (9223372036854775807 - offset) / 4 )) || { echo "overflow in $kind checkpoint extent" >&2; return 1; }
+      end=$((offset + count * 4))
+      (( end <= maximum )) || maximum=$end
+    done
+  done < <(od -An -v -td8 -w"$row_bytes" "$plan")
+  echo "$maximum"
+}
+adamw_extent=$(checkpoint_extent "${base}_adamw_plan_i64.bin" adamw)
+muon_extent=$(checkpoint_extent "${base}_muon_matrix_plan_i64.bin" muon)
+if [[ $(stat -c %s "$adamw") != "$adamw_extent" || $(stat -c %s "$muon") != "$muon_extent" ]]; then
+  echo "native checkpoint sizes do not exactly match the selected model plans" >&2; exit 1
+fi
 
 # Freeze the value-embedding tables: inference must keep the selected checkpoint
 # even when a later training run overwrites the shared optimizer output path.

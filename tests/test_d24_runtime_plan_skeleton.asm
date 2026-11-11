@@ -1710,6 +1710,19 @@ section .data
     dataloader_cursor_temp_file db DL_CURSOR_TEMP_PATH, 0
     dl_manifest_magic_ref dq 'D24DLMF2'
     dl_cursor_magic_ref dq 'D24DLCUR'
+%ifdef FUSE_KLOOP
+    native_checkpoint_receipt_file db "tests/benchmark_schedule/d24_native_checkpoint_receipt.bin", 0
+    native_checkpoint_receipt_temp db "tests/benchmark_schedule/d24_native_checkpoint_receipt.bin.tmp", 0
+    ; BMCNAT01 + completed outer steps + profile[256] + five model dimensions.
+    native_checkpoint_receipt db 'BMCNAT01'
+    dq FUSE_KLOOP_STEPS
+    native_checkpoint_profile db BENCHMARK_PREFIX_STR, 0
+    times (256 - ($ - native_checkpoint_profile)) db 0
+    dq D24_LAYER_COUNT, D24_HIDDEN_DIM, D24_HEAD_DIM
+    native_checkpoint_vocab dq 0       ; derived from the real embedding table
+    dq D24_BOUNDED_TOKEN_ROWS
+    NATIVE_CHECKPOINT_RECEIPT_BYTES equ $ - native_checkpoint_receipt
+%endif
 %strcat GEN_MANIFEST_PATH "tests/benchmark_schedule/", BENCHMARK_PREFIX_STR, "_generation_manifest.bin"
     generation_manifest_file db GEN_MANIFEST_PATH, 0
 %strcat GEN_TOKENS_PATH "tests/benchmark_schedule/", BENCHMARK_PREFIX_STR, "_generated_tokens_i64.bin"
@@ -6278,6 +6291,14 @@ _start:
     call load_runtime_manifest
     call load_dataloader_manifest
     call load_generation_manifest
+%ifdef FUSE_KLOOP
+    ; A new training invocation owns the shared checkpoint output paths. Any
+    ; failure must leave no receipt permitting promotion of partial/stale data.
+    cmp byte [gen_active], 0
+    jne .native_receipt_preserved
+    call invalidate_native_checkpoint_receipt
+.native_receipt_preserved:
+%endif
     xor rcx, rcx
     xor r8, r8 ; total pseudo-allocated bytes
 .persistent_loop:
@@ -17879,9 +17900,16 @@ load_dataloader_manifest:
     cmp rax, [dl_manifest_magic_ref]
     jne fail
     mov rcx, [dl_manifest_buf + 8]
-    ; The value-embedding metadata carries the model's unpadded vocabulary.
-    ; A manifest for a different tokenizer/model must not index its tables.
-    cmp rcx, [value_stream_in + VALUE_STREAM_VOCAB_ROW * 8]
+    ; vocab_row is a diagnostic row INDEX, not a vocabulary count. The table
+    ; shape gives the actual vocabulary: source_values / model_dim.
+    cmp qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8], D24_HIDDEN_DIM
+    jne fail
+    mov rax, [value_stream_in + VALUE_STREAM_SOURCE_VALUES * 8]
+    xor edx, edx
+    div qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8]
+    test rdx, rdx
+    jnz fail
+    cmp rcx, rax
     jne fail
     cmp rcx, LM_HEAD_BOUND_VOCAB
     ja fail
@@ -19432,6 +19460,61 @@ kloop_training_complete:
     call token_shards_close
     test rax, rax
     js fail
+    call write_native_checkpoint_receipt
+    ret
+
+invalidate_native_checkpoint_receipt:
+.unlink:
+    mov rdi, native_checkpoint_receipt_file
+    mov eax, 87
+    syscall
+    cmp rax, -4
+    je .unlink
+    cmp rax, -2                        ; no previous completed run
+    je .done
+    test rax, rax
+    js fail
+.done:
+    ret
+
+write_native_checkpoint_receipt:
+    push r12
+    mov rax, [value_stream_in + VALUE_STREAM_SOURCE_VALUES * 8]
+    xor edx, edx
+    div qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8]
+    test rdx, rdx
+    jnz fail
+    mov [native_checkpoint_vocab], rax
+    mov rdi, native_checkpoint_receipt_temp
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+.open:
+    call sys_open
+    cmp rax, -4
+    je .open
+    test rax, rax
+    js fail
+    mov r12, rax
+    mov rdi, rax
+    lea rsi, [native_checkpoint_receipt]
+    mov rdx, NATIVE_CHECKPOINT_RECEIPT_BYTES
+    call token_shards_write_all
+    test rax, rax
+    jnz fail
+    mov rdi, r12
+    call sys_close
+    test rax, rax
+    js fail
+.rename:
+    mov rdi, native_checkpoint_receipt_temp
+    mov rsi, native_checkpoint_receipt_file
+    mov eax, 82
+    syscall
+    cmp rax, -4
+    je .rename
+    test rax, rax
+    js fail
+    pop r12
     ret
 %endif
 

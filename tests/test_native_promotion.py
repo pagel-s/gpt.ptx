@@ -28,7 +28,9 @@ class NativePromotionTests(unittest.TestCase):
             old_promotion_manifest.write_bytes(b"previous promotion configuration")
             prefix = "native_fixture"
             base = schedule / prefix
-            Path(f"{base}_schedule_fields.txt").write_text("depth=4\n")
+            Path(f"{base}_schedule_fields.txt").write_text(
+                "depth=4\nmodel_dim=2\nhead_dim=2\nvocab_size=4\n"
+            )
 
             stream = [0] * 11
             stream[4], stream[7], stream[8], stream[9], stream[10] = 42, 16, 0, 2, 8
@@ -36,6 +38,7 @@ class NativePromotionTests(unittest.TestCase):
             Path(f"{base}_frontier_parameter_source_f32.bin").write_bytes(struct.pack("<2f", 1, 2))
             muon = [0] * 15
             muon[2], muon[5], muon[8] = 42, 16, 2
+            muon[9] = 1
             Path(f"{base}_muon_matrix_plan_i64.bin").write_bytes(struct.pack("<15q", *muon))
             (schedule / "d24_muon_gate_optimizer_checkpoint_f32.bin").write_bytes(
                 bytes(16) + struct.pack("<2f", 7, 8)
@@ -67,9 +70,47 @@ class NativePromotionTests(unittest.TestCase):
                 b"".join(struct.pack("<131q", *row) for row in forward)
             )
 
+            receipt_path = schedule / "d24_native_checkpoint_receipt.bin"
+            receipt = (b"BMCNAT01" + struct.pack("<q", 3)
+                       + prefix.encode().ljust(256, b"\0")
+                       + struct.pack("<5q", 4, 2, 2, 4, 2))
+            receipt_path.write_bytes(receipt)
+
             env = os.environ.copy()
+            command = ["bash", "build/promote_native_checkpoint.sh", prefix, "step3", "3"]
+
+            def rejected():
+                result = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(Path(f"{base}_runtime_manifest_step3.bin").exists())
+
+            # A previous profile/run or incomplete checkpoint cannot be promoted
+            # merely because the global output files still exist.
+            receipt_path.unlink()
+            rejected()
+            invalid_receipts = [
+                receipt[:-1], b"WRONGMAG" + receipt[8:],
+                receipt[:8] + struct.pack("<q", 2) + receipt[16:],
+                receipt[:16] + b"other_profile".ljust(256, b"\0") + receipt[272:],
+                receipt[:272] + struct.pack("<5q", 4, 3, 2, 4, 2),
+                receipt[:272] + struct.pack("<5q", 4, 2, 2, 4, 3),
+            ]
+            for invalid in invalid_receipts:
+                receipt_path.write_bytes(invalid)
+                rejected()
+            receipt_path.write_bytes(receipt)
+            for corrupted in [checkpoint[:-1], checkpoint + bytes(4)]:
+                shared_checkpoint.write_bytes(corrupted)
+                rejected()
+            shared_checkpoint.write_bytes(checkpoint)
+            muon_checkpoint = schedule / "d24_muon_gate_optimizer_checkpoint_f32.bin"
+            valid_muon = muon_checkpoint.read_bytes()
+            for corrupted in [valid_muon[:-1], valid_muon + bytes(4)]:
+                muon_checkpoint.write_bytes(corrupted)
+                rejected()
+            muon_checkpoint.write_bytes(valid_muon)
             result = subprocess.run(
-                ["bash", "build/promote_native_checkpoint.sh", prefix, "step3", "3"],
+                command,
                 cwd=repo, env=env, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
