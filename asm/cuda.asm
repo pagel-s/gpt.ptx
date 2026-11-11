@@ -15,6 +15,7 @@ extern cuMemGetInfo_v2
 extern cuMemcpyHtoD_v2
 extern cuMemcpyDtoH_v2
 extern cuMemcpyDtoD_v2
+extern cuMemcpyDtoDAsync_v2
 extern cuLaunchKernel
 extern cuCtxSynchronize
 extern cuMemFree_v2
@@ -77,6 +78,8 @@ global cuda_ctx_set_current
 global cuda_graph_region_begin
 global cuda_graph_region_end
 global cuda_graph_region_destroy
+global cuda_graph_walk_begin
+global cuda_graph_walk_end
 global cuda_cache_enable
 
 section .data
@@ -150,6 +153,7 @@ section .bss
     cuda_capture_slot resq 1
     cuda_capture_graph resq 1
     cuda_capture_failed resd 1
+    cuda_graph_walk_replayed resd 1
     alignb 8
     cuda_cache_context resq 1
     cuda_cache_free_bytes resq 1
@@ -307,6 +311,10 @@ cuda_memcpy_dtoh:
 
 ; cuda_memcpy_dtod(CUdeviceptr dst=rdi, CUdeviceptr src=rsi, size_t N=rdx)
 cuda_memcpy_dtod:
+    cmp dword [cuda_graph_walk_replayed], 0
+    jne cuda_graph_walk_call_done
+    cmp qword [cuda_capture_stream], 0
+    jne cuda_graph_capture_dtod
     CUDA_CALL cuMemcpyDtoD_v2, err_cuMemcpyDtoD, len_cuMemcpyDtoD
 
 ; cuda_device_can_access_peer(int* canAccess=rdi, CUdevice dev=rsi, CUdevice peer=rdx)
@@ -328,6 +336,8 @@ cuda_ctx_set_current:
     CUDA_CALL cuCtxSetCurrent, err_cuSetCurrent, len_cuSetCurrent
 
 cuda_launch_kernel:
+    cmp dword [cuda_graph_walk_replayed], 0
+    jne cuda_graph_walk_call_done
     inc qword [cuda_launch_count]
     ; cuLaunchKernel takes 11 arguments!
     ; SysV ABI passes first 6 in RDI, RSI, RDX, RCX, R8, R9
@@ -569,6 +579,41 @@ cuda_mem_alloc_failed:
     mov [cuda_fail_args + 8], rsi
     mov qword [cuda_fail_args + 16], 0
     CUDA_FAILURE err_cuMemAlloc, len_cuMemAlloc
+
+; A fixed device region may retain its ordinary host pointer-binding and
+; accounting walk on replay. begin submits the complete recorded work; wrapper
+; calls in the host walk become no-ops until end. Captured arguments and copy
+; extents must be fixed, and all external inputs must already be published.
+cuda_graph_walk_begin:
+    call cuda_graph_region_begin
+    test eax, eax
+    setz byte [cuda_graph_walk_replayed]
+    ret
+
+cuda_graph_walk_end:
+    mov dword [cuda_graph_walk_replayed], 0
+    jmp cuda_graph_region_end
+
+cuda_graph_walk_call_done:
+    xor eax, eax
+    ret
+
+; A captured device copy belongs to the same stream as the captured kernels.
+; Normal copies keep the existing checked synchronous driver entry.
+cuda_graph_capture_dtod:
+    mov rcx, [cuda_capture_stream]
+    CUDA_GRAPH_OPTIONAL_CALL cuMemcpyDtoDAsync_v2
+    test eax, eax
+    jz cuda_graph_walk_call_done
+    cmp eax, 900                     ; CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED
+    je .invalidated
+    cmp eax, 901                     ; CUDA_ERROR_STREAM_CAPTURE_INVALIDATED
+    jne .fatal
+.invalidated:
+    mov dword [cuda_capture_failed], 1
+    jmp cuda_graph_walk_call_done
+.fatal:
+    CUDA_FAILURE err_cuMemcpyDtoD, len_cuMemcpyDtoD
 
 cuda_graph_region_begin:
     mov rax, [rdi]

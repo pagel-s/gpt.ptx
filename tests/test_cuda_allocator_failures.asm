@@ -162,6 +162,7 @@ MOCK_SUCCESS cuMemGetInfo_v2
 MOCK_SUCCESS cuMemcpyHtoD_v2
 MOCK_SUCCESS cuMemcpyDtoH_v2
 MOCK_SUCCESS cuMemcpyDtoD_v2
+MOCK_SUCCESS cuMemcpyDtoDAsync_v2
 MOCK_SUCCESS cuLaunchKernel
 MOCK_SUCCESS cuCtxSynchronize
 MOCK_SUCCESS cuModuleUnload

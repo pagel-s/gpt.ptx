@@ -90,6 +90,7 @@ after 41 updates.
 | S2048, A1 | 27.5800 | 27.5254 |
 | S512, A8 | 36.2616 | 36.2582 |
 
-These are regression checks. The [published PyTorch comparisons](scaling.md)
-measure performance source `d994d5b`, merged before hardening. Original plots,
-raw samples and every earlier optimization milestone remain retained.
+These regression checks belong to hardening source `3bd80c0`. The preceding
+PyTorch comparison measured `d994d5b`; subsequent performance results are in the
+[current scaling report](scaling.md). Original plots, raw samples and every
+earlier optimization milestone remain retained.

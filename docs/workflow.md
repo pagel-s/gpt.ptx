@@ -251,13 +251,20 @@ additional verification.
 
 ## Recorded verification
 
+Latest performance source `37387ef` passes 32 CPU tests, all three A8/K3
+production workflows, five independent K1 gates and eight independent K3 cases.
+Maximum independent logit errors remain `1.93715e-7` for small, `8.9407e-7` for
+medium and `2.14577e-6` for custom. Three complete K41 comparisons preserve exact
+gradient and optimizer images. The [scaling report](scaling.md) and
+[validation data](training-validation.json) record current results and limits.
+
 Hardening source `3bd80c0` passes all 32 CPU tests, three A8/K3 workflows,
 five model-size K1 gates and five fully independent K3 cases. The
 [hardening report](hardening.md) records expanded short/wide geometry coverage,
 failure injection, paired regression measurements and unresolved wide-model
 numerical limits.
 
-Performance revision `d994d5b` passed all three production workflows
+Earlier performance revision `d994d5b` passed all three production workflows
 with accumulation eight, three optimizer updates, cursor wrap, checkpoint
 promotion, decode/replay and process traces. Maximum independent logit errors
 were `1.93715e-7` for small, `8.9407e-7` for medium and `2.14577e-6` for custom.

@@ -8,6 +8,9 @@ extern sys_exit
 extern cuda_report_launches
 extern cuda_report_syncs
 extern cuda_cache_enable
+extern cuda_graph_walk_begin
+extern cuda_graph_walk_end
+extern cuda_graph_region_destroy
 extern sys_open
 extern sys_read
 extern sys_pread
@@ -30,6 +33,33 @@ extern print_uint
 %macro SCHED_INCBIN 2
 %strcat SCHED_INCBIN_PATH "tests/benchmark_schedule/", BENCHMARK_PREFIX_STR, %2
     %1: incbin SCHED_INCBIN_PATH
+%endmacro
+
+; Sparse score/dP tiles are safe only when their next consumer is the masked
+; F32 register softmax. General, BF16, diagnostic and block-diagonal paths keep
+; their complete output buffers. The full matrix indexing is unchanged.
+%macro SELECT_WINDOW_SCORE_TILES 1
+%ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
+%ifndef D24_BF16_ACT
+%ifndef D24_BLOCK_DIAG
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 128
+    jbe %%done
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 2048
+    ja %%done
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8], 32
+    jne %%done
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    add rax, 63
+    shr rax, 5
+    cmp rsi, rax
+    cmova rsi, rax
+    mov rdi, [cu_func_%1]
+%%done:
+%endif
+%endif
+%endif
+%endif
 %endmacro
 
 ; The register products use the same 16x64 grid, with 64 threads. Their
@@ -1125,6 +1155,20 @@ extern print_uint
 %define D24_HEAD_COUNT (D24_HIDDEN_DIM / D24_HEAD_DIM)
 %define D24_VALUE_GATE_CHANNELS 12
 
+; A resident parameter gradient can be accumulated in its product epilogue.
+; Diagnostic and mixed-precision modes keep the ordinary scratch contract.
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+%ifndef D24_BF16_ACT
+%if (D24_INRUNTIME_REDUCE = 1) && (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
+%define FUSE_RACE_BACKWARD_REDUCE 1
+%endif
+%endif
+%endif
+%endif
+%endif
+
 %define SUMMARY_VALUES 1288
 %define SUMMARY_BYTES (SUMMARY_VALUES * 8)
 %define PTR_TABLE_BYTES (TOTAL_PTR_SLOTS * 8)
@@ -1181,6 +1225,19 @@ extern print_uint
 %endif
 %endif
 %define RMS_PROBE_BYTES (RMS_PROBE_VALUES * 4)
+; F32 frontier training has a fixed launch shape and persistent workspaces.
+; Capture only replay windows, after the borrowed embedding buffer is live.
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+%ifndef D24_BF16_ACT
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && D24_FRONTIER_SEED_FROM_MICROBATCH
+%define FUSE_RACE_FORWARD_GRAPH 1
+%endif
+%endif
+%endif
+%endif
+%endif
 ; Small resident F32 training shapes can retain each layer's input hidden state.
 ; Bound the optional cache at 64 MiB; larger workloads keep frontier replay.
 %ifdef FUSE_KLOOP
@@ -1197,7 +1254,19 @@ extern print_uint
 ; Keep a bounded cache; larger F32 geometries retain the existing recomputation.
 %define ACTIVATION_CACHE_PROBS_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_BOUNDED_TOKEN_ROWS * D24_HEAD_COUNT * 4)
 ; Probability tails can leave a layer extent eight bytes off vector alignment.
-%define ACTIVATION_CACHE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
+%define ACTIVATION_CACHE_BASE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
+%define ACTIVATION_CACHE_LAYER_BYTES ACTIVATION_CACHE_BASE_LAYER_BYTES
+; Retain the forward attention output when its extension fits the same
+; budget. Add LN1, residual V and pre/post-rotary Q/K only when all seven
+; slices fit; otherwise retain the smaller cache and recomputation policy.
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%define FUSE_RACE_ATTENTION_CACHE 1
+%define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES)
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%define FUSE_RACE_QKV_CACHE 1
+%define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES)
+%endif
+%endif
 %if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
 %define FUSE_RACE_ACTIVATION_CACHE 1
 %endif
@@ -1329,6 +1398,7 @@ section .data
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
     attention_scores_kernel_name db "attention_scores_f32", 0
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled", 0
+    attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled", 0
     attention_value_register_kernel_name db "attention_value_register_f32", 0
     attention_colreduce_register_kernel_name db "attention_colreduce_register_f32", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled", 0
@@ -1339,6 +1409,7 @@ section .data
     kv_cache_decode_kernel_name db "kv_cache_decode_attention_f32", 0
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32", 0
     attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled", 0
+    attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_f32_tiled", 0
     attention_value_backward_v_kernel_name db "attention_value_backward_v_f32", 0
     attention_backward_colreduce_tiled_kernel_name db "attention_backward_colreduce_f32_tiled", 0
     softmax_backward_kernel_name db "softmax_backward", 0
@@ -1354,6 +1425,7 @@ section .data
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
     matmul_transb_small16_kernel_name db "matmul_transb_small16_f32", 0
     copy_block_activations_kernel_name db "copy_block_activations_f32", 0
+    copy_cached_slices_kernel_name db "copy_cached_activation_slices_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
     matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
     matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32", 0
@@ -1373,8 +1445,11 @@ section .data
     matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
     matmul_transb_backward_b_tile64_kernel_name db "matmul_transb_backward_b_tile64", 0
+    matmul_transb_backward_b_tile64_reduce_kernel_name db "matmul_transb_backward_b_tile64_reduce", 0
     matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16", 0
+    matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce", 0
     matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
+    matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
@@ -1412,6 +1487,8 @@ section .data
     interlayer_blend_kernel_name db "interlayer_blend_f32", 0
     interlayer_blend_backward_kernel_name db "interlayer_blend_backward_f32", 0
     interlayer_blend_scalar_backward_kernel_name db "interlayer_blend_scalar_backward_f32", 0
+    interlayer_blend_backward_prepare_kernel_name db "interlayer_blend_backward_prepare_f32", 0
+    interlayer_blend_scalar_prepared_kernel_name db "interlayer_blend_scalar_prepared_f32", 0
     microbatch_kernel_name db "token_batch_current_offset_batch", 0
     embedding_batch_kernel_name db "embedding_batch", 0
 
@@ -1780,11 +1857,15 @@ section .data
     lm_head_weight_grad_sample_output_file db "tests/benchmark_schedule/d24_lm_head_weight_grad_sample_f32.bin", 0
     backward_zero_seed times RMS_PROBE_VALUES dd 0
 
-    softmax_long_register_kernel_name db "softmax_long_register_f32", 0
+    softmax_long_register_kernel_name db "attention_softmax_long_register_f32", 0
+    softmax_window_stores_kernel_name db "attention_softmax_window_stores_f32", 0
+    softmax_window_register_kernel_name db "attention_softmax_window_register_f32", 0
 
     softmax_backward_long_register_kernel_name db "softmax_backward_long_register_f32", 0
 
     softmax_backward_mask_long_register_kernel_name db "softmax_backward_mask_long_register_f32", 0
+    softmax_backward_window_stores_kernel_name db "softmax_backward_window_stores_f32", 0
+    softmax_backward_window_register_kernel_name db "softmax_backward_window_register_f32", 0
 
 section .bss
     manifest_buf resb MANIFEST_BYTES
@@ -1961,6 +2042,7 @@ section .bss
     cu_func_rotary_qk_backward_pair resq 1
     cu_func_attention_scores resq 1
     cu_func_attention_scores_tiled resq 1
+    cu_func_attention_scores_window_tiled resq 1
     cu_func_attention_scores_mma resq 1
     cu_func_attention_scores_mma_f32qk resq 1
 %ifdef D24_BLOCK_DIAG
@@ -1985,6 +2067,7 @@ section .bss
     cu_func_kv_cache_decode resq 1
     cu_func_attention_value_backward_probs resq 1
     cu_func_attention_value_backward_probs_tiled resq 1
+    cu_func_attention_value_backward_probs_window_tiled resq 1
     cu_func_attention_value_backward_v resq 1
     cu_func_attention_backward_colreduce_tiled resq 1
     cu_func_softmax_backward resq 1
@@ -2014,8 +2097,11 @@ section .bss
     cu_func_matmul_transb_backward_a_tile32 resq 1
     cu_func_matmul_transb_backward_a resq 1
     cu_func_matmul_transb_backward_b_tile64 resq 1
+    cu_func_matmul_transb_backward_b_tile64_reduce resq 1
     cu_func_matmul_transb_backward_b_tile16 resq 1
+    cu_func_matmul_transb_backward_b_tile16_reduce resq 1
     cu_func_matmul_transb_backward_b_tile32 resq 1
+    cu_func_matmul_transb_backward_b_tile32_reduce resq 1
     cu_func_matmul_transb_backward_b resq 1
     cu_func_matmul_transb_backward_a_tiled64 resq 1
     cu_func_matmul_transb_backward_b_tiled64 resq 1
@@ -2042,6 +2128,8 @@ section .bss
     cu_func_interlayer_blend resq 1
     cu_func_interlayer_blend_backward resq 1
     cu_func_interlayer_blend_scalar_backward resq 1
+    cu_func_interlayer_blend_backward_prepare resq 1
+    cu_func_interlayer_blend_scalar_prepared resq 1
     cu_func_microbatch resq 1
     cu_func_embedding_batch resq 1
     d_ptrs resq TOTAL_PTR_SLOTS
@@ -2061,7 +2149,9 @@ section .bss
     d_forward_hidden_cache resq 1
 %endif
 %ifdef FUSE_RACE_ACTIVATION_CACHE
+    d_attention_probs_owned resq 1
     cu_func_copy_block_activations resq 1
+    cu_func_copy_cached_slices resq 1
     activation_cache_copy_ptrs resq 8
     activation_cache_copy_counts resq 2
     d_forward_activation_cache resq 1
@@ -2238,6 +2328,8 @@ section .bss
     reduce_total_bytes resq 1   ; full reduced-grad byte span (max off+bytecount)
     reduce_fd resq 1
     reduce_grad_ptr resq 1      ; device grad ptr value for scalar_mul (by ref)
+    fused_backward_reduce resq 1
+    fused_backward_reduce_ptr resq 1
     reduce_dst_base resq 1      ; d_reduced or d_reduced_anchor base devptr
     reduce_dst_offset resq 1    ; checkpoint byte offset within the reduced buffer
     reduce_dst_ptr resq 1       ; dst_base + offset (by ref for accum kernel)
@@ -2280,15 +2372,35 @@ section .bss
     probe_out resd PROBE_OUT_VALUES
     microbatch_frontier_seed_host resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
     d_replay_embedding_seed resq 1        ; borrowed from the live replay workspace
+    backward_mlp_preactivation_ptr resq 1 ; read-only FC input for the derivative
+    backward_mlp_res1_ptr resq 1
+    backward_mlp_ln2_ptr resq 1
+    backward_mlp_activated_ptr resq 1
+    backward_attention_ln1_ptr resq 1
+    backward_attention_value_ptr resq 1
+    backward_attention_output_ptr resq 1
+    backward_attention_q_rotary_ptr resq 1
+    backward_attention_k_rotary_ptr resq 1
+    backward_attention_q_projection_ptr resq 1
+    backward_attention_k_projection_ptr resq 1
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    frontier_forward_graph resq 1
+    frontier_forward_graph_active resq 1
+    frontier_graph_summary_backup resq SUMMARY_VALUES
+%endif
     microbatch_host resb MICRO_SLICE_BYTES
     embedding_pos_zero resd D24_POS_VALUES
     summary_buf resq SUMMARY_VALUES
 
     cu_func_softmax_long_register resq 1
+    cu_func_softmax_window_stores resq 1
+    cu_func_softmax_window_register resq 1
 
     cu_func_softmax_backward_long_register resq 1
 
     cu_func_softmax_backward_mask_long_register resq 1
+    cu_func_softmax_backward_window_stores resq 1
+    cu_func_softmax_backward_window_register resq 1
 
 section .text
 global _start
@@ -3149,6 +3261,11 @@ extern adamw_packed_parameter_offset
     mov [activation_cache_copy_ptrs + (%%dst + 2) * 8], rax
     add rax, (8 * RMS_PROBE_BYTES)
     mov [activation_cache_copy_ptrs + (%%dst + 3) * 8], rax
+%if %1 = 1
+    ; Softmax wrote this layer's persistent slice directly. Bind it for the
+    ; backward readers; the scratch allocation remains separately owned.
+    mov [d_attention_probs], rax
+%endif
     mov rax, [BW_ACT0]
     mov [activation_cache_copy_ptrs + (%%src + 0) * 8], rax
     mov rax, [d_frontier_norm]
@@ -3164,13 +3281,13 @@ extern adamw_packed_parameter_offset
 %assign %%i %%i + 1
 %endrep
     mov qword [activation_cache_copy_counts], RMS_PROBE_VALUES
-    mov qword [activation_cache_copy_counts + 8], (ACTIVATION_CACHE_PROBS_BYTES / 4)
+    mov qword [activation_cache_copy_counts + 8], 0 ; probabilities already reside in their cache slice
     lea rax, [activation_cache_copy_counts]
     mov [kernel_args + 8 * 8], rax
     lea rax, [activation_cache_copy_counts + 8]
     mov [kernel_args + 9 * 8], rax
     mov rdi, [cu_func_copy_block_activations]
-    mov rsi, ((6 * RMS_PROBE_VALUES + (ACTIVATION_CACHE_PROBS_BYTES / 4) + 1023) / 1024)
+    mov rsi, ((6 * RMS_PROBE_VALUES + 1023) / 1024)
     mov rdx, 1
     mov rcx, 1
     mov r8, 256
@@ -3194,6 +3311,71 @@ extern adamw_packed_parameter_offset
     add rsi, %2
     mov rdx, %3
     call cuda_memcpy_dtod
+%endmacro
+%endif
+
+
+%ifdef FUSE_RACE_QKV_CACHE
+; Copy two/three disjoint equal-sized activation slices with one launch.
+; direction, slice-count, pointer0, offset0, pointer1, offset1, pointer2, offset2.
+; A snapshot is refreshed by the actual forward before that microstep's backward.
+%macro COPY_CACHED_ACTIVATION_SLICES 8
+%if %1 = 0
+    cmp qword [d_forward_activation_cache], 0
+    je %%done
+    cmp byte [gen_active], 0
+    jne %%done
+    cmp byte [val_active], 0
+    jne %%done
+    mov rax, [forward_loop_index]
+%assign %%src 0
+%assign %%dst 3
+%else
+    mov rax, [backward_forward_index]
+%assign %%src 3
+%assign %%dst 0
+%endif
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    mov rbx, rax
+    add rax, %4
+    mov [activation_cache_copy_ptrs + (%%dst + 0) * 8], rax
+    mov rax, rbx
+    add rax, %6
+    mov [activation_cache_copy_ptrs + (%%dst + 1) * 8], rax
+    mov rax, rbx
+    add rax, %8
+    mov [activation_cache_copy_ptrs + (%%dst + 2) * 8], rax
+    mov rax, [%3]
+    mov [activation_cache_copy_ptrs + (%%src + 0) * 8], rax
+    mov rax, [%5]
+    mov [activation_cache_copy_ptrs + (%%src + 1) * 8], rax
+    mov rax, [%7]
+    mov [activation_cache_copy_ptrs + (%%src + 2) * 8], rax
+%assign %%i 0
+%rep 6
+    lea rax, [activation_cache_copy_ptrs + %%i * 8]
+    mov [kernel_args + %%i * 8], rax
+%assign %%i %%i + 1
+%endrep
+    mov qword [activation_cache_copy_counts], RMS_PROBE_VALUES
+    lea rax, [activation_cache_copy_counts]
+    mov [kernel_args + 6 * 8], rax
+    mov rdi, [cu_func_copy_cached_slices]
+    mov rsi, ((RMS_PROBE_VALUES + 1023) / 1024)
+    mov rdx, %2
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+%%done:
 %endmacro
 %endif
 
@@ -3727,6 +3909,14 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 %macro PERSIST_BACKWARD_PARAMETER 2
+%ifdef FUSE_RACE_BACKWARD_REDUCE
+    cmp qword [fused_backward_reduce], 0
+    je %%ordinary
+    mov qword [fused_backward_reduce], 0
+    inc qword [backward_persisted_parameter_rows]
+    jmp %%done
+%%ordinary:
+%endif
     xor r15, r15
 %ifdef FUSE_KLOOP_FAIL_TRACE
     mov qword [dbg_fail_site], 3
@@ -3827,9 +4017,71 @@ extern adamw_packed_parameter_offset
     jne fail
 %endmacro
 
+; Locate the complete destination slice before launching a frontier dW product.
+; The deferred first microstep still writes its anchor; a missing device anchor
+; retains the original host-staged reduction path. No sum is reordered.
+%macro PREPARE_BACKWARD_REDUCE 1
+    mov qword [fused_backward_reduce], 0
+    cmp qword [d_reduced], 0
+    je %%done
+    mov rbx, [d_reduced]
+    cmp qword [train_microstep], 0
+    jne %%destination_ready
+    cmp qword [train_microstep_count], 1
+    je %%destination_ready
+    mov rbx, [d_reduced_anchor]
+    test rbx, rbx
+    jz %%done
+%%destination_ready:
+    xor r15d, r15d
+%%find:
+    cmp r15, FRONTIER_PARAMETER_STREAM_ROWS
+    jae fail
+    mov r10, r15
+    imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    mov rax, [backward_forward_index]
+    cmp [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_LAYER_IDX * 8], rax
+    jne %%next
+    cmp qword [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_STAGE_ID * 8], %1
+    jne %%next
+    mov rax, [kernel_args + 4 * 8]
+    mov eax, [rax]
+    mov rdx, [kernel_args + 5 * 8]
+    mov edx, [rdx]
+    imul rax, rdx
+    cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
+    jne %%done
+    shl rax, 2
+    cmp rax, FRONTIER_STREAM_MAX_BYTES
+    ja fail
+    cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    jne fail
+    add rbx, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov [fused_backward_reduce_ptr], rbx
+    lea rax, [fused_backward_reduce_ptr]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 6 * 8], rax
+    lea rax, [reduce_divisor]
+    mov [kernel_args + 7 * 8], rax
+    mov qword [fused_backward_reduce], 1
+    jmp %%done
+%%next:
+    inc r15
+    jmp %%find
+%%done:
+%endmacro
+
 ; Select enough independent backward tiles for short-context matrix products.
-; Inputs are the canonical M/K/N kernel arguments; output grids match the tile.
-%macro SELECT_BACKWARD_F32_TILE 1
+; Inputs are canonical M/K/N; an optional frontier stage enables fused reduction.
+%macro SELECT_BACKWARD_F32_TILE 1-2 -1
+%ifdef FUSE_RACE_BACKWARD_REDUCE
+%ifidni %1, b
+%if %2 != -1
+    PREPARE_BACKWARD_REDUCE %2
+%endif
+%endif
+%endif
     mov rax, [kernel_args + 4 * 8]
     mov esi, [rax]
 %ifidni %1, a
@@ -3864,6 +4116,26 @@ extern adamw_packed_parameter_offset
     add rdx, 63
     shr rdx, 6
 %%selected:
+%ifdef FUSE_RACE_BACKWARD_REDUCE
+%ifidni %1, b
+%if %2 != -1
+    cmp qword [fused_backward_reduce], 0
+    je %%reduce_ready
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile16]
+    je %%reduce16
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile32]
+    je %%reduce32
+    mov rdi, [cu_func_matmul_transb_backward_b_tile64_reduce]
+    jmp %%reduce_ready
+%%reduce16:
+    mov rdi, [cu_func_matmul_transb_backward_b_tile16_reduce]
+    jmp %%reduce_ready
+%%reduce32:
+    mov rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
+%%reduce_ready:
+%endif
+%endif
+%endif
 %endmacro
 
 %macro RUN_BACKWARD_PROJECTION 8
@@ -3974,7 +4246,7 @@ extern adamw_packed_parameter_offset
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [%1]
     mov [kernel_args + 1 * 8], rax
@@ -3990,7 +4262,7 @@ extern adamw_packed_parameter_offset
     cmp qword [forward_projection_frontier_mode], 0
     je %%bwd_b_f32
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [%1]
     mov [kernel_args + 1 * 8], rax
@@ -4023,7 +4295,7 @@ extern adamw_packed_parameter_offset
     jmp %%bwd_b_done
 %%bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, %2
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -4498,6 +4770,7 @@ extern adamw_packed_parameter_offset
     add rsi, 31
     shr rsi, 5
     mov rdx, rsi
+    SELECT_WINDOW_SCORE_TILES attention_scores_window_tiled
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
     mov r9, 1
@@ -4575,13 +4848,52 @@ extern adamw_packed_parameter_offset
     jmp %%done
 %%short:
     cmp qword [%1], 128
-    ja %%done
+    jbe %%group_short
+%ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
+%ifndef D24_BLOCK_DIAG
+    cmp rdi, [cu_func_softmax]
+    jne %%medium_backward
+    mov rdi, [cu_func_softmax_window_register]
+    jmp %%done
+%%medium_backward:
+    cmp rdi, [cu_func_softmax_backward_mask]
+    jne %%done
+    mov rdi, [cu_func_softmax_backward_window_register]
+%endif
+%endif
+%endif
+    jmp %%done
+%%group_short:
     cmp rsi, 128
     jb %%done
     add rsi, 3
     shr rsi, 2
     mov r9, 4
 %%done:
+%endif
+%endmacro
+
+; Only F32 frontier attention and its backward use 32-row tiled consumers.
+; BF16 MMA consumers stage 64-row tiles and require full softmax outputs.
+; Startup scalar attention/probes retain their complete probability matrices.
+%macro SELECT_WINDOW_SOFTMAX_STORES 0
+%ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
+%ifndef D24_BF16_ACT
+%ifndef D24_BLOCK_DIAG
+    cmp rdi, [cu_func_softmax_long_register]
+    jne %%backward
+    mov rdi, [cu_func_softmax_window_stores]
+    jmp %%done
+%%backward:
+    cmp rdi, [cu_func_softmax_backward_mask_long_register]
+    jne %%done
+    mov rdi, [cu_func_softmax_backward_window_stores]
+%%done:
+%endif
+%endif
+%endif
 %endif
 %endmacro
 
@@ -4600,6 +4912,8 @@ extern adamw_packed_parameter_offset
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
 
     mov rdi, [cu_func_softmax]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_GRID_BLOCKS * 8]
@@ -4608,6 +4922,7 @@ extern adamw_packed_parameter_offset
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
     SELECT_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
+    SELECT_WINDOW_SOFTMAX_STORES
     push 0
     lea rax, [kernel_args]
     push rax
@@ -7031,6 +7346,10 @@ _start:
     lea rdx, [attention_scores_f32_bdiag_kernel_name]
     call cuda_module_get_function
 %endif
+    lea rdi, [cu_func_attention_scores_window_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [attention_scores_window_tiled_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_attention_scores_tiled]
     mov rsi, [cu_module]
 %ifdef D24_BF16_ACT
@@ -7084,6 +7403,10 @@ _start:
     lea rdi, [cu_func_attention_value_backward_probs]
     mov rsi, [cu_module]
     lea rdx, [attention_value_backward_probs_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_attention_value_backward_probs_window_tiled]
+    mov rsi, [cu_module]
+    lea rdx, [attention_value_backward_probs_window_tiled_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value_backward_probs_tiled]
     mov rsi, [cu_module]
@@ -7157,6 +7480,10 @@ _start:
     lea rdi, [cu_func_copy_block_activations]
     mov rsi, [cu_module]
     lea rdx, [copy_block_activations_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_copy_cached_slices]
+    mov rsi, [cu_module]
+    lea rdx, [copy_cached_slices_kernel_name]
     call cuda_module_get_function
 %endif
     lea rdi, [cu_func_matmul_transb_small]
@@ -7260,13 +7587,25 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile64_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile64_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile64_reduce_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b_tile16]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile16_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile16_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile16_reduce_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b_tile32]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile32_reduce_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b]
     mov rsi, [cu_module]
@@ -7326,6 +7665,14 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [rmsnorm_backward_residual_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_register]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_stores]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_stores_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_softmax_long_register]
     mov rsi, [cu_module]
     lea rdx, [softmax_long_register_kernel_name]
@@ -7333,6 +7680,14 @@ _start:
     lea rdi, [cu_func_softmax_backward_long_register]
     mov rsi, [cu_module]
     lea rdx, [softmax_backward_long_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_register]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_stores]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_stores_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_softmax_backward_mask_long_register]
     mov rsi, [cu_module]
@@ -7361,6 +7716,14 @@ _start:
     lea rdi, [cu_func_interlayer_blend_scalar_backward]
     mov rsi, [cu_module]
     lea rdx, [interlayer_blend_scalar_backward_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_interlayer_blend_backward_prepare]
+    mov rsi, [cu_module]
+    lea rdx, [interlayer_blend_backward_prepare_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_interlayer_blend_scalar_prepared]
+    mov rsi, [cu_module]
+    lea rdx, [interlayer_blend_scalar_prepared_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_microbatch]
     mov rsi, [cu_module]
@@ -8518,6 +8881,8 @@ generation_reforward:
     mov [kernel_args + 2 * 8], rax
     lea rax, [all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [all_layer_forward_plan_in + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
     mov rdi, [cu_func_softmax]
     mov rsi, [all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_GRID_BLOCKS * 8]
     mov rdx, 1
@@ -10841,6 +11206,8 @@ generation_reforward:
     mov [kernel_args + 2 * 8], rax
     lea rax, [attention_value_in + VALUE_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [attention_score_in + SCORE_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
 
     mov rdi, [cu_func_softmax]
     mov rsi, [attention_value_in + VALUE_SOFTMAX_GRID_BLOCKS * 8]
@@ -10987,6 +11354,8 @@ generation_reforward:
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer3_attention_value_in + VALUE_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [layer3_attention_score_in + SCORE_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
 
     mov rdi, [cu_func_softmax]
     mov rsi, [layer3_attention_value_in + VALUE_SOFTMAX_GRID_BLOCKS * 8]
@@ -13095,6 +13464,10 @@ generation_reforward:
     call cuda_mem_alloc
     cmp qword [d_attention_probs], 0
     je fail
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    mov rax, [d_attention_probs]
+    mov [d_attention_probs_owned], rax
+%endif
     mov rax, [layer_forward_plan_in + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
     mov [summary_buf + 1033 * 8], rax
 %ifndef FUSE_RACE
@@ -13192,6 +13565,29 @@ generation_reforward:
     je fail
 
 .generation_frontier_reentry:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    mov qword [frontier_forward_graph_active], 0
+    cmp byte [gen_active], 0
+    jne .frontier_graph_walk
+    cmp byte [val_active], 0
+    jne .frontier_graph_walk
+    cmp qword [d_replay_embedding_seed], 0
+    je .frontier_graph_walk
+    mov qword [frontier_forward_graph_active], 1
+    cmp qword [frontier_forward_graph], 0
+    jne .frontier_graph_begin
+    ; A failed optional capture must repeat device work but count the host
+    ; traversal only once. Snapshot counters before the first capture attempt.
+    cld
+    lea rsi, [summary_buf]
+    lea rdi, [frontier_graph_summary_backup]
+    mov ecx, SUMMARY_VALUES
+    rep movsq
+.frontier_graph_begin:
+    lea rdi, [frontier_forward_graph]
+    call cuda_graph_walk_begin
+.frontier_graph_walk:
+%endif
     ; reset the frontier row counter and the parameter stream cursor so the
     ; replayed pass re-seeds from the fresh embedding and re-streams the full
     ; parameter table (both are always zero on first entry)
@@ -13355,8 +13751,14 @@ generation_reforward:
     RUN_FORWARD_PROJECTION FORWARD_PLAN_Q_PARAM_SLOT, FORWARD_PLAN_Q_OUTPUT_ROW, FORWARD_PLAN_Q_OUTPUT_SLOT, ACT_Q_KIND, attention_q_weight_seed_in, 0, frontier_q_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, frontier_k_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_V_PARAM_SLOT, FORWARD_PLAN_V_OUTPUT_ROW, FORWARD_PLAN_V_OUTPUT_SLOT, ACT_V_KIND, attention_v_weight_seed_in, 2, frontier_v_output_file
+%ifdef FUSE_RACE_QKV_CACHE
+    COPY_CACHED_ACTIVATION_SLICES 0, 3, d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES)
+%endif
     RUN_FORWARD_ROTARY FORWARD_PLAN_Q_OUTPUT_SLOT, 0, frontier_q_rotary_output_file
     RUN_FORWARD_ROTARY FORWARD_PLAN_K_OUTPUT_SLOT, 1, frontier_k_rotary_output_file
+%ifdef FUSE_RACE_QKV_CACHE
+    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), BW_ACT4, 0
+%endif
     RUN_FORWARD_SCORE frontier_scores_output_file
     RUN_FORWARD_KV_PRESERVE_Q
 
@@ -13466,7 +13868,30 @@ generation_reforward:
     mov rbx, [BW_ACT4]
     mov [d_ptrs + rax], rbx
     RUN_FORWARD_KV_CACHE_DECODE frontier_kv_decode_attention_output_file
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    ; Training produces probabilities directly in the layer cache. Generation,
+    ; validation, and denied optional allocation use the original workspace.
+    mov rax, [d_attention_probs_owned]
+    mov [d_attention_probs], rax
+    cmp qword [d_forward_activation_cache], 0
+    je .forward_probs_cache_bound
+    cmp byte [gen_active], 0
+    jne .forward_probs_cache_bound
+    cmp byte [val_active], 0
+    jne .forward_probs_cache_bound
+    mov rax, [forward_loop_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, (10 * RMS_PROBE_BYTES)
+    mov [d_attention_probs], rax
+.forward_probs_cache_bound:
+%endif
     RUN_FORWARD_ATTENTION_VALUE frontier_probs_output_file, frontier_attention_value_output_file
+%ifdef FUSE_RACE_QKV_CACHE
+    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, BW_ACT4, 0
+%elifdef FUSE_RACE_ATTENTION_CACHE
+    SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
+%endif
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -13609,6 +14034,20 @@ generation_reforward:
     mov r12, [summary_buf + 1001 * 8]
     jmp .frontier_rebind_loop
 .frontier_rebind_done:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    cmp qword [frontier_forward_graph_active], 0
+    je .frontier_graph_done
+    call cuda_graph_walk_end
+    test eax, eax
+    jz .frontier_graph_done
+    cld
+    lea rsi, [frontier_graph_summary_backup]
+    lea rdi, [summary_buf]
+    mov ecx, SUMMARY_VALUES
+    rep movsq
+    jmp .frontier_graph_walk
+.frontier_graph_done:
+%endif
     cmp qword [d_lm_head_weight], 0
     jne .lm_head_targets_refresh    ; buffers persist; targets are per-window
     lea rdi, [d_lm_head_weight]
@@ -14328,7 +14767,13 @@ recompute_backward_row:
     je .recompute_cached_gate_ready
     RELOAD_BACKWARD_PARAMETER_BIND 6, 6
 .recompute_cached_gate_ready:
-    COPY_BLOCK_ACTIVATIONS 1
+    ; The backward MLP reads its three retained inputs directly. Only the
+    ; current probability binding needs to be restored here.
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, 10 * RMS_PROBE_BYTES
+    mov [d_attention_probs], rax
     jmp .recompute_forward_done
 .recompute_activation_uncached:
 %endif
@@ -14578,11 +15023,35 @@ replay_backward_prefix:
     add rsp, 8
     ret
 
+; Add reconstruction to the existing parallel transition pass for large scans.
+; The scalar-gradient kernel retains its original 256 lanes and reduction tree.
+%macro SELECT_TRANSITION_BACKWARD_PREPARE 0
+    mov rdi, [cu_func_interlayer_blend_backward]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8], 262144
+    jb %%ready
+    mov r14, [backward_residency_offset]
+    mov rbx, [forward_residency_plan_in + r14 + FRONTIER_CURRENT_HIDDEN_PHYSICAL_ID * 8]
+    add rbx, 7
+    lea rax, [frontier_ptrs + rbx * 8]
+    mov [kernel_args + 7 * 8], rax
+    lea rax, [frontier_ptrs + 7 * 8]
+    mov [kernel_args + 8 * 8], rax
+    lea rax, [d_backward_transition_scalars]
+    mov [kernel_args + 9 * 8], rax
+    mov rdi, [cu_func_interlayer_blend_backward_prepare]
+%%ready:
+%endmacro
+
 run_backward_transition:
     sub rsp, 8
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+%if RMS_PROBE_VALUES >= 262144
+    ; Two outputs followed by per-element residual reconstruction scratch.
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, (8 + RMS_PROBE_BYTES)
+%else
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
+%endif
 
     mov r13, [backward_transition_predecessor]
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -14600,7 +15069,7 @@ run_backward_transition:
     mov [kernel_args + 5 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 6 * 8], rax
-    mov rdi, [cu_func_interlayer_blend_backward]
+    SELECT_TRANSITION_BACKWARD_PREPARE
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_BLEND_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -14636,6 +15105,9 @@ run_backward_transition:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 7 * 8], rax
     mov rdi, [cu_func_interlayer_blend_scalar_backward]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8], 262144
+    mov rax, [cu_func_interlayer_blend_scalar_prepared]
+    cmovae rdi, rax
     mov rsi, 2
     mov rdx, 1
     mov rcx, 1
@@ -14699,6 +15171,61 @@ run_backward_transition:
 
 run_backward_block:
     sub rsp, 8
+    mov rax, [d_frontier_norm]
+    mov [backward_attention_ln1_ptr], rax
+    mov rax, [BW_ACT5]
+    mov [backward_attention_value_ptr], rax
+    mov rax, [BW_ACT4]
+    mov [backward_attention_output_ptr], rax
+    mov rax, [BW_ACT2]
+    mov [backward_attention_q_rotary_ptr], rax
+    mov rax, [BW_ACT3]
+    mov [backward_attention_k_rotary_ptr], rax
+    mov rax, [BW_ACT2]
+    mov [backward_attention_q_projection_ptr], rax
+    mov rax, [BW_ACT3]
+    mov [backward_attention_k_projection_ptr], rax
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .attention_read_views_ready
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, ACTIVATION_CACHE_BASE_LAYER_BYTES
+    mov [backward_attention_output_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_ln1_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_value_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_q_projection_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_k_projection_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_q_rotary_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_attention_k_rotary_ptr], rax
+.attention_read_views_ready:
+%endif
+    mov rax, [BW_ACT0]
+    mov [backward_mlp_res1_ptr], rax
+    mov rax, [d_frontier_norm]
+    mov [backward_mlp_ln2_ptr], rax
+    mov rax, [BW_ACT2]
+    mov [backward_mlp_activated_ptr], rax
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .mlp_read_views_ready
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    mov [backward_mlp_res1_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_mlp_ln2_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [backward_mlp_activated_ptr], rax
+.mlp_read_views_ready:
+%endif
     ALLOC_ONCE_DEVICE_PTR d_backward_mlp_activation, MLP_PROBE_BYTES
     mov r13, [backward_forward_plan_offset]
     ALLOC_ONCE_DEVICE_PTR d_backward_mlp_weight, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_WEIGHT_BYTE_COUNT * 8]
@@ -14806,7 +15333,7 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_mlp_output_file, probe_out, MLP_PROBE_BYTES
 %endif
 
-    lea rax, [BW_ACT2]
+    lea rax, [backward_mlp_activated_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_res2]
     mov [kernel_args + 1 * 8], rax
@@ -14832,7 +15359,7 @@ run_backward_block:
     ; BW_ACT2 (input) stays f32; backward_b_f32both converts it in-kernel
     ; d_backward_res2 (grad) stays f32; backward_b_f32both converts it in-kernel
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT2]
+    lea rax, [backward_mlp_activated_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_res2]
     mov [kernel_args + 1 * 8], rax
@@ -14866,7 +15393,7 @@ run_backward_block:
     jmp .mlpproj_bwd_b_done
 .mlpproj_bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, 5
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -14905,10 +15432,18 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_mlp_weight_output_file, probe_out, MLP_WEIGHT_SAMPLE_BYTES
 %endif
 
+    ; The derivative only reads the FC preactivation. Borrow the retained
+    ; slice directly instead of copying all four hidden widths into scratch.
+    mov rax, [BW_ACT1]
+    mov [backward_mlp_preactivation_ptr], rax
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_fc_preactivation_uncached
-    RESTORE_BACKWARD_ACTIVATION BW_ACT1, (6 * RMS_PROBE_BYTES), MLP_PROBE_BYTES
+    mov rax, [backward_forward_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, 6 * RMS_PROBE_BYTES
+    mov [backward_mlp_preactivation_ptr], rax
     jmp .backward_fc_preactivation_ready
 .backward_fc_preactivation_uncached:
 %endif
@@ -14974,7 +15509,7 @@ run_backward_block:
 %endif
     ; Convert d(MLP activation) to d(FC pre-activation) in place.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT1]
+    lea rax, [backward_mlp_preactivation_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 1 * 8], rax
@@ -15130,7 +15665,7 @@ run_backward_block:
 
     ; FC parameter gradient into the generated terminal scratch slot.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_mlp_ln2_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 1 * 8], rax
@@ -15155,7 +15690,7 @@ run_backward_block:
     mov [frontier_proj_weight_count], rax
     ; mlp-fc backward_b inputs stay f32; f32both converts both in-kernel
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_mlp_ln2_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_mlp_activation]
     mov [kernel_args + 1 * 8], rax
@@ -15189,7 +15724,7 @@ run_backward_block:
     jmp .mlpfc_bwd_b_done
 .mlpfc_bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, 4
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15231,7 +15766,7 @@ run_backward_block:
 
     ; Route dLN2 through RMSNorm and add the residual branch gradient.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT0]
+    lea rax, [backward_mlp_res1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -15309,6 +15844,19 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_res1_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_value_inputs_uncached
+    ; LN1, residual V and attention output remain read-only cached views.
+    ; Keep parameter aliases live for the later projection/gate derivatives.
+    RELOAD_BACKWARD_PARAMETER_BIND 2, 2
+    mov r13, [backward_forward_plan_offset]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
+    je .backward_attention_output_ready
+    RELOAD_BACKWARD_PARAMETER_BIND 6, 6
+    jmp .backward_attention_output_ready
+.backward_value_inputs_uncached:
+%endif
     ; Recompute terminal LN1 from the retained hidden ping-pong row.
     mov r13, [backward_forward_plan_offset]
     mov r14, [backward_residency_offset]
@@ -15316,7 +15864,7 @@ run_backward_block:
     add rbx, 7
     lea rax, [frontier_ptrs + rbx * 8]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 2 * 8], rax
@@ -15345,7 +15893,7 @@ run_backward_block:
 
     ; Recompute projected V into physical buffer 5.
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 2 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -15409,7 +15957,7 @@ run_backward_block:
     mov rdx, RMS_PROBE_BYTES
     COPY_VALUE_STREAM_SEED_TO_RDI qword [layer_forward_plan_in + r13 + FORWARD_PLAN_LAYER_IDX * 8]
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -15449,6 +15997,13 @@ run_backward_block:
 
 .backward_value_residual_recompute_done:
 
+%ifdef FUSE_RACE_ATTENTION_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_attention_output_uncached
+    RESTORE_BACKWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
+    jmp .backward_attention_output_ready
+.backward_attention_output_uncached:
+%endif
     ; Aggregate retained probabilities against recomputed V into buffer 4.
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_probs]
@@ -15540,6 +16095,9 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_attention_recompute_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
+%ifdef FUSE_RACE_ATTENTION_CACHE
+.backward_attention_output_ready:
+%endif
     ; Reload output projection and differentiate it in both directions.
     RELOAD_BACKWARD_PARAMETER_BIND 3, 3
     mov r13, [backward_forward_plan_offset]
@@ -15650,7 +16208,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT4]
+    lea rax, [backward_attention_output_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -15672,7 +16230,7 @@ run_backward_block:
     mov [frontier_proj_weight_count], rax
     ; attn-out backward_b inputs stay f32; f32both converts both in-kernel
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT4]
+    lea rax, [backward_attention_output_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_ln2]
     mov [kernel_args + 1 * 8], rax
@@ -15705,7 +16263,7 @@ run_backward_block:
     jmp .attnout_bwd_b_done
 .attnout_bwd_b_f32:
 %endif
-    SELECT_BACKWARD_F32_TILE b
+    SELECT_BACKWARD_F32_TILE b, 3
     mov rcx, 1
     mov r8, 16
     mov r9, 16
@@ -15753,7 +16311,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_backward_attention]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [BW_ACT5]
+    lea rax, [backward_attention_value_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_probs]
     mov [kernel_args + 2 * 8], rax
@@ -15779,6 +16337,7 @@ run_backward_block:
     add rsi, 31
     shr rsi, 5
     mov rdx, rsi
+    SELECT_WINDOW_SCORE_TILES attention_value_backward_probs_window_tiled
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
     mov r9, 1
@@ -15917,6 +16476,7 @@ run_backward_block:
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
     SELECT_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
+    SELECT_WINDOW_SOFTMAX_STORES
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15990,8 +16550,15 @@ run_backward_block:
     ; Recompute terminal rotary-normalized Q/K from retained LN1.
     RELOAD_BACKWARD_PARAMETER_BIND 0, 0
     RELOAD_BACKWARD_PARAMETER_BIND 1, 1
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_rotary_inputs_uncached
+    ; These cached Q/K inputs are read-only throughout their derivative.
+    jmp .backward_rotary_inputs_ready
+.backward_rotary_inputs_uncached:
+%endif
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 0 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16046,7 +16613,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 1 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16180,13 +16747,16 @@ run_backward_block:
 
 %endif
 
+%ifdef FUSE_RACE_QKV_CACHE
+.backward_rotary_inputs_ready:
+%endif
     ALLOC_ONCE_DEVICE_PTR d_backward_q, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_k, RMS_PROBE_BYTES
 
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [BW_ACT3]
+    lea rax, [backward_attention_k_rotary_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_q]
     mov [kernel_args + 2 * 8], rax
@@ -16251,7 +16821,7 @@ run_backward_block:
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_scores]
     mov [kernel_args + 0 * 8], rax
-    lea rax, [BW_ACT2]
+    lea rax, [backward_attention_q_rotary_ptr]
     mov [kernel_args + 1 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 2 * 8], rax
@@ -16314,8 +16884,15 @@ run_backward_block:
 %endif
 
     ; Recompute pre-rotary projections, then route gradients through rotary RMSNorm.
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_projection_inputs_uncached
+    ; These cached Q/K inputs are read-only throughout their derivative.
+    jmp .backward_projection_inputs_ready
+.backward_projection_inputs_uncached:
+%endif
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 0 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16370,7 +16947,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 1 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16424,8 +17001,11 @@ run_backward_block:
 .recompute_f32b_5_done:
 %endif
 
+%ifdef FUSE_RACE_QKV_CACHE
+.backward_projection_inputs_ready:
+%endif
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT2]
+    lea rax, [backward_attention_q_projection_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_q]
     mov [kernel_args + 1 * 8], rax
@@ -16446,7 +17026,7 @@ run_backward_block:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_SCALE_F32_BITS * 8]
     mov [kernel_args + 9 * 8], rax
 %ifdef FUSE_RACE
-    lea rax, [BW_ACT3]
+    lea rax, [backward_attention_k_projection_ptr]
     mov [kernel_args + 10 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 11 * 8], rax
@@ -16498,7 +17078,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [BW_ACT3]
+    lea rax, [backward_attention_k_projection_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_k]
     mov [kernel_args + 1 * 8], rax
@@ -16660,7 +17240,7 @@ run_backward_block:
     jne fail
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -16779,7 +17359,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_backward_gate_logits]
     mov [kernel_args + 1 * 8], rax
@@ -16838,7 +17418,7 @@ run_backward_block:
 %endif
 
     mov r13, [backward_forward_plan_offset]
-    lea rax, [d_frontier_norm]
+    lea rax, [backward_attention_ln1_ptr]
     mov [kernel_args + 0 * 8], rax
     lea rax, [frontier_ptrs + 6 * 8]
     mov [kernel_args + 1 * 8], rax
@@ -17104,7 +17684,12 @@ backward_block_complete:
     ; Reverse the layer-22 to layer-23 residual/x0 transition.
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+%if RMS_PROBE_VALUES >= 262144
+    ; Two outputs followed by per-element residual reconstruction scratch.
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, (8 + RMS_PROBE_BYTES)
+%else
     ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
+%endif
 
     mov r13, (FORWARD_RESIDENCY_ROWS - 2) * LAYER_FORWARD_PLAN_ROW_BYTES
     lea rax, [d_backward_ln1]
@@ -17121,7 +17706,7 @@ backward_block_complete:
     mov [kernel_args + 5 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 6 * 8], rax
-    mov rdi, [cu_func_interlayer_blend_backward]
+    SELECT_TRANSITION_BACKWARD_PREPARE
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_BLEND_GRID_BLOCKS * 8]
     mov rdx, 1
     mov rcx, 1
@@ -17201,6 +17786,9 @@ backward_block_complete:
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8]
     mov [kernel_args + 7 * 8], rax
     mov rdi, [cu_func_interlayer_blend_scalar_backward]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_VALUES * 8], 262144
+    mov rax, [cu_func_interlayer_blend_scalar_prepared]
+    cmovae rdi, rax
     mov rsi, 2
     mov rdx, 1
     mov rcx, 1
@@ -18050,6 +18638,16 @@ backward_block_complete:
 %endif
 
 generation_cleanup:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    lea rdi, [frontier_forward_graph]
+    call cuda_graph_region_destroy
+%endif
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    ; Never free an interior activation-cache alias as an owned allocation.
+    mov rax, [d_attention_probs_owned]
+    mov [d_attention_probs], rax
+    mov qword [d_attention_probs_owned], 0
+%endif
 %ifdef FUSE_RACE_HIDDEN_CACHE
     FREE_DEVICE_PTR_IF_ALLOCATED d_forward_hidden_cache
 %endif
@@ -20173,6 +20771,10 @@ global kloop_training_complete
 ; Called by Muon ONLY after its final checkpoint closes. AdamW has already
 ; finished its own final checkpoint; a failed optimizer never reaches this call.
 kloop_training_complete:
+%ifdef FUSE_RACE_FORWARD_GRAPH
+    lea rdi, [frontier_forward_graph]
+    call cuda_graph_region_destroy
+%endif
     call commit_dataloader_cursor
     lea rdi, [dl_shards]
     call token_shards_close
