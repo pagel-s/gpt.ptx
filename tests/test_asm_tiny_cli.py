@@ -125,14 +125,16 @@ class NativeTrainingRoutingTests(unittest.TestCase):
         )
         with mock.patch.object(cli, "run") as run, \
              mock.patch.object(cli.os, "chdir") as chdir, \
-             mock.patch.object(cli.os, "execv") as execv:
+             mock.patch.object(cli.os, "execvp") as execvp:
             args.func(args)
         binary = str(cli.ROOT / "build/native_train_native_byte_small")
         run.assert_called_once_with([
             "bash", "build/build_native_train.sh", "native_byte_small", "3", binary,
         ])
         chdir.assert_called_once_with(cli.ROOT)
-        execv.assert_called_once_with(binary, [binary])
+        execvp.assert_called_once_with("flock", [
+            "flock", "--no-fork", "tests/benchmark_schedule/.native_runtime.lock", binary,
+        ])
 
     def test_legacy_per_step_flags_require_the_explicit_diagnostic_command(self):
         parser = cli.make_parser()

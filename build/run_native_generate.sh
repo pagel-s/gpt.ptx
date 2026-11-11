@@ -53,6 +53,7 @@ field() {
 }
 [[ $(field format) == baremetalchat_native_train_v1 && $(field profile) == "$profile" ]] || die "native model metadata does not match $profile"
 [[ $(field vocab_size) == 256 ]] || die "native byte generation requires vocab_size=256"
+[[ $(field real_token_embeddings) == 1 ]] || die "rebuild the native model with token-embedding input enabled"
 rows=$(field actual_context_rows)
 [[ $rows =~ ^[1-9][0-9]*$ && ${#rows} -le 6 ]] || die "invalid context size in $binary.meta"
 [[ $(field configured_seq_len) == "$rows" && $(field configured_device_batch_size) == 1 ]] || die "native byte generation requires a full-context, device-batch-1 model"

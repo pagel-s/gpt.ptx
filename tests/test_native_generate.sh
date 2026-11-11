@@ -20,6 +20,7 @@ vocab_size=256
 configured_seq_len=8
 actual_context_rows=8
 configured_device_batch_size=1
+real_token_embeddings=1
 META
 cat >"$fixture/build/native_train_$profile" <<'STUB'
 #!/usr/bin/env bash

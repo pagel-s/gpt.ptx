@@ -913,7 +913,9 @@ def cmd_nanochat_native_train(args: argparse.Namespace) -> None:
         str(args.steps), str(output),
     ])
     os.chdir(ROOT)
-    os.execv(str(output), [str(output)])
+    os.execvp("flock", [
+        "flock", "--no-fork", "tests/benchmark_schedule/.native_runtime.lock", str(output),
+    ])
 
 
 def cmd_nanochat_staged_check(args: argparse.Namespace) -> None:
