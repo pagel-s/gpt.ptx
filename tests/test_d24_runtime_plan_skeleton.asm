@@ -1920,6 +1920,12 @@ section .data
     lm_head_weight_grad_sample_output_file db "tests/benchmark_schedule/d24_lm_head_weight_grad_sample_f32.bin", 0
     backward_zero_seed times RMS_PROBE_VALUES dd 0
 
+    softmax_long_register_kernel_name db "softmax_long_register_f32", 0
+
+    softmax_backward_long_register_kernel_name db "softmax_backward_long_register_f32", 0
+
+    softmax_backward_mask_long_register_kernel_name db "softmax_backward_mask_long_register_f32", 0
+
 section .bss
     manifest_buf resb MANIFEST_BYTES
     manifest_read_probe resb 1
@@ -2394,6 +2400,12 @@ section .bss
     microbatch_host resb MICRO_SLICE_BYTES
     embedding_pos_zero resd D24_POS_VALUES
     summary_buf resq SUMMARY_VALUES
+
+    cu_func_softmax_long_register resq 1
+
+    cu_func_softmax_backward_long_register resq 1
+
+    cu_func_softmax_backward_mask_long_register resq 1
 
 section .text
 global _start
@@ -4615,18 +4627,39 @@ extern adamw_packed_parameter_offset
 %endif
 %endmacro
 
-; Register-only softmax rows have no inter-warp barriers or shared state.
-; Pack four independent rows into each block; larger/non-warp launches retain
-; their original one-row block and general reduction fallback.
-%macro GROUP_REGISTER_SOFTMAX_ROWS 1
+; Keep long-row register occupancy out of the common <=1024-column kernels.
+; Short register-only rows share four warps per block once there are enough
+; rows; every BF16 or general shared-memory fallback keeps one row per block.
+%macro SELECT_REGISTER_SOFTMAX_ROWS 1
+%ifndef D24_BF16_ACT
     cmp r8, 32
     jne %%done
+    cmp qword [%1], 1024
+    jbe %%short
     cmp qword [%1], 2048
     ja %%done
+    cmp rdi, [cu_func_softmax]
+    jne %%backward
+    mov rdi, [cu_func_softmax_long_register]
+    jmp %%done
+%%backward:
+    cmp rdi, [cu_func_softmax_backward]
+    jne %%masked
+    mov rdi, [cu_func_softmax_backward_long_register]
+    jmp %%done
+%%masked:
+    mov rdi, [cu_func_softmax_backward_mask_long_register]
+    jmp %%done
+%%short:
+    cmp qword [%1], 128
+    ja %%done
+    cmp rsi, 128
+    jb %%done
     add rsi, 3
     shr rsi, 2
     mov r9, 4
 %%done:
+%endif
 %endmacro
 
 %macro RUN_FORWARD_ATTENTION_VALUE 2
@@ -4651,7 +4684,7 @@ extern adamw_packed_parameter_offset
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
-    GROUP_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
+    SELECT_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -7347,6 +7380,18 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [rmsnorm_backward_residual_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_softmax_long_register]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_long_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_long_register]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_long_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_mask_long_register]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_mask_long_register_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_softmax_backward_mask]
     mov rsi, [cu_module]
     lea rdx, [softmax_backward_mask_kernel_name]
@@ -8533,7 +8578,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
-    GROUP_REGISTER_SOFTMAX_ROWS all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_COLS * 8
+    SELECT_REGISTER_SOFTMAX_ROWS all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -10857,7 +10902,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [attention_value_in + VALUE_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
-    GROUP_REGISTER_SOFTMAX_ROWS attention_value_in + VALUE_SOFTMAX_COLS * 8
+    SELECT_REGISTER_SOFTMAX_ROWS attention_value_in + VALUE_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -11003,7 +11048,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [layer3_attention_value_in + VALUE_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
-    GROUP_REGISTER_SOFTMAX_ROWS layer3_attention_value_in + VALUE_SOFTMAX_COLS * 8
+    SELECT_REGISTER_SOFTMAX_ROWS layer3_attention_value_in + VALUE_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15920,7 +15965,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
-    GROUP_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
+    SELECT_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
     push 0
     lea rax, [kernel_args]
     push rax
