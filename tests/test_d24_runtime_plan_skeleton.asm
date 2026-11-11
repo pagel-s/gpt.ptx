@@ -1190,6 +1190,9 @@ extern print_uint
 %ifdef D24_BATCHED_TRAINING
     BATCH_ATTENTION_ROWS
 %ifidni %1, score
+%ifdef D24_BATCH_REGISTER_SCORES
+    mov r8, 64
+%endif
     mov rdx, ((D24_SEQ_LEN + 31) / 32)
     cmp rsi, rdx
     cmova rsi, rdx
@@ -1205,6 +1208,11 @@ extern print_uint
 %define D24_HEAD_DIM 128
 %endif
 %define D24_HEAD_COUNT (D24_HIDDEN_DIM / D24_HEAD_DIM)
+%ifdef D24_BATCHED_TRAINING
+%if (D24_SEQ_LEN >= 128) && ((D24_SEQ_LEN % 32) = 0) && ((D24_HEAD_DIM % 32) = 0)
+%define D24_BATCH_REGISTER_SCORES 1
+%endif
+%endif
 %define D24_VALUE_GATE_CHANNELS 12
 
 ; A resident parameter gradient can be accumulated in its product epilogue.
@@ -1454,8 +1462,13 @@ section .data
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
 %ifdef D24_BATCHED_TRAINING
     attention_scores_kernel_name db "attention_scores_f32_batch", 0
+%ifdef D24_BATCH_REGISTER_SCORES
+    attention_scores_tiled_kernel_name db "attention_scores_register_f32_batch", 0
+    attention_scores_window_tiled_kernel_name db "attention_scores_window_register_f32_batch", 0
+%else
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled_batch", 0
     attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled_batch", 0
+%endif
     attention_value_register_kernel_name db "attention_value_register_f32_batch", 0
     attention_colreduce_register_kernel_name db "attention_colreduce_register_f32_batch", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled_batch", 0
@@ -1478,8 +1491,13 @@ section .data
     kv_cache_decode_kernel_name db "kv_cache_decode_attention_f32", 0
 %ifdef D24_BATCHED_TRAINING
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32_batch", 0
+%ifdef D24_BATCH_REGISTER_SCORES
+    attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_register_f32_batch", 0
+    attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_register_f32_batch", 0
+%else
     attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled_batch", 0
     attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_f32_tiled_batch", 0
+%endif
 %else
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32", 0
     attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled", 0
