@@ -38,6 +38,9 @@ output=${1:-build/benchmark_$(date +%Y%m%d_%H%M%S)_$$}
 mkdir -p "$output"
 output=$(realpath "$output")
 mkdir -p "$output/data" "$output/logs"
+export MPLCONFIGDIR=$output/cache/matplotlib
+export TORCHINDUCTOR_CACHE_DIR=$output/cache/inductor
+export TRITON_CACHE_DIR=$output/cache/triton
 revision=$(git rev-parse HEAD)
 workspace=$(mktemp -d "${TMPDIR:-/tmp}/baremetalchat-benchmark.XXXXXX")
 git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$workspace"
