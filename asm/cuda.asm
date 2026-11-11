@@ -25,6 +25,9 @@ extern cuStreamBeginCapture_v2
 extern cuStreamEndCapture
 extern cuGraphInstantiateWithFlags
 extern cuGraphLaunch
+extern cuGraphDestroy
+extern cuGraphExecDestroy
+extern cuStreamDestroy_v2
 extern cuStreamSynchronize
 extern cuFuncSetAttribute
 extern cuDeviceCanAccessPeer
@@ -70,6 +73,10 @@ global cuda_device_can_access_peer
 global cuda_ctx_enable_peer_access
 global cuda_memcpy_peer
 global cuda_ctx_set_current
+global cuda_graph_region_begin
+global cuda_graph_region_end
+global cuda_graph_region_destroy
+global cuda_cache_enable
 
 section .data
     cuda_msg_launches db "LAUNCHES "
@@ -136,6 +143,19 @@ section .bss
     cuda_sync_count resq 1
     cuda_fail_site resq 1
     cuda_fail_args resq 3
+    ; Temporary capture state for the single host submission thread. Graph
+    ; executable handles belong to callers and never outlive their workspaces.
+    cuda_capture_stream resq 1
+    cuda_capture_slot resq 1
+    cuda_capture_graph resq 1
+    cuda_capture_failed resd 1
+    alignb 8
+    cuda_cache_context resq 1
+    cuda_cache_free_bytes resq 1
+    cuda_cache_entries resq 1
+    ; ptr, allocation bytes, free flag. Active blocks remain ordinary live
+    ; allocations; only returned blocks contribute to the bounded cache budget.
+    cuda_cache_blocks resq 256 * 3
 
 section .text
 
@@ -201,6 +221,9 @@ cuda_module_get_function:
     CUDA_CALL cuModuleGetFunction, err_cuModuleGetFunction, len_cuModuleGetFunction
 
 cuda_mem_alloc:
+    cmp qword [cuda_cache_context], 0
+    jne cuda_mem_alloc_cached
+cuda_mem_alloc_raw:
     CUDA_CALL cuMemAlloc_v2, err_cuMemAlloc, len_cuMemAlloc
 
 ; cuda_mem_host_register(void* p=rdi, size_t bytes=rsi, unsigned flags=rdx)
@@ -334,6 +357,13 @@ cuda_launch_kernel:
     mov rax, [rbp+24]
     mov [rsp+8], rax
     mov rax, [rbp+32]
+    ; During an optional fixed-region capture, route null-stream launches to
+    ; the temporary nonblocking stream. No work executes there: the completed
+    ; graph is submitted on the null stream, preserving surrounding ordering.
+    cmp qword [cuda_capture_stream], 0
+    je .launch_stream_ready
+    mov rax, [cuda_capture_stream]
+.launch_stream_ready:
     mov [rsp+16], rax
     mov rax, [rbp+40]
     mov [rsp+24], rax
@@ -349,6 +379,14 @@ cuda_launch_kernel:
     jne .fail
     ret
 .fail:
+    cmp qword [cuda_capture_stream], 0
+    je .launch_fatal
+    ; EndCapture must still run after invalidation. The caller will then issue
+    ; the entire region normally, where a genuine kernel error remains fatal.
+    mov dword [cuda_capture_failed], 1
+    xor eax, eax
+    ret
+.launch_fatal:
     push rax
     mov rdi, err_cuLaunchKernel
     mov rsi, len_cuLaunchKernel
@@ -391,6 +429,9 @@ cuda_ctx_synchronize:
     CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
 
 cuda_mem_free:
+    cmp qword [cuda_cache_context], 0
+    jne cuda_mem_free_cached
+cuda_mem_free_raw:
 %ifdef CUDA_LEAK_FREE
     ; MEASUREMENT ONLY (never ship): cuMemFree is a context-wide sync point.
     ; nsys says it costs 18.0s of host time per seq2048 step over 1,782 calls,
@@ -406,6 +447,14 @@ cuda_module_unload:
     CUDA_CALL cuModuleUnload, err_cuModuleUnload, len_cuModuleUnload
 
 cuda_ctx_destroy:
+    cmp rdi, [cuda_cache_context]
+    jne .destroy
+    ; cuCtxDestroy releases both live and cached storage. The next context must
+    ; never see stale pointers from this invocation.
+    mov qword [cuda_cache_context], 0
+    mov qword [cuda_cache_entries], 0
+    mov qword [cuda_cache_free_bytes], 0
+.destroy:
     CUDA_CALL cuCtxDestroy_v2, err_cuCtxDestroy, len_cuCtxDestroy
 
 ; --- CUDA graph / stream-capture driver API (the launch-bound fix: record a launch
@@ -437,3 +486,247 @@ cuda_stream_synchronize:
 ; cuda_func_set_attribute(CUfunction f=rdi, CUfunction_attribute a=rsi, int v=rdx)
 cuda_func_set_attribute:
     CUDA_CALL cuFuncSetAttribute, err_cuGraph, len_cuGraph
+
+; Optional graph regions. These APIs are for a single host thread and regions
+; containing only ordered null-stream kernel launches over persistent pointers.
+; The caller owns one zero-initialized CUgraphExec slot per fixed launch shape.
+; A slot of -1 selects the ordinary launch path after an unsupported capture.
+;
+; begin(slot=rdi) -> eax=0 if replayed, eax=1 to execute the region's launch code.
+; end() -> eax=1 if capture failed and the region must be executed again, directly.
+;          eax=0 if it was either executed directly or successfully replayed.
+; No dynamic optimizer parameters may be captured by these helpers.
+%macro CUDA_OPTIONAL_CALL 1
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    call %1
+    mov rsp, rbp
+    pop rbp
+%endmacro
+
+cuda_graph_region_begin:
+    mov rax, [rdi]
+    cmp rax, -1
+    je .direct
+    test rax, rax
+    jz .capture
+    mov rdi, rax
+    xor esi, esi
+    call cuda_graph_launch
+    xor eax, eax
+    ret
+.capture:
+    mov [cuda_capture_slot], rdi
+    mov dword [cuda_capture_failed], 0
+    mov qword [cuda_capture_graph], 0
+    lea rdi, [cuda_capture_stream]
+    mov esi, 1                       ; CU_STREAM_NON_BLOCKING: capture only
+    CUDA_OPTIONAL_CALL cuStreamCreate
+    test eax, eax
+    jnz .disable
+    mov rdi, [cuda_capture_stream]
+    xor esi, esi                     ; CU_STREAM_CAPTURE_MODE_GLOBAL
+    CUDA_OPTIONAL_CALL cuStreamBeginCapture_v2
+    test eax, eax
+    jz .direct
+    mov rdi, [cuda_capture_stream]
+    CUDA_OPTIONAL_CALL cuStreamDestroy_v2
+.disable:
+    mov qword [cuda_capture_stream], 0
+    mov rax, [cuda_capture_slot]
+    mov qword [rax], -1
+.direct:
+    mov eax, 1
+    ret
+
+cuda_graph_region_end:
+    cmp qword [cuda_capture_stream], 0
+    je .done
+    mov rdi, [cuda_capture_stream]
+    lea rsi, [cuda_capture_graph]
+    CUDA_OPTIONAL_CALL cuStreamEndCapture
+    test eax, eax
+    jz .capture_ended
+    mov dword [cuda_capture_failed], 1
+.capture_ended:
+    mov rdi, [cuda_capture_stream]
+    mov qword [cuda_capture_stream], 0
+    CUDA_OPTIONAL_CALL cuStreamDestroy_v2
+    cmp dword [cuda_capture_failed], 0
+    jne .discard
+    cmp qword [cuda_capture_graph], 0
+    je .disable
+    mov rdi, [cuda_capture_slot]
+    mov rsi, [cuda_capture_graph]
+    xor edx, edx
+    CUDA_OPTIONAL_CALL cuGraphInstantiateWithFlags
+    test eax, eax
+    jz .instantiate_done
+    mov dword [cuda_capture_failed], 1
+.instantiate_done:
+.discard:
+    mov rdi, [cuda_capture_graph]
+    test rdi, rdi
+    jz .disable
+    CUDA_OPTIONAL_CALL cuGraphDestroy
+    mov qword [cuda_capture_graph], 0
+    cmp dword [cuda_capture_failed], 0
+    jne .disable
+    mov rax, [cuda_capture_slot]
+    mov rdi, [rax]
+    xor esi, esi
+    call cuda_graph_launch
+.done:
+    xor eax, eax
+    ret
+.disable:
+    mov rax, [cuda_capture_slot]
+    mov qword [rax], -1
+    mov eax, 1                       ; captured launches have not executed yet
+    ret
+
+cuda_graph_region_destroy:
+    mov rax, [rdi]
+    mov qword [rdi], 0
+    test rax, rax
+    jle .done
+    mov rdi, rax
+    CUDA_CALL cuGraphExecDestroy, err_cuGraph, len_cuGraph
+.done:
+    xor eax, eax
+    ret
+
+; Enable bounded reuse for this invocation's single context and null-stream
+; submission thread. Returning a block to the cache does not wait for the GPU:
+; every later use is ordered behind its earlier kernels in the same stream.
+; Keep at most 64 MiB of idle blocks, each at most 16 MiB. Larger requests retain
+; their ordinary lifetimes. On allocation pressure all idle blocks are released
+; before retrying, so the cache cannot cause an otherwise avoidable OOM.
+cuda_cache_enable:
+    mov [cuda_cache_context], rdi
+    ret
+
+cuda_mem_alloc_cached:
+    push r12
+    push r13
+    push r14
+    mov r12, rdi                     ; output pointer
+    mov r13, rsi                     ; requested bytes
+    xor r14d, r14d
+.find:
+    cmp r14, [cuda_cache_entries]
+    jae .allocate
+    lea rax, [r14 + r14 * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    cmp qword [r10 + 16], 1
+    jne .next
+    cmp [r10 + 8], r13               ; exact-size reuse preserves allocation bounds
+    jne .next
+    mov rax, [r10]
+    mov [r12], rax
+    mov qword [r10 + 16], 0
+    sub [cuda_cache_free_bytes], r13
+    xor eax, eax
+    jmp .done
+.next:
+    inc r14
+    jmp .find
+.allocate:
+    mov rdi, r12
+    mov rsi, r13
+    CUDA_OPTIONAL_CALL cuMemAlloc_v2
+    test eax, eax
+    jz .track
+    cmp eax, 2                       ; CUDA_ERROR_OUT_OF_MEMORY
+    jne .retry_raw
+    call cuda_cache_release_idle
+.retry_raw:
+    mov rdi, r12
+    mov rsi, r13
+    call cuda_mem_alloc_raw           ; checked retry reports any genuine failure
+.track:
+    cmp r13, 16 * 1024 * 1024
+    ja .success
+    xor r14d, r14d
+.empty:
+    cmp r14, [cuda_cache_entries]
+    jae .append
+    lea rax, [r14 + r14 * 2]
+    cmp qword [cuda_cache_blocks + rax * 8], 0
+    je .record
+    inc r14
+    jmp .empty
+.append:
+    cmp r14, 256
+    jae .success                     ; untracked blocks use normal cuda_mem_free
+    inc qword [cuda_cache_entries]
+.record:
+    lea rax, [r14 + r14 * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    mov rax, [r12]
+    mov [r10], rax
+    mov [r10 + 8], r13
+    mov qword [r10 + 16], 0
+.success:
+    xor eax, eax
+.done:
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+cuda_mem_free_cached:
+    test rdi, rdi
+    jz cuda_mem_free_raw
+    xor ecx, ecx
+.find:
+    cmp rcx, [cuda_cache_entries]
+    jae cuda_mem_free_raw
+    lea rax, [rcx + rcx * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    cmp [r10], rdi
+    je .found
+    inc rcx
+    jmp .find
+.found:
+    ; Do not turn an invalid double-free into two owners of the same block.
+    cmp qword [r10 + 16], 0
+    jne .double_free
+    mov rax, [cuda_cache_free_bytes]
+    add rax, [r10 + 8]
+    cmp rax, 64 * 1024 * 1024
+    ja .uncache
+    mov [cuda_cache_free_bytes], rax
+    mov qword [r10 + 16], 1
+    xor eax, eax
+    ret
+.double_free:
+    mov rax, [r10 + 8]
+    sub [cuda_cache_free_bytes], rax
+.uncache:
+    mov qword [r10], 0
+    mov qword [r10 + 16], 0
+    jmp cuda_mem_free_raw
+
+cuda_cache_release_idle:
+    push r12
+    xor r12d, r12d
+.next:
+    cmp r12, [cuda_cache_entries]
+    jae .done
+    lea rax, [r12 + r12 * 2]
+    lea r10, [cuda_cache_blocks + rax * 8]
+    cmp qword [r10 + 16], 1
+    jne .advance
+    mov rdi, [r10]
+    mov qword [r10], 0
+    mov qword [r10 + 16], 0
+    call cuda_mem_free_raw
+.advance:
+    inc r12
+    jmp .next
+.done:
+    mov qword [cuda_cache_free_bytes], 0
+    pop r12
+    ret

@@ -75,6 +75,15 @@ extern sys_print
 %ifndef FUSE_KLOOP_STEPS
 %define FUSE_KLOOP_STEPS 1
 %endif
+%ifdef FUSE_KLOOP
+%ifdef FUSE_MUON
+%define MUON_POLAR_GRAPHS 1
+%define MUON_FUSED_POINTWISE 1
+extern cuda_graph_region_begin
+extern cuda_graph_region_end
+extern cuda_graph_region_destroy
+%endif
+%endif
 
 %ifndef MUON_GATE_PLAN_BIN
 %define MUON_GATE_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_muon_gate_plan_i64.bin"
@@ -106,18 +115,32 @@ extern sys_print
 section .data
     msg_ok db "D24 Muon gate optimizer pass completed", 10
     msg_ok_len equ $ - msg_ok
+%ifdef MUON_POLAR_GRAPHS
+    ; Four shapes share persistent scratch, but have different kernel dimensions.
+    ; These handles are invocation-local and destroyed before scratch is freed.
+    muon_polar_graphs times 4 dq 0
+%endif
     ptx_src incbin "ptx/kernels.ptx"
     db 0
 
     momentum_name db "muon_momentum_nesterov_f32", 0
+%ifdef MUON_FUSED_POINTWISE
+    momentum_row_name db "muon_momentum_row_square_warp_f32", 0
+    apply_cautious_name db "muon_apply_variance_cautious_f32", 0
+%endif
     row_square_name db "muon_row_square_warp_f32", 0
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
-    gram_name db "muon_gram32_f32", 0
+    gram_name db "muon_gram_symmetric32_f32", 0
+    gram_split4_name db "muon_gram_split4_symmetric64_async_f32", 0
+    gram_split4_small_name db "muon_gram_split4_symmetric32_f32", 0
+    gram_reduce4_name db "muon_gram_reduce4_f32", 0
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
-    matmul64_name db "muon_product64_f32", 0
+    matmul64_name db "muon_product64x32_async_f32", 0
+    matmul128_name db "muon_product128x32_async_f32", 0
+    matmul_square64_name db "muon_product64x64_async_f32", 0
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
@@ -157,14 +180,23 @@ section .bss
     cu_ctx resq 1
     cu_module resq 1
     f_momentum resq 1
+%ifdef MUON_FUSED_POINTWISE
+    f_momentum_row resq 1
+    f_apply_cautious resq 1
+%endif
     f_row_square resq 1
     f_reduce resq 1
     f_normalize resq 1
     f_gram resq 1
+    f_gram_split4 resq 1
+    f_gram_split4_small resq 1
+    f_gram_reduce4 resq 1
     f_gram64 resq 1
     f_gram_tall64 resq 1
     f_matmul resq 1
     f_matmul64 resq 1
+    f_matmul128 resq 1
+    f_matmul_square64 resq 1
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
@@ -174,6 +206,7 @@ section .bss
     f_cautious resq 1
     kernel_args resq 16
     d_ptrs resq 16
+    d_resident_grad resq 1
     source_fd resq 1
     gradient_fd resq 1
     output_fd resq 1
@@ -271,7 +304,15 @@ global _start
 %endmacro
 
 %macro SET_PTR_ARG 2
+%ifdef MUON_POLAR_GRAPHS
+%if %2 = 8
+    lea rax, [d_resident_grad]
+%else
     lea rax, [d_ptrs + %2]
+%endif
+%else
+    lea rax, [d_ptrs + %2]
+%endif
     mov [kernel_args + %1], rax
 %endmacro
 
@@ -458,14 +499,23 @@ _start:
 %endif
 
     GET_FUNC f_momentum, momentum_name
+%ifdef MUON_FUSED_POINTWISE
+    GET_FUNC f_momentum_row, momentum_row_name
+    GET_FUNC f_apply_cautious, apply_cautious_name
+%endif
     GET_FUNC f_row_square, row_square_name
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
+    GET_FUNC f_gram_split4, gram_split4_name
+    GET_FUNC f_gram_split4_small, gram_split4_small_name
+    GET_FUNC f_gram_reduce4, gram_reduce4_name
     GET_FUNC f_gram64, gram64_name
     GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
     GET_FUNC f_matmul64, matmul64_name
+    GET_FUNC f_matmul128, matmul128_name
+    GET_FUNC f_matmul_square64, matmul_square64_name
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name
@@ -1340,12 +1390,19 @@ _start:
     ; stream this matrix's gradient into slot 8
 %ifdef FUSE_MUON
     ; fused: the reduced gradient is already resident (runtime's d_reduced, same
-    ; frontier layout as the disk file), so device-copy the slice — no disk.
+    ; frontier layout as the disk file). The K-loop reads its immutable slice
+    ; directly; d_ptrs[8] still owns its allocation for ordinary cleanup.
+%ifdef FUSE_KLOOP
+    mov rax, [fuse_grad_devptr]
+    add rax, [current_grad_off]
+    mov [d_resident_grad], rax
+%else
     mov rdi, [d_ptrs + 8]
     mov rsi, [fuse_grad_devptr]
     add rsi, [current_grad_off]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_dtod
+%endif
 %else
     mov rdi, [gradient_fd]
     lea rsi, [h_large_grad]
@@ -1446,6 +1503,16 @@ _start:
     jmp .res_step_loop
 %endif
 .res_steps_done:
+%ifdef MUON_POLAR_GRAPHS
+    lea rdi, [muon_polar_graphs + 0 * 8]
+    call cuda_graph_region_destroy
+    lea rdi, [muon_polar_graphs + 1 * 8]
+    call cuda_graph_region_destroy
+    lea rdi, [muon_polar_graphs + 2 * 8]
+    call cuda_graph_region_destroy
+    lea rdi, [muon_polar_graphs + 3 * 8]
+    call cuda_graph_region_destroy
+%endif
 
     ; ---- write the resident state to the checkpoint once ----
     mov qword [current_row], 0

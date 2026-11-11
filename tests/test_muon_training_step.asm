@@ -25,11 +25,16 @@ section .data
     row_square_name db "muon_row_square_warp_f32", 0
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
-    gram_name db "muon_gram32_f32", 0
+    gram_name db "muon_gram_symmetric32_f32", 0
+    gram_split4_name db "muon_gram_split4_symmetric64_async_f32", 0
+    gram_split4_small_name db "muon_gram_split4_symmetric32_f32", 0
+    gram_reduce4_name db "muon_gram_reduce4_f32", 0
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
-    matmul64_name db "muon_product64_f32", 0
+    matmul64_name db "muon_product64x32_async_f32", 0
+    matmul128_name db "muon_product128x32_async_f32", 0
+    matmul_square64_name db "muon_product64x64_async_f32", 0
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
@@ -73,10 +78,15 @@ section .bss
     f_reduce resq 1
     f_normalize resq 1
     f_gram resq 1
+    f_gram_split4 resq 1
+    f_gram_split4_small resq 1
+    f_gram_reduce4 resq 1
     f_gram64 resq 1
     f_gram_tall64 resq 1
     f_matmul resq 1
     f_matmul64 resq 1
+    f_matmul128 resq 1
+    f_matmul_square64 resq 1
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
@@ -225,10 +235,15 @@ _start:
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
+    GET_FUNC f_gram_split4, gram_split4_name
+    GET_FUNC f_gram_split4_small, gram_split4_small_name
+    GET_FUNC f_gram_reduce4, gram_reduce4_name
     GET_FUNC f_gram64, gram64_name
     GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
     GET_FUNC f_matmul64, matmul64_name
+    GET_FUNC f_matmul128, matmul128_name
+    GET_FUNC f_matmul_square64, matmul_square64_name
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name
