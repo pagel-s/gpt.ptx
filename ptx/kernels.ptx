@@ -60182,12 +60182,13 @@ $L_cba_done:
 }
 
 // Separate long-row entries retain the smaller kernels' register occupancy.
-// Attention rows have exactly -Inf above the causal diagonal. Avoid reading it.
+// Attention rows have exactly -Inf outside the causal window. Avoid reading it.
 .visible .entry attention_softmax_long_register_f32(
     .param .u64 A,
     .param .u64 C_out,
     .param .u32 R,
-    .param .u32 C
+    .param .u32 C,
+    .param .u32 Window
 )
 {
     .reg .pred %pwarp<2>;
@@ -60207,14 +60208,18 @@ $L_cba_done:
     .reg .b32 %lr<6>;
     .reg .b64 %ld<6>;
     .reg .f32 %lf<132>;
-    .reg .b32 %causal_row;
+    .reg .b32 %causal_row, %window_begin, %window_width;
+    .reg .pred %window_valid;
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [C_out];
     ld.param.u32 %r1, [R];
     ld.param.u32 %r2, [C];
+    ld.param.u32 %window_width, [Window];
 
     mov.u32 %r3, %ctaid.x; // head-major attention row
     rem.u32 %causal_row, %r3, %r2;
+    min.u32 %window_begin, %causal_row, %window_width;
+    sub.u32 %window_begin, %causal_row, %window_begin;
     mov.u32 %r4, %ntid.x;
     mov.u32 %r5, %tid.x;
 
@@ -60365,6 +60370,8 @@ $L_sm_long_register:
     mov.f32 %lf129, 0fff800000;
     add.u32 %lr1, %r5, 0;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf1, 0fff800000;
@@ -60372,6 +60379,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf1;
     add.u32 %lr1, %r5, 32;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf2, 0fff800000;
@@ -60379,6 +60388,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf2;
     add.u32 %lr1, %r5, 64;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf3, 0fff800000;
@@ -60386,6 +60397,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf3;
     add.u32 %lr1, %r5, 96;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf4, 0fff800000;
@@ -60393,6 +60406,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf4;
     add.u32 %lr1, %r5, 128;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf5, 0fff800000;
@@ -60400,6 +60415,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf5;
     add.u32 %lr1, %r5, 160;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf6, 0fff800000;
@@ -60407,6 +60424,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf6;
     add.u32 %lr1, %r5, 192;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf7, 0fff800000;
@@ -60414,6 +60433,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf7;
     add.u32 %lr1, %r5, 224;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf8, 0fff800000;
@@ -60421,6 +60442,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf8;
     add.u32 %lr1, %r5, 256;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf9, 0fff800000;
@@ -60428,6 +60451,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf9;
     add.u32 %lr1, %r5, 288;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf10, 0fff800000;
@@ -60435,6 +60460,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf10;
     add.u32 %lr1, %r5, 320;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf11, 0fff800000;
@@ -60442,6 +60469,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf11;
     add.u32 %lr1, %r5, 352;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf12, 0fff800000;
@@ -60449,6 +60478,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf12;
     add.u32 %lr1, %r5, 384;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf13, 0fff800000;
@@ -60456,6 +60487,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf13;
     add.u32 %lr1, %r5, 416;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf14, 0fff800000;
@@ -60463,6 +60496,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf14;
     add.u32 %lr1, %r5, 448;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf15, 0fff800000;
@@ -60470,6 +60505,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf15;
     add.u32 %lr1, %r5, 480;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf16, 0fff800000;
@@ -60477,6 +60514,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf16;
     add.u32 %lr1, %r5, 512;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf17, 0fff800000;
@@ -60484,6 +60523,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf17;
     add.u32 %lr1, %r5, 544;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf18, 0fff800000;
@@ -60491,6 +60532,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf18;
     add.u32 %lr1, %r5, 576;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf19, 0fff800000;
@@ -60498,6 +60541,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf19;
     add.u32 %lr1, %r5, 608;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf20, 0fff800000;
@@ -60505,6 +60550,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf20;
     add.u32 %lr1, %r5, 640;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf21, 0fff800000;
@@ -60512,6 +60559,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf21;
     add.u32 %lr1, %r5, 672;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf22, 0fff800000;
@@ -60519,6 +60568,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf22;
     add.u32 %lr1, %r5, 704;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf23, 0fff800000;
@@ -60526,6 +60577,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf23;
     add.u32 %lr1, %r5, 736;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf24, 0fff800000;
@@ -60533,6 +60586,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf24;
     add.u32 %lr1, %r5, 768;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf25, 0fff800000;
@@ -60540,6 +60595,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf25;
     add.u32 %lr1, %r5, 800;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf26, 0fff800000;
@@ -60547,6 +60604,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf26;
     add.u32 %lr1, %r5, 832;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf27, 0fff800000;
@@ -60554,6 +60613,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf27;
     add.u32 %lr1, %r5, 864;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf28, 0fff800000;
@@ -60561,6 +60622,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf28;
     add.u32 %lr1, %r5, 896;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf29, 0fff800000;
@@ -60568,6 +60631,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf29;
     add.u32 %lr1, %r5, 928;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf30, 0fff800000;
@@ -60575,6 +60640,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf30;
     add.u32 %lr1, %r5, 960;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf31, 0fff800000;
@@ -60582,6 +60649,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf31;
     add.u32 %lr1, %r5, 992;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf32, 0fff800000;
@@ -60589,6 +60658,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf32;
     add.u32 %lr1, %r5, 1024;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf33, 0fff800000;
@@ -60596,6 +60667,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf33;
     add.u32 %lr1, %r5, 1056;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf34, 0fff800000;
@@ -60603,6 +60676,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf34;
     add.u32 %lr1, %r5, 1088;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf35, 0fff800000;
@@ -60610,6 +60685,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf35;
     add.u32 %lr1, %r5, 1120;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf36, 0fff800000;
@@ -60617,6 +60694,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf36;
     add.u32 %lr1, %r5, 1152;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf37, 0fff800000;
@@ -60624,6 +60703,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf37;
     add.u32 %lr1, %r5, 1184;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf38, 0fff800000;
@@ -60631,6 +60712,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf38;
     add.u32 %lr1, %r5, 1216;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf39, 0fff800000;
@@ -60638,6 +60721,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf39;
     add.u32 %lr1, %r5, 1248;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf40, 0fff800000;
@@ -60645,6 +60730,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf40;
     add.u32 %lr1, %r5, 1280;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf41, 0fff800000;
@@ -60652,6 +60739,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf41;
     add.u32 %lr1, %r5, 1312;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf42, 0fff800000;
@@ -60659,6 +60748,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf42;
     add.u32 %lr1, %r5, 1344;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf43, 0fff800000;
@@ -60666,6 +60757,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf43;
     add.u32 %lr1, %r5, 1376;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf44, 0fff800000;
@@ -60673,6 +60766,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf44;
     add.u32 %lr1, %r5, 1408;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf45, 0fff800000;
@@ -60680,6 +60775,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf45;
     add.u32 %lr1, %r5, 1440;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf46, 0fff800000;
@@ -60687,6 +60784,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf46;
     add.u32 %lr1, %r5, 1472;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf47, 0fff800000;
@@ -60694,6 +60793,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf47;
     add.u32 %lr1, %r5, 1504;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf48, 0fff800000;
@@ -60701,6 +60802,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf48;
     add.u32 %lr1, %r5, 1536;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf49, 0fff800000;
@@ -60708,6 +60811,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf49;
     add.u32 %lr1, %r5, 1568;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf50, 0fff800000;
@@ -60715,6 +60820,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf50;
     add.u32 %lr1, %r5, 1600;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf51, 0fff800000;
@@ -60722,6 +60829,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf51;
     add.u32 %lr1, %r5, 1632;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf52, 0fff800000;
@@ -60729,6 +60838,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf52;
     add.u32 %lr1, %r5, 1664;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf53, 0fff800000;
@@ -60736,6 +60847,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf53;
     add.u32 %lr1, %r5, 1696;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf54, 0fff800000;
@@ -60743,6 +60856,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf54;
     add.u32 %lr1, %r5, 1728;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf55, 0fff800000;
@@ -60750,6 +60865,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf55;
     add.u32 %lr1, %r5, 1760;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf56, 0fff800000;
@@ -60757,6 +60874,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf56;
     add.u32 %lr1, %r5, 1792;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf57, 0fff800000;
@@ -60764,6 +60883,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf57;
     add.u32 %lr1, %r5, 1824;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf58, 0fff800000;
@@ -60771,6 +60892,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf58;
     add.u32 %lr1, %r5, 1856;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf59, 0fff800000;
@@ -60778,6 +60901,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf59;
     add.u32 %lr1, %r5, 1888;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf60, 0fff800000;
@@ -60785,6 +60910,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf60;
     add.u32 %lr1, %r5, 1920;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf61, 0fff800000;
@@ -60792,6 +60919,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf61;
     add.u32 %lr1, %r5, 1952;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf62, 0fff800000;
@@ -60799,6 +60928,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf62;
     add.u32 %lr1, %r5, 1984;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf63, 0fff800000;
@@ -60806,6 +60937,8 @@ $L_sm_long_register:
     max.f32 %lf129, %lf129, %lf63;
     add.u32 %lr1, %r5, 2016;
     setp.le.u32 %lp1, %lr1, %causal_row;
+    setp.ge.u32 %window_valid, %lr1, %window_begin;
+    and.pred %lp1, %lp1, %window_valid;
     mul.wide.u32 %ld1, %lr1, 4;
     add.s64 %ld2, %rd1, %ld1;
     mov.f32 %lf64, 0fff800000;

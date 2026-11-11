@@ -4685,6 +4685,8 @@ extern adamw_packed_parameter_offset
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
 
     mov rdi, [cu_func_softmax]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_GRID_BLOCKS * 8]
@@ -8607,6 +8609,8 @@ generation_reforward:
     mov [kernel_args + 2 * 8], rax
     lea rax, [all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [all_layer_forward_plan_in + FORWARD_PLAN_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
     mov rdi, [cu_func_softmax]
     mov rsi, [all_layer_forward_plan_in + FORWARD_PLAN_SOFTMAX_GRID_BLOCKS * 8]
     mov rdx, 1
@@ -10930,6 +10934,8 @@ generation_reforward:
     mov [kernel_args + 2 * 8], rax
     lea rax, [attention_value_in + VALUE_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [attention_score_in + SCORE_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
 
     mov rdi, [cu_func_softmax]
     mov rsi, [attention_value_in + VALUE_SOFTMAX_GRID_BLOCKS * 8]
@@ -11076,6 +11082,8 @@ generation_reforward:
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer3_attention_value_in + VALUE_SOFTMAX_COLS * 8]
     mov [kernel_args + 3 * 8], rax
+    lea rax, [layer3_attention_score_in + SCORE_ATTENTION_WINDOW * 8]
+    mov [kernel_args + 4 * 8], rax
 
     mov rdi, [cu_func_softmax]
     mov rsi, [layer3_attention_value_in + VALUE_SOFTMAX_GRID_BLOCKS * 8]
