@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | After five agents ms | After nineteen agents ms | After twenty-four agents ms | Latest speedup |
+| Layers × width | Parameters | Original ms | After five agents ms | After twenty-four agents ms | After twenty-nine agents ms | Latest speedup |
 |---|---:|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.34 | 2.52 | 4.35× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.23 | 4.61 | 4.96× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.51 | 8.05 | 5.74× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 23.46 | 22.41 | 6.10× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 44.23 | 42.67 | 7.87× |
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 2.52 | 2.49 | 4.41× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 4.61 | 4.47 | 5.11× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.05 | 8.18 | 5.65× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 22.41 | 21.88 | 6.25× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 42.67 | 41.87 | 8.02× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -110,12 +110,44 @@ and then feeding native gradients to the reference optimizer passes both
 updates, with maximum parameter error `1.49e-8`. This result and the earlier
 large-model 41-step drift remain recorded numerical limits.
 
+The twenty-four-agent [combined numerical records](https://github.com/pagel-s/baremetalchat/blob/a0b7a3a186ea15229dbbe9daf1d51ce682b58ecb/docs/training-validation.json)
+remain available at their published revision.
+
 The final milestone and fresh PyTorch comparisons run after all optimizer jobs
 stop. One exclusive lock serializes builds, validation and measurements, and
 both implementations use CPUs 0–15. Earlier historical sweeps serialized GPU
 work but did not all fix CPU affinity. Every curve retains all ninety samples,
 including slower first repetitions. The [current scaling report](scaling.md)
 contains fresh PyTorch measurements, sequence and effective-batch sweeps.
+
+The twenty-nine-agent milestone is `d994d5b`. Five fresh contexts used 5, 5, 4,
+5 and 3 attempts. Four contributed selected changes; score/probability variants
+produced no reliable full-update gain and were rejected. Register tiles improve
+attention value and column-reduction products; vector shared reads improve
+weight and input gradients. Larger and rectangular forward tiles are selected
+for measured output-grid sizes. F32 accumulation order is preserved.
+
+The final combined source passed all five model-size gates and thirteen scaling
+geometries against eager and compiled PyTorch, retaining ninety samples per mode
+and point. Four independent K3 trajectories passed at odd, long and accumulated
+contexts, alongside 32 CPU tests and all three production workflows at
+accumulation eight. Selected changes separately passed exact 41-step native
+gradient and complete-state comparisons. The current reports retain the complete
+per-tensor independent results.
+
+Long-context throughput increased about 18–21% at lengths 1,024–2,048, and about
+22% at length 512 with effective batch eight, against the previous measured
+state. The [scaling plots](scaling.md) include the previous assembly/PTX curves;
+[scaling history](training-scaling-progress.json) preserves both complete sweeps.
+Compiled PyTorch remains faster at length 2,048 and larger device batches.
+
+Short-model timings are multimodal: identical source and binary under both
+labels showed an apparent 6% timing difference at 6 layers, width 192. A longer
+100-update warmup did not consistently remove it. Original, repeated and A/A
+diagnostics remain retained; published curves keep all ninety W10/N30/R3 samples.
+The eight-layer context-128 point increased slightly in this sweep. Tiny changes
+in historical short-model points should therefore be interpreted with their
+timing variability.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and

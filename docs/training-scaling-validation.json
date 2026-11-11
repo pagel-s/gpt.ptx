@@ -1,5 +1,5 @@
 {
-  "revision": "2a41b13044566ebf40deb1e6fc0012c0f2c6955c",
+  "revision": "d994d5b32088fd16168b661f8a7f7129e8a822fa",
   "reports": [
     {
       "phase": "native_precheck",
@@ -2556,7 +2556,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.28210383300029207,
+        "seconds": 0.2984586849997868,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -5115,7 +5115,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.29304459700142615,
+        "seconds": 0.29216773200096213,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -7674,7 +7674,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.2847691059978388,
+        "seconds": 0.29307533300016075,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -10233,7 +10233,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.29306518800149206,
+        "seconds": 0.30136895699979505,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -12792,7 +12792,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.2848140729984152,
+        "seconds": 0.2931386249983916,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -15351,7 +15351,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.2904105130000971,
+        "seconds": 0.29928305900102714,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -17910,7 +17910,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.30572877600206994,
+        "seconds": 0.314282244999049,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -20469,7 +20469,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.3027471500026877,
+        "seconds": 0.3079122249982902,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -23028,7 +23028,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.30402635999780614,
+        "seconds": 0.3107253900016076,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -25587,7 +25587,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.3085045870029717,
+        "seconds": 0.3095114809984807,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -28146,7 +28146,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.30314310200265027,
+        "seconds": 0.3197670340014156,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -30705,7 +30705,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.3038504180003656,
+        "seconds": 0.3129118370015931,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -33264,7 +33264,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.3168577850010479,
+        "seconds": 0.3209141630031809,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -35823,7 +35823,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.30274240800281405,
+        "seconds": 0.2879060550003487,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -38382,7 +38382,7 @@
           }
         ],
         "passed": true,
-        "seconds": 36.38316848799877,
+        "seconds": 2.866042142999504,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -40941,7 +40941,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.10077327399994829,
+        "seconds": 0.09605939000175567,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -43500,7 +43500,7 @@
           }
         ],
         "passed": true,
-        "seconds": 11.877891482999985,
+        "seconds": 0.5033901420028997,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -46059,7 +46059,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.11842939000052866,
+        "seconds": 0.10035136400256306,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -46102,7 +46102,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.6891939342021942e-08,
-            "relative_l2": 1.3010365145315509e-06,
+            "relative_l2": 1.3010172997013779e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -46172,7 +46172,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.6134436009451747e-09,
-            "relative_l2": 1.3966261315535188e-06,
+            "relative_l2": 1.3760782428234739e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -46182,7 +46182,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 6.548361852765083e-11,
-            "relative_l2": 1.0107958483866111e-06,
+            "relative_l2": 1.0107959211777971e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -46192,7 +46192,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 5.275069270282984e-11,
-            "relative_l2": 9.042646118253641e-07,
+            "relative_l2": 9.042768158979549e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -46202,7 +46202,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 4.3655745685100555e-11,
-            "relative_l2": 9.391048471806688e-07,
+            "relative_l2": 9.391095247849919e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -48618,7 +48618,7 @@
           }
         ],
         "passed": true,
-        "seconds": 12.188407031997485,
+        "seconds": 0.49012441800005035,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -51177,7 +51177,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.0985436060000211,
+        "seconds": 0.10380614299720037,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -51220,7 +51220,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.421438694000244e-08,
-            "relative_l2": 1.0980824548328295e-06,
+            "relative_l2": 1.0979035807285125e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -51290,7 +51290,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.4406396076083183e-09,
-            "relative_l2": 1.3253025374501576e-06,
+            "relative_l2": 1.3241499587704996e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -51300,7 +51300,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.8198777474462986e-11,
-            "relative_l2": 1.0374246103291258e-06,
+            "relative_l2": 1.0371256769067165e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -51309,8 +51309,8 @@
             "label": "ve.5",
             "rtol": 0.005,
             "atol": 4e-07,
-            "max_abs": 1.6370904631912708e-11,
-            "relative_l2": 9.523249843529514e-07,
+            "max_abs": 1.6825651982799172e-11,
+            "relative_l2": 9.520746869924553e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -51320,7 +51320,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.4551915228366852e-11,
-            "relative_l2": 9.75995703676386e-07,
+            "relative_l2": 9.747553228918568e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -53736,7 +53736,7 @@
           }
         ],
         "passed": true,
-        "seconds": 11.757555656997283,
+        "seconds": 0.5098774500002037,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -56295,7 +56295,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.09788629100148682,
+        "seconds": 0.1029755399977148,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -56338,7 +56338,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.7695128917694092e-08,
-            "relative_l2": 1.3808033298181863e-06,
+            "relative_l2": 1.3774451046473336e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -56408,7 +56408,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 9.89530235528946e-10,
-            "relative_l2": 1.448743992523839e-06,
+            "relative_l2": 1.4576078191227703e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -56418,7 +56418,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.637534635141492e-11,
-            "relative_l2": 9.273635919607996e-07,
+            "relative_l2": 9.27510469564316e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -56428,7 +56428,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.4551915228366852e-11,
-            "relative_l2": 9.064380181800201e-07,
+            "relative_l2": 9.064372850116925e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -56438,7 +56438,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.318767317570746e-11,
-            "relative_l2": 9.084937027051426e-07,
+            "relative_l2": 9.088361017284982e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -58854,7 +58854,7 @@
           }
         ],
         "passed": true,
-        "seconds": 11.959697787999175,
+        "seconds": 0.5023068309965311,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -61413,7 +61413,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.10102523699970334,
+        "seconds": 0.1060039880030672,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -61456,7 +61456,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.259629011154175e-08,
-            "relative_l2": 2.1968499521945425e-06,
+            "relative_l2": 2.191885006651053e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -61525,8 +61525,8 @@
             "label": "ve.1",
             "rtol": 0.005,
             "atol": 4e-07,
-            "max_abs": 9.604264050722122e-10,
-            "relative_l2": 2.0691320981514e-06,
+            "max_abs": 1.0186340659856796e-09,
+            "relative_l2": 2.0873596504391786e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -61536,7 +61536,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.2278178473934531e-11,
-            "relative_l2": 8.979982876403557e-07,
+            "relative_l2": 8.981756501195853e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -61546,7 +61546,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 8.412825991399586e-12,
-            "relative_l2": 9.04883090561245e-07,
+            "relative_l2": 9.043791580635924e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -61556,7 +61556,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 7.73070496506989e-12,
-            "relative_l2": 8.994761171830027e-07,
+            "relative_l2": 8.993655731443377e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -63972,7 +63972,7 @@
           }
         ],
         "passed": true,
-        "seconds": 12.924312699000438,
+        "seconds": 0.504226701999869,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -66531,7 +66531,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.12235878399951616,
+        "seconds": 0.1349697829973593,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -66574,7 +66574,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 8.381903171539307e-09,
-            "relative_l2": 9.989093184473986e-07,
+            "relative_l2": 9.873901555132793e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -66643,8 +66643,8 @@
             "label": "ve.1",
             "rtol": 0.005,
             "atol": 4e-07,
-            "max_abs": 3.346940502524376e-10,
-            "relative_l2": 9.447635847581603e-07,
+            "max_abs": 3.2014213502407074e-10,
+            "relative_l2": 9.3769307293295e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -66654,7 +66654,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 4.547473508864641e-12,
-            "relative_l2": 5.778571296264647e-07,
+            "relative_l2": 5.778562100210747e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -66664,7 +66664,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.7284841053187847e-12,
-            "relative_l2": 5.818769596087613e-07,
+            "relative_l2": 5.813719321839035e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -66673,8 +66673,8 @@
             "label": "ve.7",
             "rtol": 0.005,
             "atol": 4e-07,
-            "max_abs": 2.8421709430404007e-12,
-            "relative_l2": 5.810436162345381e-07,
+            "max_abs": 2.9558577807620168e-12,
+            "relative_l2": 5.815493780255864e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -69090,7 +69090,7 @@
           }
         ],
         "passed": true,
-        "seconds": 13.096720195000671,
+        "seconds": 0.5444482989987591,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -71649,7 +71649,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.11933955399945262,
+        "seconds": 0.1535311580009875,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -71692,7 +71692,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 4.0978193283081055e-08,
-            "relative_l2": 1.3708127735527211e-06,
+            "relative_l2": 1.3714993552836919e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -71762,7 +71762,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.800799509510398e-09,
-            "relative_l2": 1.3974993621957154e-06,
+            "relative_l2": 1.3976119945685618e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -71772,7 +71772,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.3651303965598345e-11,
-            "relative_l2": 8.738649997348066e-07,
+            "relative_l2": 8.74534971820693e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -71782,7 +71782,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.000888343900442e-11,
-            "relative_l2": 8.763929135392483e-07,
+            "relative_l2": 8.761666613335972e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -71792,7 +71792,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.6825651982799172e-11,
-            "relative_l2": 8.715755432904477e-07,
+            "relative_l2": 8.71255114782652e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -74208,7 +74208,7 @@
           }
         ],
         "passed": true,
-        "seconds": 15.301944016999187,
+        "seconds": 0.5867565709995688,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -76767,7 +76767,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.10745707300156937,
+        "seconds": 0.1294594329992833,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -76810,7 +76810,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.7939677238464355e-08,
-            "relative_l2": 1.026409424212774e-06,
+            "relative_l2": 1.0256643972634778e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -76880,7 +76880,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.280568540096283e-09,
-            "relative_l2": 1.0917456545678345e-06,
+            "relative_l2": 1.088776853270097e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -76890,7 +76890,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.000888343900442e-11,
-            "relative_l2": 8.931204789983028e-07,
+            "relative_l2": 8.92906584792303e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -76900,7 +76900,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.3642420526593924e-11,
-            "relative_l2": 9.14148190002875e-07,
+            "relative_l2": 9.1428084725123e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -76910,7 +76910,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.2732925824820995e-11,
-            "relative_l2": 9.208830383501016e-07,
+            "relative_l2": 9.202377512236828e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -79326,7 +79326,7 @@
           }
         ],
         "passed": true,
-        "seconds": 15.555060700000467,
+        "seconds": 0.5980425910020131,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -81885,7 +81885,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.10109305900186882,
+        "seconds": 0.1041443310023169,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -81928,7 +81928,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.4901161193847656e-08,
-            "relative_l2": 9.435985060169866e-07,
+            "relative_l2": 9.388186809921447e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -81998,7 +81998,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 5.820766091346741e-10,
-            "relative_l2": 9.944077024201334e-07,
+            "relative_l2": 9.941170134836013e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -82008,7 +82008,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.4551915228366852e-11,
-            "relative_l2": 7.951202800700813e-07,
+            "relative_l2": 7.948755372807639e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -82018,7 +82018,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 8.185452315956354e-12,
-            "relative_l2": 7.799783443533542e-07,
+            "relative_l2": 7.797268923545383e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -82028,7 +82028,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 8.640199666842818e-12,
-            "relative_l2": 8.011193904146694e-07,
+            "relative_l2": 8.010157285263158e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -84444,7 +84444,7 @@
           }
         ],
         "passed": true,
-        "seconds": 17.046208439998736,
+        "seconds": 0.5824993179994635,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -87003,7 +87003,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.0997846309983288,
+        "seconds": 0.12831419600115623,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -87046,7 +87046,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.30385160446167e-08,
-            "relative_l2": 1.0189069877582496e-06,
+            "relative_l2": 1.0348110160880437e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -87116,7 +87116,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 6.111804395914078e-10,
-            "relative_l2": 1.0424552173465305e-06,
+            "relative_l2": 1.0497293301147719e-06,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -87126,7 +87126,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.0622613899613498e-11,
-            "relative_l2": 7.715896629152506e-07,
+            "relative_l2": 7.713764983502064e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -87136,7 +87136,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 7.048583938740194e-12,
-            "relative_l2": 8.061143246074516e-07,
+            "relative_l2": 8.062792781998168e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -87145,8 +87145,8 @@
             "label": "ve.7",
             "rtol": 0.005,
             "atol": 4e-07,
-            "max_abs": 5.8548721426632255e-12,
-            "relative_l2": 7.762046676784061e-07,
+            "max_abs": 5.7980287238024175e-12,
+            "relative_l2": 7.758471666910071e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -89562,7 +89562,7 @@
           }
         ],
         "passed": true,
-        "seconds": 15.122861717001797,
+        "seconds": 0.5995878550020279,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -92121,7 +92121,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.10477103499943041,
+        "seconds": 0.10779871399790864,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -92164,7 +92164,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 9.313225746154785e-09,
-            "relative_l2": 8.106676147495747e-07,
+            "relative_l2": 8.029110917080705e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -92234,7 +92234,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.2014213502407074e-10,
-            "relative_l2": 7.573867378204622e-07,
+            "relative_l2": 7.611764629250272e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -92244,7 +92244,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 4.206412995699793e-12,
-            "relative_l2": 5.099481794672102e-07,
+            "relative_l2": 5.09819596194711e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -92254,7 +92254,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.353761712787673e-12,
-            "relative_l2": 5.446620202120544e-07,
+            "relative_l2": 5.448939434355621e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -92264,7 +92264,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.524291969370097e-12,
-            "relative_l2": 5.261315815372663e-07,
+            "relative_l2": 5.259600089882002e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -94680,7 +94680,7 @@
           }
         ],
         "passed": true,
-        "seconds": 16.61675278599796,
+        "seconds": 0.6017408250008884,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -97239,7 +97239,7 @@
           }
         ],
         "passed": true,
-        "seconds": 0.11011218600106076,
+        "seconds": 0.11566594100077054,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     },
@@ -97282,7 +97282,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 5.122274160385132e-09,
-            "relative_l2": 8.482853488714912e-07,
+            "relative_l2": 8.436688815695543e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -97352,7 +97352,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 1.6007106751203537e-10,
-            "relative_l2": 7.840257254564266e-07,
+            "relative_l2": 7.818883209655003e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -97362,7 +97362,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.808509063674137e-12,
-            "relative_l2": 5.49340153365252e-07,
+            "relative_l2": 5.49174585338776e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -97372,7 +97372,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 3.410605131648481e-12,
-            "relative_l2": 5.754603180422683e-07,
+            "relative_l2": 5.755026825969844e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -97382,7 +97382,7 @@
             "rtol": 0.005,
             "atol": 4e-07,
             "max_abs": 2.1600499167107046e-12,
-            "relative_l2": 5.771913088803947e-07,
+            "relative_l2": 5.772388577820085e-07,
             "nonfinite_values": 0,
             "passed": true
           },
@@ -99798,7 +99798,7 @@
           }
         ],
         "passed": true,
-        "seconds": 16.49317856199923,
+        "seconds": 0.6101422450010432,
         "optimizer_validation": "Independent full gradients checked first; optimizer then consumes native gradients, matching tools/benchmark.py"
       }
     }

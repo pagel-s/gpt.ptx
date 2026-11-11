@@ -1,6 +1,6 @@
 # Training scaling
 
-Final source `2a41b13`, measured on 2026-11-11 on an RTX 4080 (16 GB),
+Performance source `d994d5b`, measured on 2026-11-11 on an RTX 4080 (16 GB),
 i9-13900K and Linux. The model, gradients, optimizer state and arithmetic are
 F32, with TF32 disabled. PyTorch is 2.11.0+cu128 with Triton 3.6.0.
 
@@ -21,21 +21,28 @@ within each comparison. The input is a repeated 128-byte sequence.
 
 | Layers × width | Parameters | Assembly/PTX ms/update | PyTorch eager | PyTorch compiled |
 |---|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 2.52 | 12.74 | 4.91 |
-| 6 × 192 | 2.90M | 4.61 | 18.00 | 6.97 |
-| 8 × 256 | 6.68M | 8.05 | 23.99 | 10.79 |
-| 12 × 384 | 22.02M | 22.41 | 36.94 | 21.87 |
-| 16 × 512 | 51.64M | 42.67 | 67.17 | 46.76 |
+| 4 × 128 | 0.92M | 2.49 | 12.14 | 4.58 |
+| 6 × 192 | 2.90M | 4.47 | 18.41 | 7.21 |
+| 8 × 256 | 6.68M | 8.18 | 24.07 | 10.23 |
+| 12 × 384 | 22.02M | 21.88 | 36.66 | 21.58 |
+| 16 × 512 | 51.64M | 41.87 | 66.99 | 46.33 |
 
-Assembly/PTX is 1.10–1.95× faster than compiled PyTorch on four model sizes.
-Compiled PyTorch is about 2.5% faster at 22.02M parameters. These are complete
+Assembly/PTX is 1.11–1.84× faster than compiled PyTorch on four model sizes.
+Compiled PyTorch is about 1.4% faster at 22.02M parameters. These are complete
 optimizer-update timings, including both Muon and AdamW.
 
 [Raw measurements](training-comparison.json) and [CSV](training-comparison.csv)
-retain every sample and numerical-check summary. Two PyTorch compiler processes
-crashed before timing; fresh processes using the retained cache completed the
-original full-graph configurations and numerical gates. The raw metadata records
-both retries. All successful timing repetitions are included.
+retain every sample and numerical-check summary. The current sweep reused
+Inductor/Triton caches and reran every full-graph numerical gate. All successful
+timing repetitions are included. The previous sweep's compiler failures and
+successful retries remain in its historical records.
+
+Small-model timings are multimodal: a diagnostic using the same binary under
+both labels produced an apparent 6% difference at 6 layers, width 192. Increasing
+warmup to 100 updates did not eliminate the effect. Complete original and repeated
+comparisons are retained; tiny differences between historical small-model points
+provide limited evidence of a code speedup. The eight-layer context-128 point
+increased slightly in the current model-size sweep.
 
 ## Sequence length
 
@@ -45,9 +52,15 @@ lengths are 32, 64, 128, 256, 512, 1,024 and 2,048 byte tokens. A fixed-seed
 
 ![Sequence-length comparison](training-sequence.svg)
 
-Assembly/PTX has lower median update latency through 512 tokens in this sweep.
-Compiled PyTorch is faster at 1,024 and 2,048 tokens. Throughput is the number
-of contributing tokens divided by completed update time.
+The dashed curve retains the twenty-four-agent assembly/PTX measurements.
+[Scaling history](training-scaling-progress.json) preserves both complete sweeps,
+including their PyTorch references, raw samples and source metadata.
+
+Throughput is the number of contributing tokens divided by completed update
+time. Assembly/PTX has lower median update latency through 1,024 tokens in this
+sweep; compiled PyTorch is faster at 2,048. Native times at 1,024 and 2,048 are
+12.92 and 27.52 ms, versus 15.30 and 33.27 ms in the previous sweep: about
+18–21% more tokens per second.
 
 ## Effective batch
 
@@ -69,6 +82,11 @@ Contexts 128 and 512 are measured at effective batches 1, 2, 4 and 8. Simultaneo
 device batches remain an opportunity for assembly/PTX performance work; the
 current implementation processes contributing contexts sequentially and retains
 gradient means on the GPU.
+
+At length 512 and effective batch eight, assembly/PTX takes 36.23 ms per update,
+versus 44.15 ms previously (about 22% more tokens per second). The fresh compiled
+PyTorch reference takes 21.68 ms, so simultaneous device batching remains a
+substantial performance opportunity.
 
 [Scaling raw samples](training-scaling.json), [CSV](training-scaling.csv) and
 [per-tensor numerical gates](training-scaling-validation.json) record all thirteen
@@ -94,7 +112,7 @@ eager and compiled reference passes these gates with unchanged tolerances.
 
 The combined source also passes 32 CPU tests, three production workflows at
 accumulation eight, and fully independent three-update checks at
-`4/128/S37/A3`, `8/256/S512/A2` and `16/512/S1024/A1`.
+`4/128/S37/A3`, `8/256/S513/A2`, `8/256/S2048/A1` and `8/256/S512/A8`.
 [Validation records](training-validation.json) retain complete per-tensor results.
 The [history](performance-history.md) records known numerical limits in longer
 independent F32 trajectories and at accumulation 64, together with the original
@@ -124,4 +142,4 @@ and per-tensor gate results are retained in the linked records.
 
 The [original comparison](training-performance.svg) and its raw data remain
 unchanged. The [milestone plot](training-progress.svg) preserves each recorded
-optimization stage, including the final twenty-four-agent source.
+optimization stage, including the twenty-four- and twenty-nine-agent sources.
