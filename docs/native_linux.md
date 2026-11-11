@@ -13,20 +13,19 @@ bash build/build_test_cuda_bridge.sh
 If NASM is outside `PATH`, export its directory in `PATH` for component tests,
 or set `NASM=/absolute/path/to/nasm` for the native helpers.
 
-## Offline preparation
+## Native preparation
 
 ```bash
-python3 -m venv .venv
-./.venv/bin/python -m pip install numpy
 bash build/build_native_byte_tokens.sh
 bash build/build_native_train.sh native_byte_small 3
 bash build/build_native_train.sh native_byte_medium 3
 ```
 
-Preparation invokes `tools/gen_benchmark_schedule.py` to emit immutable model
-plans and initial assets. Native tools inspect the plans and initialize the
-complete parameter image. The build-only helpers `build_native_runtime.sh`,
-`build_native_adamw.sh` and `build_native_muon.sh` assemble its components; they
+Preparation builds and invokes `build/native_schedule`, a syscall-only CPU
+assembly compiler that emits model plans, complete optimizer schedules and float
+assets. Native tools inspect the plans and initialize the complete parameter
+image. No Python or virtual environment is used. The build-only helpers
+`build_native_runtime.sh`, `build_native_adamw.sh` and `build_native_muon.sh` assemble its components; they
 do not run training. The ELF contains a fixed outer-step count; rebuild to change
 it. Its `.meta` file records actual dimensions and processed token count.
 Runtime manifests and corpora can subsequently change without Python. Training
@@ -36,6 +35,21 @@ requires real int32 shards supplied through `run_native_train.sh`.
 |---|---:|---:|---:|---:|---:|
 | `native_byte_small` | 4 | 128 | 64 | 32 | 256 bytes |
 | `native_byte_medium` | 6 | 192 | 64 | 64 | 256 bytes |
+
+The native compiler also accepts custom byte-model geometry. Set all three
+variables together; an incomplete configuration is rejected:
+
+```bash
+NATIVE_MODEL_DEPTH=8 NATIVE_MODEL_DIM=256 NATIVE_CONTEXT_ROWS=128 \
+  bash build/build_native_train.sh native_byte_custom 3
+```
+
+Depth must be even and within `4..32`, width a multiple of 64 within `64..1024`,
+and context within `1..2048`. The head width is 64 and vocabulary 256; the
+schedule is limited to two million iterations. Custom geometry has CPU
+plan/asset checks. The example above also passed the complete GPU workflow:
+8 layers, width 256, context 128 and 6,684,906 parameters. Other compiler limits
+have CPU coverage; maximum-size GPU execution has not been established.
 
 ## Real data, both sizes
 
@@ -129,28 +143,47 @@ the cache; otherwise native replay slides the context. Set
 `NATIVE_GENERATION_MODE=decode` or `replay` to require a path. Replay excludes left
 padding from attention, giving fitting requests the same prompt semantics.
 
-The real-GPU workflow command is `bash build/verify_native_workflow.sh`.
-It builds both sizes in an isolated working copy, traces runtime `execve` calls
-and runs an independent NumPy forward oracle after execution. Set
-`NATIVE_WORKFLOW_PYTHON_ORACLE=0` to omit the post-run oracle. Production training,
-promotion and generation invoke no Python in either case.
+Run the real-GPU workflow without Python or a virtual environment:
+
+```bash
+NATIVE_WORKFLOW_PYTHON_ORACLE=0 bash build/verify_native_workflow.sh
+```
+
+It builds all three geometries (small, medium and custom 8/256/128) in an isolated
+working copy and traces preparation,
+tokenization, training, promotion and generation. Any Python execution is
+rejected, and `.venv` remains absent throughout all three models' native stages.
+The default setting also runs an independent NumPy oracle after all those
+stages finish. To enable that check, prepare an optional environment first:
+
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install numpy
+bash build/verify_native_workflow.sh
+```
+
+Only the post-run oracle receives a `.venv` symlink. Preparation and production
+execution use no Python with either setting.
 
 ## Recorded workflow verification
 
-The full command passed on native Linux/RTX 4080 on 2026-11-11, runtime revision
-`03f1032`. The retained run directory was
-`/tmp/baremetalchat-native-verify.IPh98V/report`.
+The complete workflow gate passed on native Linux/RTX 4080 on 2026-11-11 at
+revision `8ec36f0`. The retained run directory was
+`/tmp/baremetalchat-native-verify.CNtLTo/report`.
 
 | Model | Parameters | Actual tokens/step | Real steps | Max independent logit error |
 |---|---:|---:|---:|---:|
 | small | 917,586 | 32 | 3 | `1.63913e-7` |
 | medium | 2,900,114 | 64 | 3 | `7.15256e-7` |
+| custom (8 layers, width 256) | 6,684,906 | 128 | 3 | `1.78814e-6` |
 
 The run checked full checkpoint finiteness and exact extents, token-indexed
 WTE/value-embedding moments, cursor wrap, completion receipts, native promotion,
-decode/replay agreement, preserved training state during generation and runtime
-execution traces without Python. Whole-network derivative verification remains
-a separate check below; a three-step run is not a convergence result.
+decode/replay agreement and preserved training state during generation. All three
+models' preparation and runtime traces contained no Python execution; `.venv`
+remained absent until the independent post-run oracles. The maximum decode/replay
+logit difference was `3e-7`. Whole-network derivative verification remains a
+separate check below; a three-step run is not a convergence result.
 
 A separate small-model run completed 64 steps on four repetitions of
 `baremetal chat.\n`. Mean training CE fell from `5.535273` to `3.790226` (31.53%).
@@ -168,6 +201,8 @@ Run each profile's isolated fresh one-step test:
 ```bash
 bash build/verify_native_backward.sh native_byte_small
 bash build/verify_native_backward.sh native_byte_medium
+NATIVE_MODEL_DEPTH=8 NATIVE_MODEL_DIM=256 NATIVE_CONTEXT_ROWS=128 \
+  bash build/verify_native_backward.sh native_byte_custom
 ```
 
 The native process trains with repeated token IDs above the context-row range.
@@ -179,13 +214,15 @@ embedding IDs and unused parameters. The default relative tolerance is 0.2%,
 with a `2e-9` absolute term and separate sign/convergence checks. It does not
 check every scalar derivative or prove the full BF16 path.
 
-Both F32 gates passed on native Linux/RTX 4080 on 2026-11-11:
+All three F32 gates passed on native Linux/RTX 4080 on 2026-11-11:
 
 | Model | Used tensors | Finite-difference probes | Native CE | Float64 CE | Worst relative gradient error |
 |---|---:|---:|---:|---:|---:|
 | small | 32 | 96 | `5.562215805` | `5.562216170` | `0.0131%` |
 | medium | 46 | 138 | `5.608165741` | `5.608165792` | `0.0224%` |
+| custom (8 layers, width 256) | 60 | 180 | `5.678632259` | `5.678632508` | `0.0202%` |
 
 The retained JSON reports are
-`/tmp/baremetalchat-native-backward.QxYCpH/report/backward.json` and
-`/tmp/baremetalchat-native-backward.lMO5kK/report/backward.json`.
+`/tmp/baremetalchat-native-backward.supBvj/report/backward.json`,
+`/tmp/baremetalchat-native-backward.hpmZ9x/report/backward.json` and
+`/tmp/baremetalchat-native-backward.GGv8uM/report/backward.json`.

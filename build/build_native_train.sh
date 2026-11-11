@@ -9,8 +9,12 @@ if [[ ${1:-} == --help ]]; then
 usage: build/build_native_train.sh [PROFILE [STEPS [OUTPUT]]]
 defaults: native_byte_small, 2 steps, build/native_train_PROFILE
 
-Offline preparation uses .venv/bin/python and NumPy. The linked ELF runs the
-resident forward/backward/AdamW/Muon loop directly, with no Python process.
+Preparation, training and generation use native tools; Python is optional for
+independent validation. The linked ELF owns forward/backward/AdamW/Muon steps.
+
+Custom byte model: set NATIVE_MODEL_DEPTH, NATIVE_MODEL_DIM and
+NATIVE_CONTEXT_ROWS together. Depth must be even (4..32), width a multiple of 64
+(64..1024), context 1..2048. Large configurations also need sufficient GPU memory.
 
 Real data: set D24_DATALOADER_SHARD or comma-separated D24_DATALOADER_SHARDS
 to flat little-endian int32 token files. IDs must fit the model vocabulary.
@@ -38,7 +42,6 @@ output=${3:-build/native_train_${BENCHMARK_PREFIX}}
   echo "use D24_DATALOADER_SHARD(S) for real token data; native training does not fold token IDs" >&2
   exit 2
 }
-[[ -x .venv/bin/python ]] || { echo "offline preparation needs .venv/bin/python with NumPy" >&2; exit 2; }
 if [[ -n ${NASM:-} ]]; then export PATH="$(dirname "$(command -v "$NASM")"):$PATH"; fi
 command -v nasm >/dev/null || { echo "nasm not found; set NASM to its executable path" >&2; exit 2; }
 mkdir -p build tests/benchmark_schedule "$(dirname "$output")"
@@ -56,19 +59,24 @@ stage() {
   fi
 }
 
-echo "Preparing $BENCHMARK_PREFIX for $steps native outer training steps (build-time Python)."
+echo "Preparing $BENCHMARK_PREFIX for $steps native outer training steps (no Python)."
 export NATIVE_EMBEDDINGS=1
-stage schedule ./.venv/bin/python tools/gen_benchmark_schedule.py
+for obsolete in D24_BOUNDED_TOKEN_ROWS_OVERRIDE D24_DEVICE_BATCH_SIZE_OVERRIDE; do
+  [[ -z ${!obsolete:-} ]] || { echo "use NATIVE_MODEL_DEPTH, NATIVE_MODEL_DIM and NATIVE_CONTEXT_ROWS for native model dimensions" >&2; exit 2; }
+done
+stage schedule_tool bash build/build_native_schedule.sh
+schedule_arguments=("$BENCHMARK_PREFIX" tests/benchmark_schedule)
+if [[ -n ${NATIVE_MODEL_DEPTH:-}${NATIVE_MODEL_DIM:-}${NATIVE_CONTEXT_ROWS:-} ]]; then
+  [[ -n ${NATIVE_MODEL_DEPTH:-} && -n ${NATIVE_MODEL_DIM:-} && -n ${NATIVE_CONTEXT_ROWS:-} ]] || {
+    echo "custom models require NATIVE_MODEL_DEPTH, NATIVE_MODEL_DIM and NATIVE_CONTEXT_ROWS together" >&2
+    exit 2
+  }
+  schedule_arguments+=("$NATIVE_MODEL_DEPTH" "$NATIVE_MODEL_DIM" "$NATIVE_CONTEXT_ROWS")
+fi
+stage schedule ./build/native_schedule "${schedule_arguments[@]}"
 schedule=tests/benchmark_schedule/${BENCHMARK_PREFIX}
 field() {
   awk -F= -v key="$1" '$1 == key { print $2; found=1; exit } END { if (!found) exit 1 }' "${schedule}_schedule_fields.txt"
-}
-plan_field() {
-  awk -v key="$2" '
-    NR == 1 { sub(/^# rows: /, ""); n=split($0,names,","); for(i=1;i<=n;i++) if(names[i]==key) col=i; next }
-    /^[0-9]+:/ { sub(/^[0-9]+: /, ""); split($0,values,","); if(!col) exit 1; print values[col]; found=1; exit }
-    END { if(!found) exit 1 }
-  ' "${schedule}_$1_fields.txt"
 }
 depth=$(field depth)
 dim=$(field model_dim)
@@ -78,9 +86,10 @@ padded_vocab=$(field padded_vocab_size)
   echo "native token-indexed training currently requires an unpadded vocabulary; use a native_byte_* profile" >&2
   exit 2
 }
-rows=$(plan_field layer_forward_plan token_rows)
-forward_rows=$(awk '/^[0-9]+:/ {n++} END {print n+0}' "${schedule}_forward_residency_plan_fields.txt")
-train_rows=$(awk '/^[0-9]+:/ {sub(/^[0-9]+: /, ""); split($0,v,","); if(v[1]==0) n++} END {print n+0}' "${schedule}_microbatch_plan_fields.txt")
+stage plan_tool bash build/build_native_plan_info.sh
+rows=$(./build/native_plan_info uniform "${schedule}_layer_forward_plan_i64.bin" 131 28)
+forward_rows=$(./build/native_plan_info rows "${schedule}_forward_residency_plan_i64.bin" 29)
+train_rows=$(od -An -v -td8 -w96 "${schedule}_microbatch_plan_i64.bin" | awk '$1==0 {n++} END {print n+0}')
 (( rows > 0 && forward_rows > 1 && train_rows > 0 )) || { echo "invalid prepared training plan" >&2; exit 1; }
 actual_tokens=$((rows * train_rows))
 if (( steps > $(field num_iterations) )); then echo "steps exceed the prepared optimizer schedule" >&2; exit 2; fi
@@ -183,7 +192,7 @@ fi
   echo "dataloader_manifest=${schedule}_dataloader_manifest.bin"
   for i in "${!shards[@]}"; do echo "shard_$i=${shards[$i]}"; done
   echo "runtime_manifest=${schedule}_runtime_manifest.bin"
-  echo "build_python=offline_schedule_generator_only"
+  echo "build_python=none"
   echo "training_python=none"
   echo "checkpoint_outputs=tests/benchmark_schedule/d24_{adamw,muon_gate}_optimizer_checkpoint_f32.bin"
   echo "working_directory=$PWD"

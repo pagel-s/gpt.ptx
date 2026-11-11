@@ -1,3 +1,9 @@
+"""Validation-only NumPy reference for native schedule and initialization files.
+
+Production preparation uses build/native_schedule. This module retains the
+independent migration oracle and its optional CLI for isolated verification.
+"""
+
 import math
 import fcntl
 import os

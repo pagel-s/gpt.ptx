@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from gen_benchmark_schedule import LAYER_FORWARD_PLAN_FIELDS
+from reference_schedule import LAYER_FORWARD_PLAN_FIELDS
 
 ROOT = Path("tests/benchmark_schedule")
 

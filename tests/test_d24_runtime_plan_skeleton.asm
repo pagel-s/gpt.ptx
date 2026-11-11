@@ -16261,7 +16261,8 @@ run_backward_block:
     lea rax, [forward_value_count]
     mov [kernel_args + 11 * 8], rax
     mov rdi, [cu_func_value_residual_gate_backward]
-    mov rsi, 1
+    ; Each token/head needs a logit gradient, including contexts above one block.
+    mov rsi, ((BACKWARD_GATE_LOGIT_VALUES + 255) / 256)
     mov rdx, 1
     mov rcx, 1
     mov r8, 256

@@ -12,7 +12,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import gen_benchmark_schedule as plans
+import reference_schedule as plans
 
 
 class NativePlanInfoTests(unittest.TestCase):
