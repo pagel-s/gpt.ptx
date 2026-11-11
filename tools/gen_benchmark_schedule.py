@@ -1189,6 +1189,7 @@ class ScheduleConfig:
     bounded_token_rows: int = 2
     real_gradient_contributions: bool = False
     eval_windows: int = 0  # 0 => world_size val rows (existing behaviour)
+    native_embeddings: bool = False
 
 
 SCHEDULE_CASES = [
@@ -1209,6 +1210,7 @@ SCHEDULE_CASES = [
         bounded_token_rows=32,
         real_gradient_contributions=True,
         eval_windows=2,
+        native_embeddings=True,
     ),
     ScheduleConfig(
         name="native_byte_medium",
@@ -1225,6 +1227,7 @@ SCHEDULE_CASES = [
         bounded_token_rows=64,
         real_gradient_contributions=True,
         eval_windows=2,
+        native_embeddings=True,
     ),
     ScheduleConfig(
         name="tiny",
@@ -1393,6 +1396,9 @@ def apply_env_overrides(config):
     if target and config.name != target:
         return config
     changes = {}
+    if os.environ.get("NATIVE_EMBEDDINGS") == "1":
+        changes["native_embeddings"] = True
+        changes["real_gradient_contributions"] = True
     override = os.environ.get("D24_BOUNDED_TOKEN_ROWS_OVERRIDE")
     if override:
         rows = int(override)
@@ -1994,7 +2000,7 @@ def d24_adamw_gradient_reduction_plan(adamw_rows, schedule_i64):
     return np.asarray(rows, dtype=np.int64)
 
 
-def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_rows):
+def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_rows, *, native_embeddings=False):
     bounded_sample_values = int(bounded_token_rows) * int(topology_meta["model_dim"])
     rows = []
     for adamw_row in adamw_rows:
@@ -2010,7 +2016,7 @@ def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_ro
         source_offset = 0
         source_count = 0
         if kind_id == KIND["wte"]:
-            real_count = min(bounded_sample_values, value_count)
+            real_count = value_count if native_embeddings else min(bounded_sample_values, value_count)
             zero_count = value_count - real_count
             fixture_count = 0
             coverage_kind = ADAMW_COVERAGE_X0_EMBEDDING_SAMPLE
@@ -2027,7 +2033,7 @@ def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_ro
             source_offset = 0
             source_count = real_count
         elif kind_id == KIND["value_embed"]:
-            real_count = min(bounded_sample_values, value_count)
+            real_count = value_count if native_embeddings else min(bounded_sample_values, value_count)
             zero_count = value_count - real_count
             fixture_count = 0
             coverage_kind = ADAMW_COVERAGE_VALUE_STREAM_SAMPLE
@@ -4412,7 +4418,8 @@ def write_case(config):
         adamw_rows, i64
     )
     adamw_gradient_coverage_rows = d24_adamw_gradient_coverage_plan(
-        adamw_rows, topology_meta, config.bounded_token_rows
+        adamw_rows, topology_meta, config.bounded_token_rows,
+        native_embeddings=config.native_embeddings,
     )
     adamw_chunk_rows = d24_adamw_chunk_plan(adamw_rows)
     adamw_chunk_coverage_rows = d24_adamw_chunk_coverage_plan(
