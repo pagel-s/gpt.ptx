@@ -298,6 +298,8 @@ def run_torch(args):
 
     require(torch.cuda.is_available(), "Torch CUDA is unavailable")
     require(args.steps > 0 and args.warmup >= 1, "positive steps and at least one warmup step are required")
+    repeats = getattr(args, "repeats", 1)
+    require(repeats >= 1, "at least one repeat is required")
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     torch.set_float32_matmul_precision("highest")
@@ -307,6 +309,7 @@ def run_torch(args):
     torch.cuda.reset_peak_memory_stats()
     model = _torch_model(torch, prepared)
     optimizer = _torch_optimizer(torch, prepared, model)
+    initial_weights = [parameter.detach().clone() for parameter in model.weights]
     windows = torch.as_tensor(prepared.windows, device="cuda")
     schedules = torch.as_tensor(prepared.schedule, device="cuda")
     # Create the views before timing: selecting/preparing data is excluded.
@@ -320,20 +323,37 @@ def run_torch(args):
         update = torch.compile(optimizer.update, fullgraph=True)
     times = []
     losses = []
-    for index, ((ids, targets), schedule) in enumerate(zip(batches, schedule_rows)):
-        torch.cuda.synchronize()
-        started = time.perf_counter_ns()
+    times_by_repeat = []
+    warmup_seconds = []
+    for repeat in range(repeats):
+        # Reset the same allocations so compiled model/update graphs can be
+        # reused. Every repeat starts from identical weights, moments and data.
+        with torch.no_grad():
+            for parameter, initial in zip(model.weights, initial_weights):
+                parameter.copy_(initial)
+            for buffers in (optimizer.first, optimizer.second, optimizer.zeros):
+                for buffer in buffers:
+                    buffer.zero_()
         model.zero_grad(set_to_none=True)
-        loss = forward(ids, targets)
-        loss.backward()
-        update(schedule)
         torch.cuda.synchronize()
-        elapsed = (time.perf_counter_ns() - started) / 1e6
-        if index + 1 == args.warmup:
-            setup_seconds = time.perf_counter() - compilation_started
-        if index >= args.warmup:
-            times.append(elapsed)
-            losses.append(float(loss.detach().cpu()))
+        repeat_started = compilation_started if repeat == 0 else time.perf_counter()
+        repeat_times = []
+        for index, ((ids, targets), schedule) in enumerate(zip(batches, schedule_rows)):
+            torch.cuda.synchronize()
+            started = time.perf_counter_ns()
+            model.zero_grad(set_to_none=True)
+            loss = forward(ids, targets)
+            loss.backward()
+            update(schedule)
+            torch.cuda.synchronize()
+            elapsed = (time.perf_counter_ns() - started) / 1e6
+            if index + 1 == args.warmup:
+                warmup_seconds.append(time.perf_counter() - repeat_started)
+            if index >= args.warmup:
+                times.append(elapsed)
+                repeat_times.append(elapsed)
+                losses.append(float(loss.detach().cpu()))
+        times_by_repeat.append(repeat_times)
     require(all(np.isfinite(losses)), "nonfinite measured training losses")
     median = statistics.median(times)
     result = {
@@ -343,11 +363,14 @@ def run_torch(args):
         "torch_cuda_version": torch.version.cuda,
         "depth": int(prepared.meta["depth"]), "width": prepared.dim,
         "context": prepared.rows, "batch_size": 1, "parameters": int(prepared.meta["total_params"]),
-        "tokens_per_step": prepared.rows, "warmup_steps": args.warmup, "measured_steps": args.steps,
+        "tokens_per_step": prepared.rows, "warmup_steps": args.warmup, "measured_steps": len(times),
+        "repeats": repeats, "steps_per_repeat": args.steps,
         "timing": "CPU wall time with CUDA synchronization around complete forward, backward and optimizer update; input preparation excluded",
         "step_ms": times, "median_step_ms": median, "mean_step_ms": statistics.mean(times),
+        "step_ms_by_repeat": times_by_repeat,
         "tokens_per_second": prepared.rows * 1000 / median,
-        "compile_and_warmup_seconds": setup_seconds,
+        "compile_and_warmup_seconds": warmup_seconds[0],
+        "compile_and_warmup_seconds_by_repeat": warmup_seconds,
         "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
         "first_measured_ce": losses[0], "last_measured_ce": losses[-1],
         "validation": validation,
