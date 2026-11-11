@@ -19927,6 +19927,15 @@ dec_forward_token:
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_Q
     mov [dec_mm_c], rax
+    cmp byte [gen_bf16], 0
+    jne .qkv_bf16
+    ; F32 resident Q/K/V matrices and output rows are contiguous. The same
+    ; row kernel computes all three projections in one launch with identical
+    ; per-output dot products. BF16 blocks retain their original padded layout.
+    mov dword [dec_mm_n], 3 * D24_HIDDEN_DIM
+    call dec_matmul
+    jmp .qkv_ready
+.qkv_bf16:
     call dec_matmul
     lea rax, [r14 + DEC_SQ_BYTES]
     mov [dec_mm_b], rax
@@ -19940,6 +19949,7 @@ dec_forward_token:
     add rax, DEC_ROWS_V
     mov [dec_mm_c], rax
     call dec_matmul
+.qkv_ready:
     ; rotary + qk norm at this absolute position: offset the trig tables
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_DIM * 8]
     imul rax, [dec_pos]
@@ -19953,11 +19963,7 @@ dec_forward_token:
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_Q
     mov [dec_ptr_a], rax
-    call dec_rotary_row
-    mov rax, [d_dec_rows]
-    add rax, DEC_ROWS_K
-    mov [dec_ptr_a], rax
-    call dec_rotary_row
+    call dec_rotary_pair
     ; value-embedding gate mix
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
     je .ve_done
@@ -20230,10 +20236,10 @@ dec_forward_token:
     pop rbx
     ret
 
-; rotary + per-head rmsnorm on the single row at [dec_ptr_a] using the
-; position-offset trig pointers staged in dec_cos_ptr/dec_sin_ptr;
-; r13 = plan row byte offset
-dec_rotary_row:
+; Rotate and normalize the Q/K rows together with the existing paired
+; kernel. Both use the same absolute-position trig pointers; each head's
+; arithmetic and reduction stay independent. r13 = plan row byte offset.
+dec_rotary_pair:
     lea rax, [dec_ptr_a]
     mov [kernel_args + 0 * 8], rax
     lea rax, [dec_cos_ptr]
@@ -20250,9 +20256,14 @@ dec_rotary_row:
     mov [kernel_args + 6 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_SCALE_F32_BITS * 8]
     mov [kernel_args + 7 * 8], rax
-    mov rdi, [cu_func_rotary_qk]
+    mov rax, [d_dec_rows]
+    add rax, DEC_ROWS_K
+    mov [dec_ptr_b], rax
+    lea rax, [dec_ptr_b]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_rotary_qk_pair]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
-    mov rdx, 1
+    mov rdx, 2
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
     mov r9, 1
