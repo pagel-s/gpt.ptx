@@ -114,7 +114,7 @@ section .data
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
     gram_name db "muon_gram_symmetric32_f32", 0
-    gram_split4_name db "muon_gram_split4_symmetric32_f32", 0
+    gram_split4_name db "muon_gram_split4_symmetric64_f32", 0
     gram_reduce4_name db "muon_gram_reduce4_f32", 0
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
