@@ -1546,7 +1546,9 @@ section .data
     matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16", 0
     matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce", 0
     matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
+    matmul_transb_backward_b_tile32_long_kernel_name db "matmul_transb_backward_b_tile32_long", 0
     matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce", 0
+    matmul_transb_backward_b_tile32_long_reduce_kernel_name db "matmul_transb_backward_b_tile32_long_reduce", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
@@ -2202,7 +2204,9 @@ section .bss
     cu_func_matmul_transb_backward_b_tile16 resq 1
     cu_func_matmul_transb_backward_b_tile16_reduce resq 1
     cu_func_matmul_transb_backward_b_tile32 resq 1
+    cu_func_matmul_transb_backward_b_tile32_long resq 1
     cu_func_matmul_transb_backward_b_tile32_reduce resq 1
+    cu_func_matmul_transb_backward_b_tile32_long_reduce resq 1
     cu_func_matmul_transb_backward_b resq 1
     cu_func_matmul_transb_backward_a_tiled64 resq 1
     cu_func_matmul_transb_backward_b_tiled64 resq 1
@@ -4240,6 +4244,31 @@ extern adamw_packed_parameter_offset
 %%reduce_ready:
 %endif
 %endif
+%endif
+; Long row contractions amortize a 64-row stage while preserving FMA order.
+; Keep the original 16 KiB kernel for every short or partial geometry.
+%ifidni %1, b
+    mov rax, [kernel_args + 3 * 8]
+    mov eax, [rax]
+    cmp eax, 512
+    jb %%long_ready
+    test eax, 63
+    jnz %%long_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 31
+    jnz %%long_ready
+    mov rax, [kernel_args + 5 * 8]
+    test dword [rax], 31
+    jnz %%long_ready
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile32]
+    jne %%long_reduce
+    mov rdi, [cu_func_matmul_transb_backward_b_tile32_long]
+    jmp %%long_ready
+%%long_reduce:
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
+    jne %%long_ready
+    mov rdi, [cu_func_matmul_transb_backward_b_tile32_long_reduce]
+%%long_ready:
 %endif
 %endmacro
 
@@ -7710,9 +7739,17 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile32_long]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile32_long_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_reduce_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile32_long_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile32_long_reduce_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b]
     mov rsi, [cu_module]
