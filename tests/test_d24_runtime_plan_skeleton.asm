@@ -4199,6 +4199,7 @@ extern adamw_packed_parameter_offset
 
 ; Select enough independent backward tiles for short-context matrix products.
 ; Inputs are canonical M/K/N; an optional frontier stage enables fused reduction.
+; Backward-b also returns the selected block height in r9 (16 or 8).
 %macro SELECT_BACKWARD_F32_TILE 1-2 -1
 %ifdef FUSE_RACE_BACKWARD_REDUCE
 %ifidni %1, b
@@ -4206,6 +4207,9 @@ extern adamw_packed_parameter_offset
     PREPARE_BACKWARD_REDUCE %2
 %endif
 %endif
+%endif
+%ifidni %1, b
+    mov r9, 16
 %endif
     mov rax, [kernel_args + 4 * 8]
     mov esi, [rax]
@@ -4279,11 +4283,13 @@ extern adamw_packed_parameter_offset
     cmp rdi, [cu_func_matmul_transb_backward_b_tile32]
     jne %%long_reduce
     mov rdi, [cu_func_matmul_transb_backward_b_tile32_long]
+    mov r9, 8
     jmp %%long_ready
 %%long_reduce:
     cmp rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
     jne %%long_ready
     mov rdi, [cu_func_matmul_transb_backward_b_tile32_long_reduce]
+    mov r9, 8
 %%long_ready:
 %endif
 %endmacro
@@ -4448,7 +4454,6 @@ extern adamw_packed_parameter_offset
     SELECT_BACKWARD_F32_TILE b, %2
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -14703,7 +14708,6 @@ generation_reforward:
     SELECT_BACKWARD_F32_TILE b
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15652,7 +15656,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE b, 5
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15983,7 +15986,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE b, 4
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -16523,7 +16525,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE b, 3
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
