@@ -506,7 +506,11 @@ sf_make_score:
     SF_SET 13, [r8+5*8]
     SF_SET 14, [sf_score_values]
     mov rax, [sf_score_values]
-    shl rax, 2
+    shl rax, 1
+    cmp qword [cfg_bf16_act], 0
+    jne .score_bytes_ready
+    shl rax, 1
+.score_bytes_ready:
     mov [rdi+15*8], rax
     SF_SET 16, 0x3e000000
     SF_SET 17, 0xff800000
@@ -522,8 +526,8 @@ sf_make_value:
     SF_SET 2, SF_HEADS
     SF_SET 3, 64
     SF_SET 4, [sf_score_values]
-    mov rax, [sf_score_values]
-    shl rax, 2
+    mov r8, [sf_cur_score]
+    mov rax, [r8+15*8]
     mov [rdi+5*8], rax
     SF_SET 6, [sf_workspace_rows+13*8]
     SF_SET 7, [sf_workspace_slots+13*8]
