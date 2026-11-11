@@ -140,6 +140,32 @@ class NativeManifestTests(unittest.TestCase):
         self.run_writer("lookup", self.output, adamw, forward, ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_outputs_cannot_alias_referenced_inputs(self):
+        for alias_kind in ("same_path", "hardlink", "symlink"):
+            for mode in ("dataloader", "lookup", "runtime", "promotion"):
+                with self.subTest(alias_kind=alias_kind, mode=mode):
+                    adamw, forward = self.lookup_plans()
+                    source = self.shard("source.i32", [1, 2, 3, 4]) if mode != "lookup" else adamw
+                    before = source.read_bytes()
+                    alias = self.root / "alias.bin"
+                    alias.unlink(missing_ok=True)
+                    if alias_kind == "same_path":
+                        alias = source
+                    elif alias_kind == "hardlink":
+                        alias.hardlink_to(source)
+                    else:
+                        alias.symlink_to(source)
+                    if mode == "dataloader":
+                        args = [256, 1, 1, 0, source]
+                    elif mode == "lookup":
+                        args = [adamw, forward]
+                    elif mode == "runtime":
+                        args = [4, source]
+                    else:
+                        args = [4, 1, "step1", source, "stream", "muon", "ckpt", "next", "next_stream"]
+                    self.run_writer(mode, alias, *args, ok=False)
+                    self.assertEqual(source.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,8 @@ section .rodata
     bad_output_len equ $ - bad_output
     bad_plan db "invalid or inconsistent AdamW/layer-forward plan", 10
     bad_plan_len equ $ - bad_plan
+    bad_alias db "output aliases a referenced file; refusing to overwrite it", 10
+    bad_alias_len equ $ - bad_alias
     thousand dd 1000.0
 
 section .bss
@@ -44,6 +46,9 @@ section .bss
     argc resq 1
     output_path resq 1
     output_size resq 1
+    manifest_mode resq 1
+    output_stat resb 144
+    input_stat resb 144
     total_tokens resq 1
     shard_fd resq 1
     shard_remaining resq 1
@@ -150,6 +155,7 @@ copy_path:
     ret
 
 dataloader:
+    mov qword [manifest_mode], 1
     cmp qword [argc], 8
     jb invalid_args
     cmp qword [argc], 7 + MAX_SHARDS
@@ -263,6 +269,7 @@ dataloader:
     jmp write_output
 
 runtime:
+    mov qword [manifest_mode], 2
     cmp qword [argc], 4
     jb invalid_args
     mov rbx, [args]
@@ -299,6 +306,7 @@ runtime:
     jmp .entry
 
 generation:
+    mov qword [manifest_mode], 3
     cmp qword [argc], 11
     jne invalid_args
     mov rbx, [args]
@@ -354,6 +362,7 @@ generation:
     jmp write_output
 
 promotion:
+    mov qword [manifest_mode], 4
     ; argv: output, depth, completed step, suffix, then 17+depth entry paths.
     cmp qword [argc], 12       ; six required paths (input/output source/stream, Muon)
     jb invalid_args
@@ -466,6 +475,7 @@ map_plan:
     ret
 
 lookup:
+    mov qword [manifest_mode], 5
     cmp qword [argc], 5
     jne invalid_args
     mov rbx, [args]
@@ -600,13 +610,22 @@ write_output:
     mov rdi, [output_path]
     cmp byte [rdi], 0
     je invalid_output
-    mov eax, 2                 ; open(output, O_WRONLY|O_CREAT|O_TRUNC, 0644)
-    mov esi, 577
+    ; Open without truncation, compare actual device/inode identities (including
+    ; symlinks and hard links), then truncate only after every reference is safe.
+    mov eax, 2                 ; open(output, O_WRONLY|O_CREAT, 0644)
+    mov esi, 65
     mov edx, 420
     syscall
     test rax, rax
     js invalid_output
     mov r12, rax
+    call check_output_aliases
+    mov eax, 77                ; ftruncate(fd, 0)
+    mov rdi, r12
+    xor esi, esi
+    syscall
+    test rax, rax
+    js invalid_output
     lea r13, [buffer]
     mov r14, [output_size]
 .write:
@@ -629,6 +648,70 @@ write_output:
     js invalid_output
     xor edi, edi
     jmp exit
+
+; The output fd is already open in r12, but its contents are still untouched.
+; fstat/newfstatat use the Linux x86-64 stat ABI (st_dev, st_ino first).
+check_output_aliases:
+    mov eax, 5
+    mov rdi, r12
+    lea rsi, [output_stat]
+    syscall
+    test rax, rax
+    js invalid_output
+    cmp qword [manifest_mode], 5
+    je .lookup
+    cmp qword [manifest_mode], 3
+    je .done
+    lea r14, [buffer + 16]
+    mov r15, [buffer + 8]
+    cmp qword [manifest_mode], 1
+    jne .not_dataloader
+    lea r14, [buffer + 48]
+    mov r15, [buffer + 40]
+.not_dataloader:
+    cmp qword [manifest_mode], 4
+    jne .entries
+    lea r14, [buffer + 88]
+.entries:
+    test r15, r15
+    jz .done
+    mov rdi, r14
+    call check_alias_path
+    add r14, PATH_BYTES
+    dec r15
+    jmp .entries
+.lookup:
+    mov rbx, [args]
+    mov rdi, [rbx + 32]
+    call check_alias_path
+    mov rdi, [rbx + 40]
+    call check_alias_path
+.done:
+    ret
+
+check_alias_path:
+    cmp byte [rdi], 0
+    je .done
+    mov rsi, rdi
+    mov rdi, -100              ; AT_FDCWD, follow symlinks
+    lea rdx, [input_stat]
+    xor r10d, r10d
+    mov eax, 262               ; newfstatat
+    syscall
+    cmp rax, -2                ; missing optional/output reference
+    je .done
+    cmp rax, -20               ; missing parent path component
+    je .done
+    test rax, rax
+    js invalid_path
+    mov rax, [input_stat]
+    cmp rax, [output_stat]
+    jne .done
+    mov rax, [input_stat + 8]
+    cmp rax, [output_stat + 8]
+    je invalid_alias
+.done:
+    ret
 
 show_usage:
     lea rsi, [usage]
@@ -657,6 +740,10 @@ invalid_output:
 invalid_plan:
     lea rsi, [bad_plan]
     mov edx, bad_plan_len
+    jmp error
+invalid_alias:
+    lea rsi, [bad_alias]
+    mov edx, bad_alias_len
 error:
     mov eax, 1
     mov edi, 2
