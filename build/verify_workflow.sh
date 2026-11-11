@@ -8,6 +8,7 @@ if [[ ${1:-} == --help ]]; then
   echo 'Requires NASM, ld, strace and a working CUDA GPU.'
   echo 'The default post-run independent oracle needs .venv/bin/python with NumPy.'
   echo 'Set VERIFY_REFERENCE=0 to run the assembly workflow checks alone.'
+  echo 'DEVICE_BATCH_SIZE and D24_GRAD_ACCUM_STEPS also exercise batched training.'
   echo 'Artifacts are retained in a unique /tmp/baremetalchat-verify.* workspace.'
   exit 0
 fi
@@ -114,7 +115,7 @@ for profile in "${profiles[@]}"; do
   [[ -s $adamw && -s $muon && $(stat -c %s "$receipt") == 312 && $(dd if="$receipt" bs=1 count=8 status=none) == BMCNAT01 && $(qword "$receipt" 8) == 3 ]] || { echo 'missing/faulty fresh checkpoints or receipt' >&2; exit 1; }
   cmp -s <(dd if="$receipt" bs=1 skip=16 count=256 status=none) <(printf '%s' "$profile"; head -c "$((256-${#profile}))" /dev/zero)
   offset=272
-  for key in depth model_dim head_dim vocab_size actual_context_rows; do
+  for key in depth model_dim head_dim vocab_size actual_token_rows; do
     [[ $(qword "$receipt" "$offset") == "$(field "$meta" "$key")" ]] || { echo "receipt dimension mismatch: $key" >&2; exit 1; }
     offset=$((offset + 8))
   done
@@ -126,10 +127,12 @@ for profile in "${profiles[@]}"; do
   sha256sum "$receipt" "$adamw" "$muon" "$cursor" >"report/$profile.training_state.sha256"
   trace_runtime "$profile.promote" bash build/promote.sh "$profile" verified3 3
   printf bar >"report/$profile.prompt.bin"
+  inference_profile=$profile
+  if (( $(field "$meta" configured_device_batch_size) > 1 )); then inference_profile=${profile}_inference; fi
   for mode in decode replay; do
     trace_runtime "$profile.$mode" env GENERATION_MODE="$mode" \
       bash build/generate.sh "$profile" "report/$profile.prompt.bin" 4 verified3
-    [[ $(grep -Ec "execve\(\"([^\"]*/)?build/train_${profile}\".*= 0" "report/$profile.$mode.execve") == 1 ]] || { echo 'generation must execute exactly one ELF' >&2; exit 1; }
+    [[ $(grep -Ec "execve\(\"([^\"]*/)?build/train_${inference_profile}\".*= 0" "report/$profile.$mode.execve") == 1 ]] || { echo 'generation must execute exactly one ELF' >&2; exit 1; }
     [[ $(wc -c <"report/$profile.$mode.stdout") == 4 ]] || { echo 'generation did not emit four raw bytes' >&2; exit 1; }
     cp "${base}_generated_tokens_i64.bin" "report/$profile.$mode.tokens.bin"
     cp "${base}_generation_logits_f32.bin" "report/$profile.$mode.logits.bin"

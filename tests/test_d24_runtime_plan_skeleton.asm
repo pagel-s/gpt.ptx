@@ -43,9 +43,9 @@ extern print_uint
 %if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
 %ifndef D24_BF16_ACT
 %ifndef D24_BLOCK_DIAG
-    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 128
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8], 128
     jbe %%done
-    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 2048
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8], 2048
     ja %%done
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8], 32
     jne %%done
@@ -66,7 +66,7 @@ extern print_uint
 ; coalesced staging requires complete reduction chunks and head-dimension tiles.
 ; Keep the generic and BF16 entries for all other shapes and representations.
 %macro ATTENTION_REGISTER_PRODUCT_DISPATCH 0
-    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8]
     cmp rax, 128
     jb %%done
     test rax, 31
@@ -1147,6 +1147,58 @@ extern print_uint
 %ifndef D24_BOUNDED_TOKEN_ROWS
 %define D24_BOUNDED_TOKEN_ROWS 2
 %endif
+; Training matrices flatten [batch, sequence] into token rows. Attention keeps
+; each sequence in its own compact [batch, head, sequence, sequence] slice.
+; The bounded legacy fixtures may cover only a prefix of their full microbatch.
+%if (D24_BATCH_SIZE > 1) && (D24_BOUNDED_TOKEN_ROWS = (D24_BATCH_SIZE * D24_SEQ_LEN))
+%define D24_BATCHED_TRAINING 1
+%if D24_FORWARD_BF16 || D24_FRONTIER_BF16
+%error "Device batching requires F32 attention"
+%endif
+%ifdef D24_BF16_ACT
+%error "Device batching requires F32 activations"
+%endif
+%ifdef D24_BLOCK_DIAG
+%error "Device batching uses compact independent attention sequences"
+%endif
+%endif
+
+; Kernel argument 3 is the sequence length for attention, while every GEMM
+; continues to consume the complete flattened token-row count.
+%macro BATCH_ATTENTION_ROWS 0
+%ifdef D24_BATCHED_TRAINING
+    lea rax, [attention_sequence_rows]
+    mov [kernel_args + 3 * 8], rax
+%endif
+%endmacro
+
+; Scalar diagnostics launch one independent sequence in each z plane.
+%macro BATCH_SCALAR_ATTENTION_LAUNCH 1
+%ifdef D24_BATCHED_TRAINING
+    BATCH_ATTENTION_ROWS
+%ifidni %1, score
+    mov rsi, ((D24_HEAD_COUNT * D24_SEQ_LEN * D24_SEQ_LEN + 31) / 32)
+%else
+    mov rsi, ((D24_SEQ_LEN * D24_HIDDEN_DIM + 255) / 256)
+%endif
+    mov rcx, D24_BATCH_SIZE
+%endif
+%endmacro
+
+; Tiled attention z planes combine sequence and head; x/y tiles stay local.
+%macro BATCH_TILED_ATTENTION_LAUNCH 1
+%ifdef D24_BATCHED_TRAINING
+    BATCH_ATTENTION_ROWS
+%ifidni %1, score
+    mov rdx, ((D24_SEQ_LEN + 31) / 32)
+    cmp rsi, rdx
+    cmova rsi, rdx
+%else
+    mov rdx, ((D24_SEQ_LEN + 15) / 16)
+%endif
+    mov rcx, (D24_BATCH_SIZE * D24_HEAD_COUNT)
+%endif
+%endmacro
 %define D24_QKV_PROBE_TOKEN_ROWS D24_BOUNDED_TOKEN_ROWS
 %define D24_QKV_PROBE_GRID_Y ((D24_QKV_PROBE_TOKEN_ROWS + D24_EMBED_BLOCK_X - 1) / D24_EMBED_BLOCK_X)
 %ifndef D24_HEAD_DIM
@@ -1252,7 +1304,11 @@ extern print_uint
 %ifdef FUSE_RACE_HIDDEN_CACHE
 ; Snapshot the backward inputs that would otherwise require a full block replay.
 ; Keep a bounded cache; larger F32 geometries retain the existing recomputation.
+%ifdef D24_BATCHED_TRAINING
+%define ACTIVATION_CACHE_PROBS_BYTES (D24_BATCH_SIZE * D24_SEQ_LEN * D24_SEQ_LEN * D24_HEAD_COUNT * 4)
+%else
 %define ACTIVATION_CACHE_PROBS_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_BOUNDED_TOKEN_ROWS * D24_HEAD_COUNT * 4)
+%endif
 ; Probability tails can leave a layer extent eight bytes off vector alignment.
 %define ACTIVATION_CACHE_BASE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
 %define ACTIVATION_CACHE_LAYER_BYTES ACTIVATION_CACHE_BASE_LAYER_BYTES
@@ -1396,22 +1452,45 @@ section .data
     rotary_qk_pair_kernel_name db "rotary_qk_rmsnorm_pair_f32", 0
     rotary_qk_backward_pair_kernel_name db "rotary_qk_rmsnorm_backward_pair_f32", 0
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
+%ifdef D24_BATCHED_TRAINING
+    attention_scores_kernel_name db "attention_scores_f32_batch", 0
+    attention_scores_tiled_kernel_name db "attention_scores_f32_tiled_batch", 0
+    attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled_batch", 0
+    attention_value_register_kernel_name db "attention_value_register_f32_batch", 0
+    attention_colreduce_register_kernel_name db "attention_colreduce_register_f32_batch", 0
+    attention_value_tiled_kernel_name db "attention_value_f32_tiled_batch", 0
+%else
     attention_scores_kernel_name db "attention_scores_f32", 0
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled", 0
     attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled", 0
     attention_value_register_kernel_name db "attention_value_register_f32", 0
     attention_colreduce_register_kernel_name db "attention_colreduce_register_f32", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled", 0
+%endif
     attention_value_mma_kernel_name db "attention_value_mma", 0
     softmax_kernel_name db "softmax", 0
+%ifdef D24_BATCHED_TRAINING
+    attention_value_kernel_name db "attention_value_f32_batch", 0
+%else
     attention_value_kernel_name db "attention_value_f32", 0
+%endif
     kv_cache_append_kernel_name db "kv_cache_append_f32", 0
     kv_cache_decode_kernel_name db "kv_cache_decode_attention_f32", 0
+%ifdef D24_BATCHED_TRAINING
+    attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32_batch", 0
+    attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled_batch", 0
+    attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_f32_tiled_batch", 0
+%else
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32", 0
     attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled", 0
     attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_f32_tiled", 0
+%endif
     attention_value_backward_v_kernel_name db "attention_value_backward_v_f32", 0
+%ifdef D24_BATCHED_TRAINING
+    attention_backward_colreduce_tiled_kernel_name db "attention_backward_colreduce_f32_tiled_batch", 0
+%else
     attention_backward_colreduce_tiled_kernel_name db "attention_backward_colreduce_f32_tiled", 0
+%endif
     softmax_backward_kernel_name db "softmax_backward", 0
     attention_score_mask_backward_kernel_name db "attention_score_mask_backward_f32", 0
     attention_scores_backward_q_kernel_name db "attention_scores_backward_q_f32", 0
@@ -1619,6 +1698,10 @@ section .data
     global x0_lambda_seed_in
 %endif
     lm_head_token_rows dq D24_BOUNDED_TOKEN_ROWS
+%ifdef D24_BATCHED_TRAINING
+    attention_sequence_rows dq D24_SEQ_LEN
+    attention_batch_heads dq (D24_BATCH_SIZE * D24_HEAD_COUNT)
+%endif
     lm_head_model_dim dq D24_HIDDEN_DIM
     lm_head_vocab_rows dq LM_HEAD_BOUND_VOCAB
     lm_head_weight_values dq LM_HEAD_WEIGHT_VALUES
@@ -2363,7 +2446,11 @@ section .bss
 %endif
 ; the attention score/probability probes are quadratic in the bounded token
 ; rows, so at full-sequence widths they dominate the MLP-sized probes
+%ifdef D24_BATCHED_TRAINING
+%define SCORE_PROBE_MAX_VALUES (D24_BATCH_SIZE * D24_SEQ_LEN * D24_SEQ_LEN * D24_HEAD_COUNT)
+%else
 %define SCORE_PROBE_MAX_VALUES (D24_BOUNDED_TOKEN_ROWS * D24_BOUNDED_TOKEN_ROWS * D24_HEAD_COUNT)
+%endif
 %if SCORE_PROBE_MAX_VALUES > MLP_PROBE_VALUES
 %define PROBE_OUT_VALUES SCORE_PROBE_MAX_VALUES
 %else
@@ -4774,6 +4861,7 @@ extern adamw_packed_parameter_offset
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
     mov r9, 1
+    BATCH_TILED_ATTENTION_LAUNCH score
     push 0
     lea rax, [kernel_args]
     push rax
@@ -5029,6 +5117,7 @@ extern adamw_packed_parameter_offset
     mov r8, 256
     ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
+    BATCH_TILED_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -8823,6 +8912,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [all_layer_forward_plan_in + FORWARD_PLAN_SCORE_THREAD_COUNT * 8]
     mov r9, 1
+    BATCH_SCALAR_ATTENTION_LAUNCH score
     push 0
     lea rax, [kernel_args]
     push rax
@@ -8964,6 +9054,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [all_layer_forward_plan_in + FORWARD_PLAN_AGGREGATE_THREAD_COUNT * 8]
     mov r9, 1
+    BATCH_SCALAR_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -10994,7 +11085,11 @@ generation_reforward:
     jne fail
     mov rax, [attention_score_in + SCORE_HEAD_COUNT * 8]
     imul rax, [attention_score_in + SCORE_TOKEN_ROWS * 8]
+%ifdef D24_BATCHED_TRAINING
+    imul rax, D24_SEQ_LEN
+%else
     imul rax, [attention_score_in + SCORE_TOKEN_ROWS * 8]
+%endif
     cmp rax, [attention_score_in + SCORE_PROBE_VALUES * 8]
     jne fail
     shl rax, 2
@@ -11063,6 +11158,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [attention_score_in + SCORE_THREAD_COUNT * 8]
     mov r9, 1
+    BATCH_SCALAR_ATTENTION_LAUNCH score
     push 0
     lea rax, [kernel_args]
     push rax
@@ -11173,7 +11269,11 @@ generation_reforward:
     jne fail
     cmp rax, [attention_value_in + VALUE_SOFTMAX_GRID_BLOCKS * 8]
     jne fail
+%ifdef D24_BATCHED_TRAINING
+    mov rax, D24_SEQ_LEN
+%else
     mov rax, [attention_value_in + VALUE_TOKEN_ROWS * 8]
+%endif
     cmp rax, [attention_value_in + VALUE_SOFTMAX_COLS * 8]
     jne fail
     cmp qword [attention_value_in + VALUE_MASKED_PROBABILITY_F32_BITS * 8], 0
@@ -11269,6 +11369,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [attention_value_in + VALUE_AGGREGATE_THREAD_COUNT * 8]
     mov r9, 1
+    BATCH_SCALAR_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -11417,6 +11518,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [layer3_attention_value_in + VALUE_AGGREGATE_THREAD_COUNT * 8]
     mov r9, 1
+    BATCH_SCALAR_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -12496,7 +12598,11 @@ generation_reforward:
     mov rax, [layer3_attention_score_in + SCORE_PROBE_VALUES * 8]
     mov rbx, [layer3_attention_score_in + SCORE_HEAD_COUNT * 8]
     imul rbx, [layer3_attention_score_in + SCORE_TOKEN_ROWS * 8]
+%ifdef D24_BATCHED_TRAINING
+    imul rbx, D24_SEQ_LEN
+%else
     imul rbx, [layer3_attention_score_in + SCORE_TOKEN_ROWS * 8]
+%endif
     cmp rax, rbx
     jne fail
     shl rax, 2
@@ -12549,6 +12655,7 @@ generation_reforward:
     mov rcx, 1
     mov r8, [layer3_attention_score_in + SCORE_THREAD_COUNT * 8]
     mov r9, 1
+    BATCH_SCALAR_ATTENTION_LAUNCH score
     push 0
     lea rax, [kernel_args]
     push rax
@@ -12964,7 +13071,11 @@ generation_reforward:
     jne fail
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+%ifdef D24_BATCHED_TRAINING
+    imul rax, D24_SEQ_LEN
+%else
     imul rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+%endif
     cmp rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SCORE_PROBE_VALUES * 8]
     jne fail
     shl rax, 2
@@ -13017,7 +13128,11 @@ generation_reforward:
     jne fail
     cmp rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_GRID_BLOCKS * 8]
     jne fail
+%ifdef D24_BATCHED_TRAINING
+    mov rax, D24_SEQ_LEN
+%else
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
+%endif
     cmp rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8]
     jne fail
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_PROJECTION_ROW * 8]
@@ -16061,6 +16176,7 @@ run_backward_block:
     mov r8, 256
     ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
+    BATCH_TILED_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -16341,6 +16457,7 @@ run_backward_block:
     mov rcx, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
     mov r8, 256
     mov r9, 1
+    BATCH_TILED_ATTENTION_LAUNCH score
 %else
     mov rdi, [cu_func_attention_value_backward_probs]
     mov rsi, rbx
@@ -16350,6 +16467,11 @@ run_backward_block:
     mov rcx, 1
     mov r8, 256
     mov r9, 1
+%ifdef D24_BATCHED_TRAINING
+    BATCH_ATTENTION_ROWS
+    mov rsi, ((D24_HEAD_COUNT * D24_SEQ_LEN * D24_SEQ_LEN + 255) / 256)
+    mov rcx, D24_BATCH_SIZE
+%endif
 %endif
     push 0
     lea rax, [kernel_args]
@@ -16413,6 +16535,7 @@ run_backward_block:
     mov r8, 256
     ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
+    BATCH_TILED_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -16504,6 +16627,12 @@ run_backward_block:
     mov [forward_value_count], rbx
     lea rax, [forward_value_count]
     mov [kernel_args + 6 * 8], rax
+%ifdef D24_BATCHED_TRAINING
+    lea rax, [attention_sequence_rows]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [attention_batch_heads]
+    mov [kernel_args + 3 * 8], rax
+%endif
     mov rdi, [cu_func_attention_score_mask_backward]
     mov rsi, rbx
     add rsi, 255
@@ -16787,6 +16916,7 @@ run_backward_block:
     mov r8, 256
     ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
+    BATCH_TILED_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -16852,6 +16982,7 @@ run_backward_block:
     mov r8, 256
     ATTENTION_REGISTER_PRODUCT_DISPATCH
     mov r9, 1
+    BATCH_TILED_ATTENTION_LAUNCH value
     push 0
     lea rax, [kernel_args]
     push rax
@@ -20122,6 +20253,12 @@ load_generation_manifest:
     call sys_open
     test rax, rax
     js .done ; no generation manifest: single-pass invocation
+%ifdef D24_BATCHED_TRAINING
+    ; Inference uses a separately prepared batch-one profile of these weights.
+    mov rdi, rax
+    call sys_close
+    jmp fail
+%endif
     mov r12, rax
     mov rdi, rax
     lea rsi, [gen_manifest_buf]

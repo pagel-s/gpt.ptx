@@ -244,7 +244,7 @@ optimizer_windows:
     mov rax, [cfg_grad_accum]
     add rax, 2
     mov [microbatch_plan_count], rax
-    mov r12, [cfg_context]
+    mov r12, [cfg_rows]
     mov r13, [schedule_i64 + SCHEDULE_I64_TOTAL_TOKENS*8]
     lea r14, [data_split_plan]
     lea rax, [r13 + 1]
@@ -252,14 +252,14 @@ optimizer_windows:
     mov [r14 + 3*8], r13
     mov rax, r13
     xor edx, edx
-    div r12
+    div qword [cfg_context]
     mov [r14 + 4*8], rax
     mov [r14 + 5*8], r12
     mov [r14 + 6*8], r12
     OPT_SET r14, 7, [schedule_i64 + SCHEDULE_I64_TOTAL_BATCH_SIZE*8]
     OPT_SET r14, 8, [cfg_iterations]
-    mov [r14 + 9*8], r12
-    mov qword [r14 + 10*8], 1
+    OPT_SET r14, 9, [cfg_context]
+    OPT_SET r14, 10, [cfg_batch]
     mov qword [r14 + 11*8], 1
     OPT_SET r14, 12, [cfg_grad_accum]
     add r14, 13*8
@@ -270,13 +270,15 @@ optimizer_windows:
     mov [r14 + 2*8], rax
     lea rax, [r12*2]
     mov [r14 + 3*8], rax
-    mov qword [r14 + 4*8], 2
+    mov rax, [cfg_batch]
+    shl rax, 1
+    mov [r14 + 4*8], rax
     mov [r14 + 5*8], r12
     mov [r14 + 6*8], r12
     mov [r14 + 7*8], r12
     mov qword [r14 + 8*8], 2
-    mov [r14 + 9*8], r12
-    mov qword [r14 + 10*8], 1
+    OPT_SET r14, 9, [cfg_context]
+    OPT_SET r14, 10, [cfg_batch]
     mov qword [r14 + 11*8], 1
     mov qword [r14 + 12*8], 1
     lea r14, [microbatch_plan]
@@ -284,21 +286,26 @@ optimizer_windows:
 .micro:
     mov [r14 + 1*8], r15
     mov [r14 + 7*8], r12
-    mov qword [r14 + 9*8], 1
-    mov [r14 + 10*8], r12
-    mov qword [r14 + 11*8], 1
+    OPT_SET r14, 9, [cfg_batch]
+    OPT_SET r14, 10, [cfg_context]
+    OPT_SET r14, 11, [cfg_batch]
     mov rax, r15
     cmp r15, [cfg_grad_accum]
     jae .validation
     mov [r14 + 2*8], r15
-    mov [r14 + 8*8], r15
+    mov rax, r15
+    imul rax, [cfg_batch]
+    mov [r14 + 8*8], rax
+    mov rax, r15
     imul rax, r12
     mov [r14 + 4*8], rax
     jmp .offset
 .validation:
     mov qword [r14], 1
     sub rax, [cfg_grad_accum]
-    mov [r14 + 8*8], rax
+    mov rdx, rax
+    imul rdx, [cfg_batch]
+    mov [r14 + 8*8], rdx
     imul rax, r12
     mov [r14 + 4*8], rax
     add rax, r13

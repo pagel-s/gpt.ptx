@@ -20,6 +20,8 @@ vocab_size=256
 configured_seq_len=8
 actual_context_rows=8
 configured_device_batch_size=1
+depth=4
+model_dim=64
 real_token_embeddings=1
 META
 cat >"$fixture/build/train_$profile" <<'STUB'
@@ -31,6 +33,10 @@ if flock -n tests/benchmark_schedule/.runtime.lock true; then exit 81; fi
 echo invoked >>observed/invocations
 cp "${prefix}_generation_manifest.bin" observed/generation.bin
 cp "${prefix}_runtime_manifest.bin" observed/runtime.bin
+if [[ ${TEST_EXPECT_INFERENCE:-0} == 1 ]]; then
+  lookup=$(dd if="${prefix}_runtime_manifest.bin" bs=1 skip=2064 count=256 status=none | tr -d '\000')
+  cp "$lookup" observed/lookup.bin
+fi
 shard=$(dd if="${prefix}_dataloader_manifest.bin" bs=1 skip=48 count=256 status=none | tr -d '\000')
 cp "$shard" observed/window.bin
 printf 'changed cursor' >"${prefix}_dataloader_cursor_i64.bin"
@@ -50,6 +56,7 @@ count=$(od -An -tu8 -j8 -N8 "${prefix}_generation_manifest.bin" | tr -d '[:space
   qword "$count"
   for ((i=0; i<count; i++)); do qword 65; done
 } >"${prefix}_generated_tokens_i64.bin"
+: >"${prefix}_generation_logits_f32.bin"
 STUB
 chmod +x "$fixture/build/train_$profile"
 
@@ -132,5 +139,82 @@ printf keep_referent >"$fixture/loader_referent"
 ln -s "$fixture/loader_referent" "${schedule}_dataloader_manifest.bin"
 run_generate prompt 2 >"$temporary/output" 2>"$temporary/log"
 [[ -L ${schedule}_dataloader_manifest.bin && $(cat "$fixture/loader_referent") == keep_referent ]] || fail 'manifest symlink/referent changed'
+
+# A physical-batch training profile uses its selected weights in a cached
+# single-sequence executable. Lookup rows must describe the inference context.
+sed -i 's/configured_device_batch_size=1/configured_device_batch_size=4/' "$fixture/build/train_test.meta"
+sed 's/profile=test$/profile=test_inference/; s/configured_device_batch_size=4/configured_device_batch_size=1/' \
+  "$fixture/build/train_test.meta" >"$fixture/build/train_test_inference.meta"
+printf 'inference_source_profile=test\n' >>"$fixture/build/train_test_inference.meta"
+sed 's@tests/benchmark_schedule/test@tests/benchmark_schedule/test_inference@g' \
+  "$fixture/build/train_test" >"$fixture/build/train_test_inference"
+chmod +x "$fixture/build/train_test_inference"
+inference=$fixture/tests/benchmark_schedule/test_inference
+printf companion_original >"${inference}_runtime_manifest.bin"
+emit_plan() {
+  local count=$1 i j value oct pair
+  shift
+  local -a cells=()
+  for ((i=0; i<count; i++)); do cells[$i]=0; done
+  for pair in "$@"; do cells[${pair%%=*}]=${pair#*=}; done
+  for ((i=0; i<count; i++)); do
+    value=${cells[$i]}
+    for ((j=0; j<8; j++)); do
+      printf -v oct '%03o' "$(((value >> (8*j)) & 255))"
+      printf '%b' "\\$oct"
+    done
+  done
+}
+emit_plan 13 3=9 4=0 5=0 9=16384 10=256 11=64 >"${inference}_adamw_plan_i64.bin"
+emit_plan 131 2=0 5=1 28=8 43=1 44=64 >"${inference}_layer_forward_plan_i64.bin"
+for state in "${states[@]}"; do
+  sha256sum "${schedule}_$state"
+done >"$temporary/batched_training_state.sha256"
+TEST_EXPECT_INFERENCE=1 run_generate prompt 2 trained >"$temporary/output" 2>"$temporary/log"
+[[ $(cat "$temporary/output") == AA ]] || fail 'batched-trained model generation differs'
+[[ $(dd if="$fixture/observed/runtime.bin" bs=1 count=7 status=none) == trained ]] || fail 'inference did not select training checkpoint'
+[[ $(qword_at "$fixture/observed/lookup.bin" 32) == 512 ]] || fail 'inference lookup used physical training batch rows'
+[[ $(cat "${inference}_runtime_manifest.bin") == companion_original ]] || fail 'inference manifest was not restored'
+cmp "${inference}_generated_tokens_i64.bin" "${schedule}_generated_tokens_i64.bin"
+sha256sum -c "$temporary/batched_training_state.sha256" >"$temporary/state_check"
+status=0
+TEST_GENERATION_FAIL=1 TEST_EXPECT_INFERENCE=1 run_generate prompt 2 trained >"$temporary/output" 2>"$temporary/log" || status=$?
+[[ $status == 1 && ! -s $temporary/output ]] || fail 'companion runtime failure did not propagate'
+[[ $(cat "${inference}_runtime_manifest.bin") == companion_original ]] || fail 'failed inference did not restore manifest'
+sha256sum -c "$temporary/batched_training_state.sha256" >"$temporary/state_check"
+
+# First preparation inherits the existing lock. A failed build leaves an
+# owned cache that the next request repairs; simultaneous requests prepare once.
+cat >"$fixture/build/build_train.sh" <<'BUILDER'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ /proc/self/fd/8 -ef tests/benchmark_schedule/.runtime.lock ]]
+if flock -n tests/benchmark_schedule/.runtime.lock true; then exit 88; fi
+[[ $DEVICE_BATCH_SIZE == 1 && $D24_GRAD_ACCUM_STEPS == 1 && $1 == test_inference ]]
+echo built >>observed/companion_builds
+printf partial >"build/train_$1.meta"
+if [[ ${TEST_COMPANION_BUILD_FAIL:-0} == 1 ]]; then exit 7; fi
+sed 's/profile=test$/profile=test_inference/; s/configured_device_batch_size=4/configured_device_batch_size=1/' \
+  build/train_test.meta >"build/train_$1.meta"
+sed 's@tests/benchmark_schedule/test@tests/benchmark_schedule/test_inference@g' \
+  build/train_test >"build/train_$1"
+chmod +x "build/train_$1"
+BUILDER
+rm "$fixture/build/train_test_inference" "$fixture/build/train_test_inference.meta"
+status=0
+TEST_COMPANION_BUILD_FAIL=1 TEST_EXPECT_INFERENCE=1 run_generate prompt 2 trained >"$temporary/output" 2>"$temporary/log" || status=$?
+[[ $status != 0 && ! -s $temporary/output ]] || fail 'failed companion preparation was accepted'
+TEST_EXPECT_INFERENCE=1 run_generate prompt 2 trained >"$temporary/output" 2>"$temporary/log"
+[[ $(cat "$temporary/output") == AA && $(wc -l <"$fixture/observed/companion_builds") == 2 ]] || fail 'interrupted companion cache was not repaired'
+rm "$fixture/build/train_test_inference" "$fixture/build/train_test_inference.meta"
+TEST_EXPECT_INFERENCE=1 run_generate prompt 2 trained >"$temporary/parallel1.out" 2>"$temporary/parallel1.log" &
+first=$!
+TEST_EXPECT_INFERENCE=1 run_generate prompt 2 trained >"$temporary/parallel2.out" 2>"$temporary/parallel2.log" &
+second=$!
+wait "$first"
+wait "$second"
+[[ $(cat "$temporary/parallel1.out") == AA && $(cat "$temporary/parallel2.out") == AA ]] || fail 'parallel generation failed'
+[[ $(wc -l <"$fixture/observed/companion_builds") == 3 ]] || fail 'parallel requests prepared the companion more than once'
+sha256sum -c "$temporary/batched_training_state.sha256" >"$temporary/state_check"
 
 echo 'GENERATION LAUNCH VERIFIED: one process, exact byte prompts, mode/sampling settings, checkpoint selection, locking and state restoration.'
