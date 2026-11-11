@@ -10,8 +10,8 @@ mkdir -p build
 bash build/build_test_cuda_bridge.sh
 ```
 
-If NASM is outside `PATH`, export its directory in `PATH` for older component
-scripts, or set `NASM=/absolute/path/to/nasm` for the native helpers.
+If NASM is outside `PATH`, export its directory in `PATH` for component tests,
+or set `NASM=/absolute/path/to/nasm` for the native helpers.
 
 ## Offline preparation
 
@@ -23,11 +23,14 @@ bash build/build_native_train.sh native_byte_small 3
 bash build/build_native_train.sh native_byte_medium 3
 ```
 
-Preparation uses Python to emit schedule/topology and microbatch assets. Native
-tools inspect the plans and initialize the complete parameter image. The ELF
-contains a fixed outer-step count; rebuild to change it. Its `.meta` file records
-the actual dimensions and processed token count. Runtime manifests can
-subsequently change without Python.
+Preparation invokes `tools/gen_benchmark_schedule.py` to emit immutable model
+plans and initial assets. Native tools inspect the plans and initialize the
+complete parameter image. The build-only helpers `build_native_runtime.sh`,
+`build_native_adamw.sh` and `build_native_muon.sh` assemble its components; they
+do not run training. The ELF contains a fixed outer-step count; rebuild to change
+it. Its `.meta` file records actual dimensions and processed token count.
+Runtime manifests and corpora can subsequently change without Python. Training
+requires real int32 shards supplied through `run_native_train.sh`.
 
 | Profile | Layers | Width | Head width | Context rows | Vocabulary |
 |---|---:|---:|---:|---:|---:|
@@ -58,10 +61,10 @@ for demo_profile in native_byte_small native_byte_medium; do
 done
 ```
 
-The corpus needs at least one context window. Byte IDs preserve arbitrary input
-bytes, including UTF-8 encodings. The supported native models are the two byte
-profiles above; older model/tokenizer profiles remain diagnostic paths. IDs are
-validated and never folded into range.
+Each shard must contain complete int32 tokens and be nonempty; reads wrap when
+the combined stream is shorter than a context window. Byte IDs preserve arbitrary
+input bytes, including UTF-8 encodings. The supported native models are the two
+byte profiles above. IDs are validated and never folded into range.
 
 Training prints one `KLOOP_STEP_CE_x1e6` line per optimizer step. Final shared
 optimizer images and the `BMCNAT01` model/step receipt are written under
@@ -76,6 +79,7 @@ Encode the corpus, then select the prepared initial model for a fresh run. For
 the small profile, the initial model has depth 4:
 
 ```bash
+mkdir -p build/native_demo
 ./build/byte_tokens encode /absolute/path/new_corpus.txt build/native_demo/new_i32.bin
 demo_base=tests/benchmark_schedule/native_byte_small
 ./build/native_manifest runtime "${demo_base}_runtime_manifest.bin" 4 \
