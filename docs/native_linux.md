@@ -125,7 +125,7 @@ the cache; otherwise native replay slides the context. Set
 `NATIVE_GENERATION_MODE=decode` or `replay` to require a path. Replay excludes left
 padding from attention, giving fitting requests the same prompt semantics.
 
-The real-GPU verification command is `bash build/verify_native_workflow.sh`.
+The real-GPU workflow command is `bash build/verify_native_workflow.sh`.
 It builds both sizes in an isolated working copy, traces runtime `execve` calls
 and runs an independent NumPy forward oracle after execution. Set
 `NATIVE_WORKFLOW_PYTHON_ORACLE=0` to omit the post-run oracle. Production training,
@@ -134,7 +134,7 @@ promotion and generation invoke no Python in either case.
 ## Recorded workflow verification
 
 The full command passed on native Linux/RTX 4080 on 2026-11-11, runtime revision
-`025d589`. The retained run directory was
+`03f1032`. The retained run directory was
 `/tmp/baremetalchat-native-verify.IPh98V/report`.
 
 | Model | Parameters | Actual tokens/step | Real steps | Max independent logit error |
@@ -146,4 +146,42 @@ The run checked full checkpoint finiteness and exact extents, token-indexed
 WTE/value-embedding moments, cursor wrap, completion receipts, native promotion,
 decode/replay agreement, preserved training state during generation and runtime
 execution traces without Python. Whole-network derivative verification remains
-a separate check; a three-step run is not a convergence result.
+a separate check below; a three-step run is not a convergence result.
+
+A separate small-model run completed 64 steps on four repetitions of
+`baremetal chat.\n`. Mean training CE fell from `5.535273` to `3.790226` (31.53%).
+The run checked finite checkpoint images, cursor/receipt step 64, native
+promotion and 16-token generation with no Python runtime execution. Decode and
+replay produced identical IDs; maximum logit differences were `2.38e-7` between
+engines and `7.15e-7` against the independent reference. Artifacts were retained
+at `/tmp/baremetalchat-longrun.wyL2ir/report`. This demonstrates fitting a tiny
+corpus; it does not establish language quality.
+
+## Independent backward verification
+
+Run each profile's isolated fresh one-step test:
+
+```bash
+bash build/verify_native_backward.sh native_byte_small
+bash build/verify_native_backward.sh native_byte_medium
+```
+
+The native process trains with repeated token IDs above the context-row range.
+After it exits, a separate float64 NumPy model recomputes mean causal CE and
+central finite differences. The checker recovers raw gradients from the fresh
+AdamW/Muon first moments, then compares two full-array directions and one
+sampled coordinate for every used tensor. It also rejects gradients on absent
+embedding IDs and unused parameters. The default relative tolerance is 0.2%,
+with a `2e-9` absolute term and separate sign/convergence checks. It does not
+check every scalar derivative or prove the full BF16 path.
+
+Both F32 gates passed on native Linux/RTX 4080 on 2026-11-11:
+
+| Model | Used tensors | Finite-difference probes | Native CE | Float64 CE | Worst relative gradient error |
+|---|---:|---:|---:|---:|---:|
+| small | 32 | 96 | `5.562215805` | `5.562216170` | `0.0131%` |
+| medium | 46 | 138 | `5.608165741` | `5.608165792` | `0.0224%` |
+
+The retained JSON reports are
+`/tmp/baremetalchat-native-backward.QxYCpH/report/backward.json` and
+`/tmp/baremetalchat-native-backward.lMO5kK/report/backward.json`.

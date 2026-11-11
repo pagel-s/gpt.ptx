@@ -901,6 +901,12 @@ def cmd_nanochat_native_train(args: argparse.Namespace) -> None:
         raise SystemExit("--steps must be >= 1")
     if not re.fullmatch(r"[A-Za-z0-9_]+", args.benchmark_prefix):
         raise SystemExit("--benchmark-prefix must be a profile name (letters, digits, underscores)")
+    if not any(os.environ.get(name, "").strip() for name in
+               ("D24_DATALOADER_SHARD", "D24_DATALOADER_SHARDS")):
+        raise SystemExit(
+            "native training requires explicit D24_DATALOADER_SHARD(S) with real int32 token data; "
+            "for an already prepared model use bash build/run_native_train.sh PROFILE TOKEN_SHARD..."
+        )
     output = (
         resolve_workspace_path(args.output)
         if args.output
@@ -1937,8 +1943,9 @@ def make_parser() -> argparse.ArgumentParser:
         "nanochat-train-loop",
         help="build once, then replace this wrapper with the native resident training loop",
         epilog="Legacy staged verification options are available under nanochat-staged-check. "
-        "For a Python-free launch use bash build/build_native_train.sh PROFILE STEPS, "
-        "then execute the resulting native binary directly.",
+        "This compatibility command requires explicit D24_DATALOADER_SHARD(S). "
+        "For the supported Python-free launch, prepare with bash build/build_native_train.sh "
+        "PROFILE STEPS, then run bash build/run_native_train.sh PROFILE TOKEN_SHARD...",
     )
     native_train.add_argument("--benchmark-prefix", default="native_byte_small")
     native_train.add_argument("--steps", type=int, default=2)

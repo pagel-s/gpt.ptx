@@ -78,14 +78,16 @@ Existing snapshot names are protected against accidental replacement.
 
 ## Verification
 
-The real-GPU verification command is:
+Run the real-GPU workflow and independent backward checks with:
 
 ```bash
 bash build/verify_native_workflow.sh
+bash build/verify_native_backward.sh native_byte_small
+bash build/verify_native_backward.sh native_byte_medium
 ```
 
-It builds an isolated working copy and exercises both sizes with real split
-shards, three optimizer steps, cursor wrap, checkpoint receipts, native promotion
+The workflow command builds an isolated working copy and exercises both sizes
+with real split shards, three optimizer steps, cursor wrap, checkpoint receipts, native promotion
 and four generated tokens. It checks decode/replay agreement and traces process
 execution to reject Python in runtime stages. The optional post-run NumPy oracle
 recomputes inference logits and inspects full checkpoint state, including
@@ -93,10 +95,17 @@ token-indexed embedding moments. Reports are retained; successful exit is the
 acceptance result.
 
 The full workflow gate passed on native Linux with an RTX 4080 on 2026-11-11
-(runtime revision `025d589`). Both sizes completed three real steps, checkpoint
+(runtime revision `03f1032`). Both sizes completed three real steps, checkpoint
 promotion and four-token decode/replay with no Python runtime execution. Maximum
 independent inference-logit errors were `1.64e-7` (small) and `7.15e-7` (medium).
-Whole-network derivative verification is tracked separately from this workflow gate.
+The independent float64 backward gates also passed: 96 finite-difference probes
+across 32 used parameter tensors for small, and 138 across 46 for medium, with a
+0.2% relative tolerance. Each tensor has two directional probes and one sampled
+coordinate; this does not check every scalar derivative. These gates cover F32.
+
+A separate 64-step small-model run reduced loss from `5.535273` to `3.790226`
+on a tiny repeated-text corpus, then promoted and generated 16 tokens natively.
+This demonstrates fitting that corpus; it is not a text-quality result.
 
 CPU component checks are `tests/test_native_byte_tokens.sh`,
 `build/build_test_token_shards.sh`, `tests/test_native_train.sh` and
@@ -118,3 +127,5 @@ Python remains in `gen_benchmark_schedule.py`,
 Byte tokenization, corpus changes, runtime manifests, initialization, promotion
 and generation have native paths. `asm_tiny_cli.py` is an optional compatibility
 interface; its staged diagnostic is named `nanochat-staged-check`.
+Its `nanochat-train-loop` compatibility command requires explicit real-data
+`D24_DATALOADER_SHARD(S)` inputs; the shell launchers above are the supported path.

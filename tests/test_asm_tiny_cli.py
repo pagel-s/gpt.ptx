@@ -123,18 +123,47 @@ class NativeTrainingRoutingTests(unittest.TestCase):
         args = cli.make_parser().parse_args(
             ["nanochat-train-loop", "--benchmark-prefix", "native_byte_small", "--steps", "3"]
         )
-        with mock.patch.object(cli, "run") as run, \
-             mock.patch.object(cli.os, "chdir") as chdir, \
+        binary = str(cli.ROOT / "build/native_train_native_byte_small")
+        for name, value in (("D24_DATALOADER_SHARD", "corpus_i32.bin"),
+                            ("D24_DATALOADER_SHARDS", "a_i32.bin,b_i32.bin")):
+            with self.subTest(variable=name), \
+                 mock.patch.dict(cli.os.environ, {name: value}, clear=True), \
+                 mock.patch.object(cli, "run") as run, \
+                 mock.patch.object(cli.os, "chdir") as chdir, \
+                 mock.patch.object(cli.os, "execvp") as execvp:
+                args.func(args)
+                run.assert_called_once_with([
+                    "bash", "build/build_native_train.sh", "native_byte_small", "3", binary,
+                ])
+                chdir.assert_called_once_with(cli.ROOT)
+                execvp.assert_called_once_with("flock", [
+                    "flock", "--no-fork", "tests/benchmark_schedule/.native_runtime.lock", binary,
+                ])
+
+    def test_missing_real_data_is_rejected_before_build(self):
+        args = cli.make_parser().parse_args(["nanochat-train-loop"])
+        for environment in ({}, {"D24_DATALOADER_SHARD": "", "D24_DATALOADER_SHARDS": "  "}):
+            with self.subTest(environment=environment), \
+                 mock.patch.dict(cli.os.environ, environment, clear=True), \
+                 mock.patch.object(cli, "run") as run, \
+                 mock.patch.object(cli.os, "execvp") as execvp, \
+                 self.assertRaisesRegex(SystemExit, "requires explicit D24_DATALOADER_SHARD"):
+                args.func(args)
+            run.assert_not_called()
+            execvp.assert_not_called()
+
+    def test_explicit_data_preserves_custom_output_and_locked_exec(self):
+        args = cli.make_parser().parse_args(
+            ["nanochat-train-loop", "--output", "build/custom-native-train"]
+        )
+        with mock.patch.dict(cli.os.environ, {"D24_DATALOADER_SHARD": "corpus_i32.bin"}, clear=True), \
+             mock.patch.object(cli, "run") as run, \
+             mock.patch.object(cli.os, "chdir"), \
              mock.patch.object(cli.os, "execvp") as execvp:
             args.func(args)
-        binary = str(cli.ROOT / "build/native_train_native_byte_small")
-        run.assert_called_once_with([
-            "bash", "build/build_native_train.sh", "native_byte_small", "3", binary,
-        ])
-        chdir.assert_called_once_with(cli.ROOT)
-        execvp.assert_called_once_with("flock", [
-            "flock", "--no-fork", "tests/benchmark_schedule/.native_runtime.lock", binary,
-        ])
+        binary = str(cli.ROOT / "build/custom-native-train")
+        self.assertEqual(run.call_args.args[0][-1], binary)
+        self.assertEqual(execvp.call_args.args[1][-1], binary)
 
     def test_legacy_per_step_flags_require_the_explicit_diagnostic_command(self):
         parser = cli.make_parser()

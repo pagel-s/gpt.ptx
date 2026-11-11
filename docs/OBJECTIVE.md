@@ -37,18 +37,26 @@ larger models, distributed training and leaderboard results are separate work.
 5. Generate four or more tokens through incremental decoding and native replay,
    with equivalent prompt semantics, finite logits and agreement within tolerance.
 6. Recompute inference logits independently from the selected weights outside
-   execution; inspect full small-model checkpoint state for finiteness.
+   execution; inspect complete checkpoint state for finiteness. Independently
+   check mean training CE and finite-difference gradient probes for every used
+   parameter tensor in a fresh one-step run.
 7. Trace training, promotion and generation execution and establish that Python
    is not launched in those runtime stages.
 
-`bash build/verify_native_workflow.sh` is the real-GPU verification command.
-It uses an isolated working copy and retains logs, traces and oracle results.
-A successful workflow run establishes these acceptance criteria.
+`bash build/verify_native_workflow.sh` verifies the workflow. Run
+`bash build/verify_native_backward.sh native_byte_small` and its
+`native_byte_medium` counterpart for independent training CE/gradient checks.
+These commands use isolated working copies and retain logs, traces and oracle
+results. The NumPy checkers run after native execution has finished.
 
 The gate passed on 2026-11-11 on native Linux/RTX 4080 at runtime revision
-`025d589`, with both model sizes and the independent post-run inference oracle.
-This records workflow/inference evidence; whole-network derivative checking is
-tracked separately.
+`03f1032`, with both model sizes and the independent post-run inference oracle.
+The independent F32 backward gates also passed for both sizes: two full-tensor
+directional derivatives plus one sampled coordinate per used tensor, 96 probes
+for small and 138 for medium, at 0.2% relative tolerance. This is not an exhaustive
+scalar-gradient check or whole-model BF16 verification. A separate small-model
+64-step run lowered loss by 31.53% on a tiny repeated-text corpus; language
+quality remains outside this demonstration.
 
 ## Python boundary
 

@@ -18,9 +18,12 @@ D24_DATALOADER_WINDOW defaults to the actual context rows; STRIDE defaults
 to actual tokens/step. INIT_CURSOR defaults to 0. Set D24_DATALOADER_RESET=1
 to remove a previously saved cursor. Paths are relative to the repository.
 
-After building, use build/native_manifest to change runtime paths or corpora
-without Python, and run the printed ELF directly from the repository root.
-The adjacent .meta file records the real dimensions and processed batch.
+After building, launch real data without Python from the repository root:
+  bash build/run_native_train.sh PROFILE TOKEN_SHARD...
+The supported launcher uses the default output path, holds the runtime lock
+and requires real token shards. A custom OUTPUT/raw ELF is an internal
+diagnostic interface. build/native_manifest changes runtime paths or corpora
+without Python. The adjacent .meta file records real dimensions and batch size.
 HELP
   exit 0
 fi
@@ -190,4 +193,8 @@ fi
 
 echo "Built $output: depth=$depth dim=$dim vocab=$vocab context_rows=$rows actual_tokens/step=$actual_tokens data=$data_mode"
 echo "Metadata: $output.meta"
-printf 'Run from %q: %q\n' "$PWD" "$(realpath "$output")"
+if [[ $(realpath "$output") == "$PWD/build/native_train_${BENCHMARK_PREFIX}" ]]; then
+  printf 'Launch from %q: bash build/run_native_train.sh %q TOKEN_SHARD...\n' "$PWD" "$BENCHMARK_PREFIX"
+else
+  echo "Custom diagnostic output: $output; supported launchers expect build/native_train_${BENCHMARK_PREFIX}."
+fi
