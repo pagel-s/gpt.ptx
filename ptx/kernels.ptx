@@ -24341,3 +24341,336 @@ $L_ms16_prefetch_compute:
     bar.sync 0;
     bra $L_ms16_prefetch_loop;
 }
+
+// Combined RMS backward and residual add; both reduction trees retain their order.
+.visible .entry rmsnorm_backward_residual_f32(
+    .param .u64 X,
+    .param .u64 dY,
+    .param .u64 dX,
+    .param .u32 R,
+    .param .u32 C,
+    .param .f32 eps,
+    .param .u64 Residual
+)
+{
+    .reg .b64 %res<3>;
+    .reg .b32 %rds<3>;
+    .reg .f32 %fr;
+    .shared .align 4 .b8 rmsbr_dot[1024];
+    .reg .pred %pwarp<2>;
+    .reg .b32 %rwarp<2>;
+    .reg .f32 %fwarp;
+    .reg .pred %p<16>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<32>;
+    .reg .f32 %f<24>;
+    .shared .align 4 .b8 rmsbr_smem[1024];
+
+    ld.param.u64 %res0, [Residual];
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [dY];
+    ld.param.u64 %rd3, [dX];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    ld.param.f32 %f1, [eps];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra $L_rmsbr_ret;
+
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd4, %r6, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    add.s64 %rd6, %rd2, %rd4;
+    add.s64 %rd7, %rd3, %rd4;
+    add.s64 %res1, %res0, %rd4;
+
+    mov.u32 %r8, rmsbr_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    mov.u32 %rds0, rmsbr_dot;
+    add.u32 %rds1, %rds0, %r9;
+
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f6, 0f00000000;
+    mov.u32 %r7, %r5;
+$L_rmsbr_sumsq_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_rmsbr_sumsq_done;
+    mul.wide.u32 %rd8, %r7, 4;
+    add.s64 %rd9, %rd5, %rd8;
+    ld.global.f32 %f3, [%rd9];
+    fma.rn.f32 %f2, %f3, %f3, %f2;
+    add.s64 %rd10, %rd6, %rd8;
+    ld.global.f32 %f8, [%rd10];
+    fma.rn.f32 %f6, %f3, %f8, %f6;
+    add.u32 %r7, %r7, %r4;
+    bra $L_rmsbr_sumsq_loop;
+$L_rmsbr_sumsq_done:
+    st.shared.f32 [%r10], %f2;
+    st.shared.f32 [%rds1], %f6;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_rmsbr_sumsq_reduce:
+    setp.eq.u32 %pwarp0, %r11, 16;
+    @%pwarp0 bra $L_rmsbr_sumsq_reduce_warp;
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_rmsbr_inv_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_rmsbr_sumsq_sync;
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f2, [%r10];
+    ld.shared.f32 %f3, [%r14];
+    add.f32 %f2, %f2, %f3;
+    st.shared.f32 [%r10], %f2;
+    add.u32 %rds2, %rds0, %r13;
+    ld.shared.f32 %f6, [%rds1];
+    ld.shared.f32 %f7, [%rds2];
+    add.f32 %f6, %f6, %f7;
+    st.shared.f32 [%rds1], %f6;
+$L_rmsbr_sumsq_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_rmsbr_sumsq_reduce;
+
+// The descending 16,8,4,2,1 tree is identical to the shared path.
+$L_rmsbr_sumsq_reduce_warp:
+    setp.ge.u32 %pwarp0, %r5, 32;
+    @%pwarp0 bra $L_rmsbr_sumsq_reduce_warp_sync;
+    ld.shared.f32 %f2, [%r10];
+    ld.shared.f32 %f6, [%rds1];
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 16, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f6;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 16, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f6, %f6, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 8, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f6;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 8, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f6, %f6, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 4, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f6;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 4, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f6, %f6, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 2, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f6;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 2, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f6, %f6, %fwarp;
+    mov.b32 %rwarp0, %f2;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 1, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f2, %f2, %fwarp;
+    mov.b32 %rwarp0, %f6;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 1, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f6, %f6, %fwarp;
+    setp.eq.u32 %pwarp1, %r5, 0;
+    @%pwarp1 st.shared.f32 [%r10], %f2;
+    @%pwarp1 st.shared.f32 [%rds1], %f6;
+$L_rmsbr_sumsq_reduce_warp_sync:
+    bar.sync 0;
+    bra $L_rmsbr_inv_ready;
+
+$L_rmsbr_inv_ready:
+    ld.shared.f32 %f4, [rmsbr_smem];
+    cvt.rn.f32.u32 %f5, %r2;
+    div.full.f32 %f4, %f4, %f5;
+    add.f32 %f4, %f4, %f1;
+    sqrt.rn.f32 %f4, %f4;
+    rcp.rn.f32 %f4, %f4;
+
+$L_rmsbr_apply:
+    ld.shared.f32 %f6, [rmsbr_dot];
+    div.full.f32 %f6, %f6, %f5;
+    mul.f32 %f9, %f4, %f4;
+    mul.f32 %f6, %f6, %f9;
+    mov.u32 %r7, %r5;
+$L_rmsbr_apply_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_rmsbr_ret;
+    mul.wide.u32 %rd8, %r7, 4;
+    add.s64 %rd9, %rd5, %rd8;
+    add.s64 %rd10, %rd6, %rd8;
+    add.s64 %rd11, %rd7, %rd8;
+    ld.global.f32 %f7, [%rd9];
+    ld.global.f32 %f8, [%rd10];
+    neg.f32 %f10, %f6;
+    fma.rn.f32 %f8, %f7, %f10, %f8;
+    mul.f32 %f8, %f8, %f4;
+    add.s64 %res2, %res1, %rd8;
+    ld.global.f32 %fr, [%res2];
+    add.f32 %f8, %fr, %f8;
+    st.global.f32 [%rd11], %f8;
+    add.u32 %r7, %r7, %r4;
+    bra $L_rmsbr_apply_loop;
+
+$L_rmsbr_ret:
+    ret;
+}
+
+// Softmax derivative followed by its existing causal/window scale routing.
+.visible .entry softmax_backward_mask_f32(
+    .param .u64 probs,
+    .param .u64 d_probs,
+    .param .u64 d_scores,
+    .param .u32 R,
+    .param .u32 C,
+    .param .u32 Window,
+    .param .f32 Scale
+)
+{
+    .reg .pred %pmask<2>;
+    .reg .b32 %rmask<3>;
+    .reg .f32 %fscale;
+    .reg .pred %pwarp<2>;
+    .reg .b32 %rwarp<2>;
+    .reg .f32 %fwarp;
+    .reg .pred %p<12>;
+    .reg .b32 %r<32>;
+    .reg .b64 %rd<24>;
+    .reg .f32 %f<16>;
+    .shared .align 4 .b8 smbm_smem[1024];
+
+    ld.param.u64 %rd1, [probs];
+    ld.param.u64 %rd2, [d_probs];
+    ld.param.u64 %rd3, [d_scores];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    ld.param.u32 %rmask0, [Window];
+    ld.param.f32 %fscale, [Scale];
+
+    mov.u32 %r3, %ctaid.x;
+    rem.u32 %rmask1, %r3, %r2;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra $L_smbm_ret;
+
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd4, %r6, 4;
+    add.s64 %rd5, %rd1, %rd4; // probs row
+    add.s64 %rd6, %rd2, %rd4; // d_probs row
+    add.s64 %rd7, %rd3, %rd4; // d_scores row
+
+    mov.f32 %f1, 0f00000000; // dot
+    mov.u32 %r7, %r5;
+$L_smbm_dot_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_smbm_dot_end;
+    mul.wide.u32 %rd8, %r7, 4;
+    add.s64 %rd9, %rd5, %rd8;
+    add.s64 %rd10, %rd6, %rd8;
+    ld.global.f32 %f2, [%rd9];
+    ld.global.f32 %f3, [%rd10];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r7, %r7, %r4;
+    bra $L_smbm_dot_loop;
+$L_smbm_dot_end:
+
+    mov.u32 %r8, smbm_smem;
+    mul.lo.u32 %r9, %r5, 4;
+    add.u32 %r10, %r8, %r9;
+    st.shared.f32 [%r10], %f1;
+    bar.sync 0;
+
+    shr.u32 %r11, %r4, 1;
+$L_smbm_dot_reduce:
+    setp.eq.u32 %pwarp0, %r11, 16;
+    @%pwarp0 bra $L_smbm_dot_reduce_warp;
+    setp.eq.u32 %p3, %r11, 0;
+    @%p3 bra $L_smbm_dot_ready;
+    setp.ge.u32 %p4, %r5, %r11;
+    @%p4 bra $L_smbm_dot_reduce_sync;
+
+    add.u32 %r12, %r5, %r11;
+    mul.lo.u32 %r13, %r12, 4;
+    add.u32 %r14, %r8, %r13;
+    ld.shared.f32 %f1, [%r10];
+    ld.shared.f32 %f4, [%r14];
+    add.f32 %f1, %f1, %f4;
+    st.shared.f32 [%r10], %f1;
+
+$L_smbm_dot_reduce_sync:
+    bar.sync 0;
+    shr.u32 %r11, %r11, 1;
+    bra $L_smbm_dot_reduce;
+
+// The descending 16,8,4,2,1 tree is identical to the shared path.
+$L_smbm_dot_reduce_warp:
+    setp.ge.u32 %pwarp0, %r5, 32;
+    @%pwarp0 bra $L_smbm_dot_reduce_warp_sync;
+    ld.shared.f32 %f1, [%r10];
+    mov.b32 %rwarp0, %f1;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 16, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f1, %f1, %fwarp;
+    mov.b32 %rwarp0, %f1;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 8, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f1, %f1, %fwarp;
+    mov.b32 %rwarp0, %f1;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 4, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f1, %f1, %fwarp;
+    mov.b32 %rwarp0, %f1;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 2, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f1, %f1, %fwarp;
+    mov.b32 %rwarp0, %f1;
+    shfl.sync.bfly.b32 %rwarp1, %rwarp0, 1, 31, 0xffffffff;
+    mov.b32 %fwarp, %rwarp1;
+    add.f32 %f1, %f1, %fwarp;
+    setp.eq.u32 %pwarp1, %r5, 0;
+    @%pwarp1 st.shared.f32 [%r10], %f1;
+$L_smbm_dot_reduce_warp_sync:
+    bar.sync 0;
+    bra $L_smbm_dot_ready;
+
+$L_smbm_dot_ready:
+    ld.shared.f32 %f1, [smbm_smem];
+
+    mov.u32 %r7, %r5;
+$L_smbm_out_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_smbm_ret;
+    mul.wide.u32 %rd8, %r7, 4;
+    add.s64 %rd9, %rd5, %rd8;
+    add.s64 %rd10, %rd6, %rd8;
+    add.s64 %rd11, %rd7, %rd8;
+    ld.global.f32 %f2, [%rd9];
+    ld.global.f32 %f3, [%rd10];
+    sub.f32 %f3, %f3, %f1;
+    mul.f32 %f3, %f3, %f2;
+    setp.gt.u32 %pmask0, %r7, %rmask1;
+    sub.u32 %rmask2, %rmask1, %r7;
+    setp.gt.u32 %pmask1, %rmask2, %rmask0;
+    or.pred %pmask0, %pmask0, %pmask1;
+    @!%pmask0 mul.f32 %f3, %f3, %fscale;
+    @%pmask0 mov.f32 %f3, 0f00000000;
+    st.global.f32 [%rd11], %f3;
+    add.u32 %r7, %r7, %r4;
+    bra $L_smbm_out_loop;
+
+$L_smbm_ret:
+    ret;
+}
