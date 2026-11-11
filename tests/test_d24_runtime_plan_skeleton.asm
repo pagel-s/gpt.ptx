@@ -1366,6 +1366,7 @@ section .data
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
     matmul_transb_small16_kernel_name db "matmul_transb_small16_f32", 0
     copy_block_activations_kernel_name db "copy_block_activations_f32", 0
+    copy_cached_slices_kernel_name db "copy_cached_activation_slices_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
     matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
     matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32", 0
@@ -2073,7 +2074,9 @@ section .bss
     d_forward_hidden_cache resq 1
 %endif
 %ifdef FUSE_RACE_ACTIVATION_CACHE
+    d_attention_probs_owned resq 1
     cu_func_copy_block_activations resq 1
+    cu_func_copy_cached_slices resq 1
     activation_cache_copy_ptrs resq 8
     activation_cache_copy_counts resq 2
     d_forward_activation_cache resq 1
@@ -3161,6 +3164,11 @@ extern adamw_packed_parameter_offset
     mov [activation_cache_copy_ptrs + (%%dst + 2) * 8], rax
     add rax, (8 * RMS_PROBE_BYTES)
     mov [activation_cache_copy_ptrs + (%%dst + 3) * 8], rax
+%if %1 = 1
+    ; Softmax wrote this layer's persistent slice directly. Bind it for the
+    ; backward readers; the scratch allocation remains separately owned.
+    mov [d_attention_probs], rax
+%endif
     mov rax, [BW_ACT0]
     mov [activation_cache_copy_ptrs + (%%src + 0) * 8], rax
     mov rax, [d_frontier_norm]
@@ -3176,13 +3184,13 @@ extern adamw_packed_parameter_offset
 %assign %%i %%i + 1
 %endrep
     mov qword [activation_cache_copy_counts], RMS_PROBE_VALUES
-    mov qword [activation_cache_copy_counts + 8], (ACTIVATION_CACHE_PROBS_BYTES / 4)
+    mov qword [activation_cache_copy_counts + 8], 0 ; probabilities already reside in their cache slice
     lea rax, [activation_cache_copy_counts]
     mov [kernel_args + 8 * 8], rax
     lea rax, [activation_cache_copy_counts + 8]
     mov [kernel_args + 9 * 8], rax
     mov rdi, [cu_func_copy_block_activations]
-    mov rsi, ((6 * RMS_PROBE_VALUES + (ACTIVATION_CACHE_PROBS_BYTES / 4) + 1023) / 1024)
+    mov rsi, ((6 * RMS_PROBE_VALUES + 1023) / 1024)
     mov rdx, 1
     mov rcx, 1
     mov r8, 256
@@ -3206,6 +3214,71 @@ extern adamw_packed_parameter_offset
     add rsi, %2
     mov rdx, %3
     call cuda_memcpy_dtod
+%endmacro
+%endif
+
+
+%ifdef FUSE_RACE_QKV_CACHE
+; Copy two/three disjoint equal-sized activation slices with one launch.
+; direction, slice-count, pointer0, offset0, pointer1, offset1, pointer2, offset2.
+; A snapshot is refreshed by the actual forward before that microstep's backward.
+%macro COPY_CACHED_ACTIVATION_SLICES 8
+%if %1 = 0
+    cmp qword [d_forward_activation_cache], 0
+    je %%done
+    cmp byte [gen_active], 0
+    jne %%done
+    cmp byte [val_active], 0
+    jne %%done
+    mov rax, [forward_loop_index]
+%assign %%src 0
+%assign %%dst 3
+%else
+    mov rax, [backward_forward_index]
+%assign %%src 3
+%assign %%dst 0
+%endif
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    mov rbx, rax
+    add rax, %4
+    mov [activation_cache_copy_ptrs + (%%dst + 0) * 8], rax
+    mov rax, rbx
+    add rax, %6
+    mov [activation_cache_copy_ptrs + (%%dst + 1) * 8], rax
+    mov rax, rbx
+    add rax, %8
+    mov [activation_cache_copy_ptrs + (%%dst + 2) * 8], rax
+    mov rax, [%3]
+    mov [activation_cache_copy_ptrs + (%%src + 0) * 8], rax
+    mov rax, [%5]
+    mov [activation_cache_copy_ptrs + (%%src + 1) * 8], rax
+    mov rax, [%7]
+    mov [activation_cache_copy_ptrs + (%%src + 2) * 8], rax
+%assign %%i 0
+%rep 6
+    lea rax, [activation_cache_copy_ptrs + %%i * 8]
+    mov [kernel_args + %%i * 8], rax
+%assign %%i %%i + 1
+%endrep
+    mov qword [activation_cache_copy_counts], RMS_PROBE_VALUES
+    lea rax, [activation_cache_copy_counts]
+    mov [kernel_args + 6 * 8], rax
+    mov rdi, [cu_func_copy_cached_slices]
+    mov rsi, ((RMS_PROBE_VALUES + 1023) / 1024)
+    mov rdx, %2
+    mov rcx, 1
+    mov r8, 256
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+%%done:
 %endmacro
 %endif
 
@@ -7169,6 +7242,10 @@ _start:
     lea rdi, [cu_func_copy_block_activations]
     mov rsi, [cu_module]
     lea rdx, [copy_block_activations_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_copy_cached_slices]
+    mov rsi, [cu_module]
+    lea rdx, [copy_cached_slices_kernel_name]
     call cuda_module_get_function
 %endif
     lea rdi, [cu_func_matmul_transb_small]
@@ -13107,6 +13184,10 @@ generation_reforward:
     call cuda_mem_alloc
     cmp qword [d_attention_probs], 0
     je fail
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    mov rax, [d_attention_probs]
+    mov [d_attention_probs_owned], rax
+%endif
     mov rax, [layer_forward_plan_in + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8]
     mov [summary_buf + 1033 * 8], rax
 %ifndef FUSE_RACE
@@ -13368,15 +13449,12 @@ generation_reforward:
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, frontier_k_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_V_PARAM_SLOT, FORWARD_PLAN_V_OUTPUT_ROW, FORWARD_PLAN_V_OUTPUT_SLOT, ACT_V_KIND, attention_v_weight_seed_in, 2, frontier_v_output_file
 %ifdef FUSE_RACE_QKV_CACHE
-    SNAPSHOT_FORWARD_ACTIVATION d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), RMS_PROBE_BYTES
-    SNAPSHOT_FORWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
-    SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    COPY_CACHED_ACTIVATION_SLICES 0, 3, d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES)
 %endif
     RUN_FORWARD_ROTARY FORWARD_PLAN_Q_OUTPUT_SLOT, 0, frontier_q_rotary_output_file
     RUN_FORWARD_ROTARY FORWARD_PLAN_K_OUTPUT_SLOT, 1, frontier_k_rotary_output_file
 %ifdef FUSE_RACE_QKV_CACHE
-    SNAPSHOT_FORWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
-    SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), BW_ACT4, 0
 %endif
     RUN_FORWARD_SCORE frontier_scores_output_file
     RUN_FORWARD_KV_PRESERVE_Q
@@ -13487,11 +13565,28 @@ generation_reforward:
     mov rbx, [BW_ACT4]
     mov [d_ptrs + rax], rbx
     RUN_FORWARD_KV_CACHE_DECODE frontier_kv_decode_attention_output_file
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    ; Training produces probabilities directly in the layer cache. Generation,
+    ; validation, and denied optional allocation use the original workspace.
+    mov rax, [d_attention_probs_owned]
+    mov [d_attention_probs], rax
+    cmp qword [d_forward_activation_cache], 0
+    je .forward_probs_cache_bound
+    cmp byte [gen_active], 0
+    jne .forward_probs_cache_bound
+    cmp byte [val_active], 0
+    jne .forward_probs_cache_bound
+    mov rax, [forward_loop_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, (10 * RMS_PROBE_BYTES)
+    mov [d_attention_probs], rax
+.forward_probs_cache_bound:
+%endif
     RUN_FORWARD_ATTENTION_VALUE frontier_probs_output_file, frontier_attention_value_output_file
 %ifdef FUSE_RACE_QKV_CACHE
-    SNAPSHOT_FORWARD_ACTIVATION BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
-%endif
-%ifdef FUSE_RACE_ATTENTION_CACHE
+    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, BW_ACT4, 0
+%elifdef FUSE_RACE_ATTENTION_CACHE
     SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
 %endif
     mov r12, [forward_loop_index]
@@ -15339,15 +15434,14 @@ run_backward_block:
 %ifdef FUSE_RACE_QKV_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_value_inputs_uncached
-    RESTORE_BACKWARD_ACTIVATION d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), RMS_PROBE_BYTES
-    RESTORE_BACKWARD_ACTIVATION BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    COPY_CACHED_ACTIVATION_SLICES 1, 3, d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES
     ; Keep parameter aliases live for the later projection/gate derivatives.
     RELOAD_BACKWARD_PARAMETER_BIND 2, 2
     mov r13, [backward_forward_plan_offset]
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
-    je .backward_value_residual_recompute_done
+    je .backward_attention_output_ready
     RELOAD_BACKWARD_PARAMETER_BIND 6, 6
-    jmp .backward_value_residual_recompute_done
+    jmp .backward_attention_output_ready
 .backward_value_inputs_uncached:
 %endif
     ; Recompute terminal LN1 from the retained hidden ping-pong row.
@@ -16044,8 +16138,7 @@ run_backward_block:
 %ifdef FUSE_RACE_QKV_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_rotary_inputs_uncached
-    RESTORE_BACKWARD_ACTIVATION BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
-    RESTORE_BACKWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    COPY_CACHED_ACTIVATION_SLICES 1, 2, BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), BW_ACT3, 0
     jmp .backward_rotary_inputs_ready
 .backward_rotary_inputs_uncached:
 %endif
@@ -16379,8 +16472,7 @@ run_backward_block:
 %ifdef FUSE_RACE_QKV_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_projection_inputs_uncached
-    RESTORE_BACKWARD_ACTIVATION BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
-    RESTORE_BACKWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    COPY_CACHED_ACTIVATION_SLICES 1, 2, BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES), BW_ACT3, 0
     jmp .backward_projection_inputs_ready
 .backward_projection_inputs_uncached:
 %endif
@@ -18123,6 +18215,12 @@ backward_block_complete:
 %endif
 
 generation_cleanup:
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    ; Never free an interior activation-cache alias as an owned allocation.
+    mov rax, [d_attention_probs_owned]
+    mov [d_attention_probs], rax
+    mov qword [d_attention_probs_owned], 0
+%endif
 %ifdef FUSE_RACE_HIDDEN_CACHE
     FREE_DEVICE_PTR_IF_ALLOCATED d_forward_hidden_cache
 %endif
