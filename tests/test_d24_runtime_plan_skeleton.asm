@@ -19504,6 +19504,38 @@ generation_step:
 adamw_grad_accumulate:
     test rcx, rcx
     jz .done
+    ; A destination overlapping a later source element needs scalar ordering.
+    cmp rdi, rsi
+    jbe .vector
+    lea rax, [rsi + rcx * 4]
+    cmp rdi, rax
+    jb .loop
+.vector:
+    cmp rcx, 16
+    jb .tail
+    movups xmm0, [rdi]
+    movups xmm1, [rdi + 16]
+    movups xmm2, [rdi + 32]
+    movups xmm3, [rdi + 48]
+    movups xmm4, [rsi]
+    movups xmm5, [rsi + 16]
+    movups xmm6, [rsi + 32]
+    movups xmm7, [rsi + 48]
+    addps xmm0, xmm4
+    addps xmm1, xmm5
+    addps xmm2, xmm6
+    addps xmm3, xmm7
+    movups [rdi], xmm0
+    movups [rdi + 16], xmm1
+    movups [rdi + 32], xmm2
+    movups [rdi + 48], xmm3
+    add rdi, 64
+    add rsi, 64
+    sub rcx, 16
+    jmp .vector
+.tail:
+    test rcx, rcx
+    jz .done
 .loop:
     movss xmm0, [rdi]
     addss xmm0, [rsi]
@@ -19517,6 +19549,29 @@ adamw_grad_accumulate:
 
 ; rdi = f32 buffer, rcx = value count, xmm1 = scale factor
 adamw_grad_scale:
+    test rcx, rcx
+    jz .done
+    movaps xmm4, xmm1
+    shufps xmm4, xmm4, 0
+.vector:
+    cmp rcx, 16
+    jb .tail
+    movups xmm0, [rdi]
+    movups xmm2, [rdi + 16]
+    movups xmm3, [rdi + 32]
+    movups xmm5, [rdi + 48]
+    mulps xmm0, xmm4
+    mulps xmm2, xmm4
+    mulps xmm3, xmm4
+    mulps xmm5, xmm4
+    movups [rdi], xmm0
+    movups [rdi + 16], xmm2
+    movups [rdi + 32], xmm3
+    movups [rdi + 48], xmm5
+    add rdi, 64
+    sub rcx, 16
+    jmp .vector
+.tail:
     test rcx, rcx
     jz .done
 .loop:
