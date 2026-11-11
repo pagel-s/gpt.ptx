@@ -49,12 +49,15 @@ a held-out evaluation command remains future work.
 | `custom` example | 8 | 256 | 4 × 64 | 128 | 6,684,906 |
 
 Context counts bytes: UTF-8 characters can occupy several bytes. Training uses
-one GPU and batch size one, processing one context window per optimizer step.
-The presets therefore process 32 or 64 tokens per step.
+one GPU and a device batch of one. `D24_GRAD_ACCUM_STEPS=1..64` selects how many
+independent contexts contribute to an optimizer update. The default is one;
+the presets then process 32 or 64 tokens per step. With sequence length `S` and
+accumulation `A`, tokens per update are `S * A`. Gradients are averaged over all
+contributing tokens, with separate causal boundaries for each context.
 
 Depth must be even and within `4..32`, width a multiple of 64 within `64..1024`,
-and context within `1..2048`. Head width is 64, vocabulary 256 and the schedule
-limit two million iterations. Compiler checks cover these bounds. GPU workflow
+and context within `1..2048`. Head width is 64, vocabulary 256 and the derived
+schedule horizon must be within `41..2,000,000` updates. Compiler checks cover these bounds. GPU workflow
 coverage includes the two presets and the custom example above: 8 layers, width
 256, context 128 and 6,684,906 parameters. The [training benchmark](benchmark.md) also checks 12-layer/width-384 and
 16-layer/width-512 configurations at context 128. Other configurations need GPU
@@ -66,22 +69,25 @@ Choose a number of optimizer steps, such as this example budget:
 
 ```bash
 steps=1000
+accumulation=1
 ```
 
-At batch size one, approximate passes over the corpus are
-`steps * context_rows / corpus_tokens`. For a budget based on passes, calculate
+Approximate passes over the corpus are
+`steps * context_rows * accumulation / corpus_tokens`. For a budget based on passes, calculate
 `steps` from the encoded shard size:
 
 ```bash
 context=32                 # match the selected model
+accumulation=1             # match D24_GRAD_ACCUM_STEPS at build time
 epochs=1
 corpus_tokens=$(( $(wc -c < data/train_i32.bin) / 4 ))
-steps=$(( (epochs * corpus_tokens + context - 1) / context ))
+tokens_per_update=$((context * accumulation))
+steps=$(( (epochs * corpus_tokens + tokens_per_update - 1) / tokens_per_update ))
 ```
 
 The builder rejects a budget beyond the prepared optimizer schedule. The
 schedule horizon is currently
-`floor(2 * scaling_parameters / context_rows)`, with 40 warmup steps and a final
+`floor(2 * scaling_parameters / (context_rows * accumulation))`, with 40 warmup steps and a final
 warmdown region. It is derived from model dimensions. The requested step count
 and corpus length determine how much of this schedule the run executes.
 Inspect the generated values in
@@ -93,7 +99,7 @@ Build a preset with the selected step budget:
 
 ```bash
 profile=small
-bash build/build_train.sh "$profile" "$steps"
+D24_GRAD_ACCUM_STEPS="${accumulation:-1}" bash build/build_train.sh "$profile" "$steps"
 ```
 
 For explicit dimensions, set all three geometry variables together and choose
@@ -101,9 +107,17 @@ a profile name for that geometry:
 
 ```bash
 profile=my_model
-MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
+D24_GRAD_ACCUM_STEPS="${accumulation:-1}" MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
   bash build/build_train.sh "$profile" "$steps"
 ```
+
+Accumulation is compiled into the executable and recorded as `train_plan_rows`
+in its metadata. Its `actual_tokens_per_step` value is the context length times
+that count. Rebuild to change it. The compiler scales the learning-rate schedule
+with the configured token batch and keeps 40 warmup updates. Configurations
+whose planned horizon lies outside `41..2,000,000` updates are rejected. Larger
+models can require a longer context or greater accumulation; small models with
+large token batches can require a shorter context or lower accumulation.
 
 `build/schedule` compiles model plans, complete optimizer schedules and float
 assets using CPU assembly. Assembly utilities inspect the plans and initialize
@@ -236,6 +250,15 @@ currently uses F32; BF16 and exhaustive scalar-gradient coverage require
 additional verification.
 
 ## Recorded verification
+
+The final performance revision `2a41b13` passed all three production workflows
+with accumulation eight, three optimizer updates, cursor wrap, checkpoint
+promotion, decode/replay and process traces. Maximum independent logit errors
+were `1.93715e-7` for small, `8.9407e-7` for medium and `2.14577e-6` for custom.
+Independent three-update loss, full-gradient and complete optimizer-state
+comparisons also passed at `4/128/S37/A3`, `8/256/S512/A2` and
+`16/512/S1024/A1`. All 32 CPU tests passed on the combined source.
+The [scaling report](scaling.md) records the final performance and numerical gates.
 
 On 2026-11-11, Linux/RTX 4080 passed all three workflows at revision `8ec36f0`:
 

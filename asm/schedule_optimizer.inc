@@ -7,13 +7,13 @@ muon_gate_plan resq SCHEDULE_MAX_DEPTH * 15
 muon_gate_plan_count resq 1
 gradient_reduction_plan resq SCHEDULE_MAX_FRONTIER * 11
 gradient_reduction_plan_count resq 1
-gradient_contribution_plan resq 8
+gradient_contribution_plan resq SCHEDULE_MAX_GRAD_ACCUM * 8
 gradient_contribution_plan_count resq 1
-gradient_contribution_materialization resq SCHEDULE_MAX_FRONTIER * 14
+gradient_contribution_materialization resq SCHEDULE_MAX_FRONTIER * SCHEDULE_MAX_GRAD_ACCUM * 14
 gradient_contribution_materialization_count resq 1
 data_split_plan resq 2 * 13
 data_split_plan_count resq 1
-microbatch_plan resq 3 * 12
+microbatch_plan resq (SCHEDULE_MAX_GRAD_ACCUM + 2) * 12
 microbatch_plan_count resq 1
 adamw_plan resq SCHEDULE_MAX_TOPOLOGY * 13
 adamw_plan_count resq 1
@@ -28,6 +28,7 @@ adamw_chunk_coverage_count resq 1
 adamw_kind_coverage resq 8 * 13
 adamw_kind_coverage_count resq 1
 optimizer_packed_values resq 1
+optimizer_source_bytes resq 1
 
 %macro OPT_SET 3
     mov rax, %3
@@ -123,10 +124,39 @@ optimizer_muon:
     ret
 
 optimizer_reduction:
-    mov qword [gradient_contribution_plan_count], 1
-    mov qword [gradient_contribution_plan + 3*8], 1
-    mov qword [gradient_contribution_plan + 6*8], 0x3f800000
-    mov qword [gradient_contribution_plan + 7*8], 1
+    xor r12d, r12d
+    xor r14d, r14d
+.span:
+    cmp r12, [frontier_parameter_stream_count]
+    jae .span_done
+    imul r13, r12, 11*8
+    add r13, frontier_parameter_stream
+    mov rax, [r13 + 7*8]
+    add rax, [r13 + 10*8]
+    cmp r14, rax
+    cmovb r14, rax
+    inc r12
+    jmp .span
+.span_done:
+    mov [optimizer_source_bytes], r14
+    mov rax, [cfg_grad_accum]
+    mov [gradient_contribution_plan_count], rax
+    xor r12d, r12d
+.contribution:
+    imul rbx, r12, 8*8
+    add rbx, gradient_contribution_plan
+    OPT_SET rbx, 0, r12
+    OPT_SET rbx, 1, r12
+    mov qword [rbx + 3*8], 1
+    OPT_SET rbx, 4, r12
+    mov rax, [optimizer_source_bytes]
+    imul rax, r12
+    mov [rbx + 5*8], rax
+    mov qword [rbx + 6*8], 0x3f800000
+    OPT_SET rbx, 7, [cfg_grad_accum]
+    inc r12
+    cmp r12, [cfg_grad_accum]
+    jb .contribution
     xor r12d, r12d
 .row:
     cmp r12, [frontier_parameter_stream_count]
@@ -142,13 +172,17 @@ optimizer_reduction:
     OPT_SET rbx, 4, [r13 + 7*8]
     OPT_SET rbx, 5, [r13 + 9*8]
     OPT_SET rbx, 6, [r13 + 10*8]
-    mov qword [rbx + 7*8], 1
+    OPT_SET rbx, 7, [cfg_grad_accum]
     mov qword [rbx + 8*8], 1
-    mov qword [rbx + 9*8], 1
-    mov qword [rbx + 10*8], 1
-    imul rbp, r12, 14*8
+    OPT_SET rbx, 9, [cfg_grad_accum]
+    OPT_SET rbx, 10, [cfg_grad_accum]
+    mov rbp, r12
+    imul rbp, [cfg_grad_accum]
+    imul rbp, 14*8
     add rbp, gradient_contribution_materialization
-    OPT_SET rbp, 0, r12
+    mov rax, r12
+    imul rax, [cfg_grad_accum]
+    mov [rbp], rax
     OPT_SET rbp, 1, r12
     mov qword [rbp + 5*8], 1
     OPT_SET rbp, 6, [r13 + 7*8]
@@ -178,16 +212,38 @@ optimizer_reduction:
 .representative:
     mov qword [rbp + 13*8], 1
 .next:
+    mov r15d, 1
+.expand:
+    cmp r15, [cfg_grad_accum]
+    jae .expanded
+    imul rbx, r15, 14*8
+    add rbx, rbp
+    mov rdi, rbx
+    mov rsi, rbp
+    mov ecx, 14
+    rep movsq
+    add [rbx], r15
+    mov [rbx + 2*8], r15
+    mov [rbx + 3*8], r15
+    mov rax, [optimizer_source_bytes]
+    imul rax, r15
+    mov [rbx + 7*8], rax
+    inc r15
+    jmp .expand
+.expanded:
     inc r12
     jmp .row
 .done:
     mov [gradient_reduction_plan_count], r12
+    imul r12, [cfg_grad_accum]
     mov [gradient_contribution_materialization_count], r12
     ret
 
 optimizer_windows:
     mov qword [data_split_plan_count], 2
-    mov qword [microbatch_plan_count], 3
+    mov rax, [cfg_grad_accum]
+    add rax, 2
+    mov [microbatch_plan_count], rax
     mov r12, [cfg_context]
     mov r13, [schedule_i64 + SCHEDULE_I64_TOTAL_TOKENS*8]
     lea r14, [data_split_plan]
@@ -200,12 +256,12 @@ optimizer_windows:
     mov [r14 + 4*8], rax
     mov [r14 + 5*8], r12
     mov [r14 + 6*8], r12
-    mov [r14 + 7*8], r12
+    OPT_SET r14, 7, [schedule_i64 + SCHEDULE_I64_TOTAL_BATCH_SIZE*8]
     OPT_SET r14, 8, [cfg_iterations]
     mov [r14 + 9*8], r12
     mov qword [r14 + 10*8], 1
     mov qword [r14 + 11*8], 1
-    mov qword [r14 + 12*8], 1
+    OPT_SET r14, 12, [cfg_grad_accum]
     add r14, 13*8
     mov qword [r14], 1
     lea rax, [r13 + 1]
@@ -224,7 +280,6 @@ optimizer_windows:
     mov qword [r14 + 11*8], 1
     mov qword [r14 + 12*8], 1
     lea r14, [microbatch_plan]
-    mov qword [r14 + 6*8], 1
     xor r15d, r15d
 .micro:
     mov [r14 + 1*8], r15
@@ -232,22 +287,29 @@ optimizer_windows:
     mov qword [r14 + 9*8], 1
     mov [r14 + 10*8], r12
     mov qword [r14 + 11*8], 1
-    test r15, r15
-    jz .micro_next
+    mov rax, r15
+    cmp r15, [cfg_grad_accum]
+    jae .validation
+    mov [r14 + 2*8], r15
+    mov [r14 + 8*8], r15
+    imul rax, r12
+    mov [r14 + 4*8], rax
+    jmp .offset
+.validation:
     mov qword [r14], 1
-    lea rax, [r15 - 1]
+    sub rax, [cfg_grad_accum]
     mov [r14 + 8*8], rax
     imul rax, r12
     mov [r14 + 4*8], rax
     add rax, r13
     inc rax
+.offset:
     mov [r14 + 5*8], rax
     inc rax
     mov [r14 + 6*8], rax
-.micro_next:
     add r14, 12*8
     inc r15
-    cmp r15, 3
+    cmp r15, [microbatch_plan_count]
     jb .micro
     ret
 
@@ -314,10 +376,10 @@ optimizer_adamw_row:
     mov rax, [rbx + 9*8]
     shl rax, 2
     mov [r13 + 6*8], rax
-    mov qword [r13 + 7*8], 1
+    OPT_SET r13, 7, [cfg_grad_accum]
     mov qword [r13 + 8*8], 1
-    mov qword [r13 + 9*8], 1
-    mov qword [r13 + 10*8], 1
+    OPT_SET r13, 9, [cfg_grad_accum]
+    OPT_SET r13, 10, [cfg_grad_accum]
     imul r13, r15, 13*8
     add r13, adamw_gradient_coverage
     OPT_SET r13, 0, r15
@@ -476,7 +538,7 @@ OPT_FILE adamw_chunk_plan, 13
 OPT_FILE adamw_chunk_coverage, 15
 OPT_FILE adamw_kind_coverage, 13
     opt_scale_name db "_gradient_contribution_scales_f32.bin", 0
-    opt_scale dd 0x3f800000
+    opt_scale times SCHEDULE_MAX_GRAD_ACCUM dd 0x3f800000
     align 8
 optimizer_output_list:
 %macro OPT_DESC 2
@@ -514,7 +576,8 @@ optimizer_emit:
 .scale:
     lea rdi, [opt_scale_name]
     lea rsi, [opt_scale]
-    mov edx, 4
+    mov rdx, [cfg_grad_accum]
+    shl rdx, 2
     call emit_file
     pop r12
     ret

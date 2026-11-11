@@ -64,8 +64,8 @@ bash build/generate.sh "$profile" data/prompt.txt 128 "$snapshot" \
   > data/completion.txt
 ```
 
-`1000` is an example budget. Each step processes one context window; `small`
-consumes 32 bytes per step. The build fixes the step count in the executable.
+`1000` is an example budget. By default, each step processes one context window;
+`small` consumes 32 bytes per step. The build fixes the step count in the executable.
 The [workflow guide](docs/workflow.md) explains corpus-based budgets, custom
 dimensions, shard input, schedules and sampling. Generation writes completion
 bytes to stdout. Incremental KV decode handles requests that fit the cache,
@@ -80,20 +80,52 @@ MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
   bash build/build_train.sh "$profile" "$steps"
 ```
 
+Set the effective batch when building with `D24_GRAD_ACCUM_STEPS=1..64`:
+
+```bash
+D24_GRAD_ACCUM_STEPS=8 MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
+  bash build/build_train.sh "$profile" "$steps"
+```
+
+This averages gradients from eight independent 128-byte contexts before each
+optimizer update: 1,024 tokens per step. Device batch size is one; accumulation
+sets the number of independent sequences per update. The schedule and default
+data stride use the resulting token count.
+
 ## Training performance
 
 RTX 4080, F32, batch 1, context 128 bytes. Five configurations span 0.92M to
 51.64M parameters. Timings cover forward, backward and both optimizer updates;
 data preparation, setup, compilation and final checkpoint writes are excluded.
 
-Nineteen optimization agents reduced assembly/PTX step time by **3.3–7.6×**,
-from 10.97–335.63 ms to 3.34–44.23 ms. The dated curves preserve each measured
+Twenty-four optimization agents reduced assembly/PTX step time by **4.4–7.9×**,
+from 10.97–335.63 ms to 2.52–42.67 ms. The dated curves preserve each measured
 milestone:
 
 ![Training performance improvement over time](docs/training-progress.svg)
 
 [Optimization history and raw measurements](docs/performance-history.md)
 record the source revisions, numerical checks and timing conditions.
+
+The final model-size sweep reruns both PyTorch references on the same source,
+with exclusive GPU access and CPUs 0–15 for every implementation. Assembly/PTX
+is **1.10–1.95× faster** than compiled PyTorch on four sizes; compiled PyTorch
+is about 2.5% faster on the 22M-parameter model.
+
+![Current training performance comparison](docs/training-comparison.svg)
+
+Sequence and effective-batch sweeps use the 8-layer, width-256 model. Effective
+batch is the number of independent contexts contributing to an update:
+assembly/PTX accumulates them with device batch one, while PyTorch processes
+them as a device batch. Both use the same mean-loss objective and token count.
+
+![Training performance across sequence lengths](docs/training-sequence.svg)
+
+![Training performance across effective batch sizes](docs/training-batch.svg)
+
+[Scaling measurements and conditions](docs/scaling.md) include update latency,
+token throughput, numerical checks and raw samples. Data preparation is excluded
+throughout. Final runs, builds and validation share one exclusive resource lock.
 
 The original comparison at revision `f81e78d` is retained below. Compiled
 PyTorch was **2.1–6.9× faster** in that initial sweep.
@@ -115,7 +147,8 @@ Optimizer output paths are shared across profiles: promote the result before
 training another profile. Snapshot names are protected against replacement.
 Cross-process optimizer-state recovery remains future work.
 
-The verified workflow uses one GPU and batch size one. Held-out evaluation,
+Training uses one GPU, device batch size one and configurable accumulation.
+Held-out evaluation,
 periodic recovery checkpoints and long-run language-quality measurements remain
 areas for development.
 
@@ -141,7 +174,7 @@ MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
 ```
 
 On Linux/RTX 4080, all three workflows passed. Maximum independent logit errors
-were `1.49e-7`, `6.56e-7` and `1.79e-6`. F32 backward checks passed 414
+were `1.94e-7`, `8.94e-7` and `2.15e-6` with accumulation eight. F32 backward checks passed 414
 finite-difference probes across 138 used parameter tensors, with a 0.2% relative
 tolerance. Each tensor receives two directional probes and one sampled
 coordinate. [Detailed results](docs/workflow.md#recorded-verification) include
