@@ -54,6 +54,7 @@ stage() {
 }
 
 echo "Preparing $BENCHMARK_PREFIX for $steps native outer training steps (build-time Python)."
+export NATIVE_EMBEDDINGS=1
 stage schedule ./.venv/bin/python tools/gen_benchmark_schedule.py
 schedule=tests/benchmark_schedule/${BENCHMARK_PREFIX}
 field() {
@@ -77,6 +78,17 @@ train_rows=$(awk '/^[0-9]+:/ {sub(/^[0-9]+: /, ""); split($0,v,","); if(v[1]==0)
 actual_tokens=$((rows * train_rows))
 if (( steps > $(field num_iterations) )); then echo "steps exceed the prepared optimizer schedule" >&2; exit 2; fi
 
+# Both the first forward pass and resident AdamW must see the same complete
+# parameter image, including token-indexed value embeddings and lambda seeds.
+stage manifest_tool bash build/build_native_manifest.sh
+stage init_tool bash build/build_native_init.sh
+initial=${schedule}_native_initial_parameters_f32.bin
+lookup=${schedule}_value_embed_lookup_initial_i64.bin
+./build/native_init "$initial" "${schedule}_adamw_plan_i64.bin" \
+  "${schedule}_lm_head_seed_f32.bin" "${schedule}_resid_lambda_seed_f32.bin" \
+  "${schedule}_x0_lambda_seed_f32.bin" "${NATIVE_INIT_SEED:-42}"
+./build/native_manifest lookup "$lookup" "${schedule}_adamw_plan_i64.bin" "${schedule}_layer_forward_plan_i64.bin"
+
 # The fused AdamW entry always replaces these four buffers from the runtime's
 # live mean gradients before reading them. They are compile-time size holders,
 # never fixture gradients used for training. No bootstrap GPU pass is needed.
@@ -88,16 +100,17 @@ zero_placeholder() {
     truncate -s "$bytes" "tests/benchmark_schedule/$name"
   done
 }
-zero_placeholder "$((rows * dim * 4))" \
+zero_placeholder "$((padded_vocab * dim * 4))" \
   d24_frontier_backward_x0_f32.bin d24_frontier_backward_x0_mean_f32.bin
 zero_placeholder "$(((forward_rows - 1) * 2 * 4))" \
   d24_frontier_backward_all_transition_scalars_f32.bin d24_frontier_backward_all_transition_scalars_mean_f32.bin
-zero_placeholder "$((forward_rows * rows * dim * 4))" \
+zero_placeholder "$((forward_rows * padded_vocab * dim * 4))" \
   d24_frontier_backward_all_value_stream_samples_f32.bin d24_frontier_backward_all_value_stream_samples_mean_f32.bin
 zero_placeholder "$((padded_vocab * dim * 4))" \
   d24_lm_head_weight_grad_sample_f32.bin d24_lm_head_weight_grad_mean_f32.bin
 
 export FUSE_KLOOP=1 FUSE_KLOOP_STEPS=$steps FUSE_KLOOP_REAL_HEAD=1 FUSE_KLOOP_LOSS_TRACE=1
+export D24_FRONTIER_SEED_FROM_MICROBATCH=1
 export FUSE_RACE=1 D24_LEAN=1 D24_INRUNTIME_REDUCE=1 D24_SKIP_REFERENCE_CHECKS=1
 export D24_FORWARD_BF16=${D24_FORWARD_BF16:-0} D24_FRONTIER_BF16=${D24_FRONTIER_BF16:-0}
 export D24_DP_WORLD=1 D24_DP_RANK=0
@@ -113,8 +126,8 @@ ld -z noexecstack build/sys.o build/cuda.o \
   build/test_d24_adamw_optimizer.o build/test_d24_muon_gate_optimizer.o \
   -lcuda -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o "$output"
 
-stage manifest_tool bash build/build_native_manifest.sh
-./build/native_manifest runtime "${schedule}_runtime_manifest.bin" "$depth"
+./build/native_manifest runtime "${schedule}_runtime_manifest.bin" "$depth" \
+  "" "" "" "" "" "" "" "$initial" "$lookup"
 rm -f "${schedule}_generation_manifest.bin"
 shards=()
 if [[ -n ${D24_DATALOADER_SHARDS:-} ]]; then
@@ -156,6 +169,10 @@ fi
   echo "forward_bf16=$D24_FORWARD_BF16"
   echo "frontier_bf16=$D24_FRONTIER_BF16"
   echo "real_head_training=1"
+  echo "real_token_embeddings=1"
+  echo "token_indexed_embedding_gradients=1"
+  echo "initial_parameters=$initial"
+  echo "initial_value_embedding_seed=${NATIVE_INIT_SEED:-42}"
   echo "data_mode=$data_mode"
   echo "manifest_configuration=initial_build_snapshot_mutable_with_native_manifest"
   echo "dataloader_manifest=${schedule}_dataloader_manifest.bin"
