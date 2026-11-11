@@ -12,10 +12,14 @@ section .rodata
     mode_dl db "dataloader", 0
     mode_rt db "runtime", 0
     mode_gen db "generation", 0
+    mode_promote db "promotion", 0
+    mode_lookup db "lookup", 0
     usage db "usage:", 10
           db "  native_manifest dataloader OUTPUT VOCAB WINDOW STRIDE CURSOR SHARD...", 10
           db "  native_manifest runtime OUTPUT DEPTH [ENTRY_PATH...]", 10
           db "  native_manifest generation OUTPUT MAX_NEW VOCAB TOP_K TEMP_MILLI SEED FLAGS PROMPT_LEN ROWS", 10
+          db "  native_manifest promotion OUTPUT DEPTH STEP SUFFIX ENTRY_PATH...", 10
+          db "  native_manifest lookup OUTPUT ADAMW_PLAN LAYER_FORWARD_PLAN", 10
           db "dataloader: 1..16 flat little-endian int32 shards; IDs must be within VOCAB.", 10
           db "runtime: 9+DEPTH ordered paths; omitted/empty entries use compiled defaults.", 10
           db "generation: FLAGS bit0=sample, bit1=KV decode, bit2=bf16; TEMP_MILLI=1000 is 1.0.", 10
@@ -30,6 +34,8 @@ section .rodata
     bad_window_len equ $ - bad_window
     bad_output db "cannot write manifest output", 10
     bad_output_len equ $ - bad_output
+    bad_plan db "invalid or inconsistent AdamW/layer-forward plan", 10
+    bad_plan_len equ $ - bad_plan
     thousand dd 1000.0
 
 section .bss
@@ -42,6 +48,11 @@ section .bss
     shard_fd resq 1
     shard_remaining resq 1
     shard_index resq 1
+    lookup_adamw resq 1
+    lookup_adamw_rows resq 1
+    lookup_forward resq 1
+    lookup_forward_rows resq 1
+    lookup_rows resq 1
     buffer resb BUFFER_BYTES
     token_buffer resb 65536
 
@@ -71,6 +82,18 @@ _start:
     call same_string
     test eax, eax
     jnz generation
+    mov rbx, [args]
+    mov rdi, [rbx + 16]
+    lea rsi, [mode_promote]
+    call same_string
+    test eax, eax
+    jnz promotion
+    mov rbx, [args]
+    mov rdi, [rbx + 16]
+    lea rsi, [mode_lookup]
+    call same_string
+    test eax, eax
+    jnz lookup
     jmp show_usage
 
 ; rdi/rsi: NUL-terminated strings; eax=1 iff equal.
@@ -330,6 +353,249 @@ generation:
     mov qword [output_size], 64
     jmp write_output
 
+promotion:
+    ; argv: output, depth, completed step, suffix, then 17+depth entry paths.
+    cmp qword [argc], 12       ; six required paths (input/output source/stream, Muon)
+    jb invalid_args
+    mov rbx, [args]
+    mov rax, [rbx + 24]
+    mov [output_path], rax
+    mov rdi, [rbx + 32]
+    call number
+    test rax, rax
+    jz invalid_args
+    cmp rax, 128              ; existing promotion executable's manifest limit
+    ja invalid_args
+    add rax, 17
+    mov [buffer + 8], rax
+    mov rdx, [argc]
+    sub rdx, 6
+    cmp rdx, rax
+    ja invalid_args
+    shl rax, 8
+    add rax, 88
+    mov [output_size], rax
+    mov rax, 'D24PROM2'
+    mov [buffer], rax
+    mov rdi, [rbx + 40]
+    call number
+    test rax, rax
+    jz invalid_args
+    mov rdx, 0x7fffffffffffffff
+    cmp rax, rdx              ; next_step must remain representable
+    je invalid_args
+    mov [buffer + 16], rax
+    mov rdi, [rbx + 48]
+    cmp byte [rdi], 0
+    je invalid_args
+    xor ecx, ecx
+.suffix:
+    mov al, [rdi + rcx]
+    test al, al
+    jz .suffix_done
+    cmp ecx, 63
+    jae invalid_args
+    mov [buffer + 24 + rcx], al
+    inc ecx
+    jmp .suffix
+.suffix_done:
+    mov r12, 6
+.entry:
+    cmp r12, [argc]
+    jae write_output
+    mov rdi, [rbx + 8 + r12 * 8]
+    cmp r12, 12
+    jae .optional
+    cmp byte [rdi], 0
+    je invalid_path
+.optional:
+    mov rsi, r12
+    sub rsi, 6
+    shl rsi, 8
+    lea rsi, [buffer + 88 + rsi]
+    call copy_path
+    inc r12
+    jmp .entry
+
+; Map a nonempty, whole-row table read-only. rdi=path, rsi=row bytes;
+; rax=table address, rdx=number of rows. The kernel frees mappings on exit.
+map_plan:
+    push r12
+    push r13
+    push r14
+    mov r12, rsi
+    mov eax, 2
+    xor esi, esi
+    xor edx, edx
+    syscall
+    test rax, rax
+    js invalid_plan
+    mov r13, rax
+    mov rdi, rax
+    mov eax, 8
+    xor esi, esi
+    mov edx, 2
+    syscall
+    test rax, rax
+    jle invalid_plan
+    xor edx, edx
+    div r12
+    test rdx, rdx
+    jnz invalid_plan
+    push rax
+    imul rax, r12
+    mov rsi, rax
+    xor edi, edi
+    mov edx, 1               ; PROT_READ
+    mov r10d, 2              ; MAP_PRIVATE
+    mov r8, r13
+    xor r9d, r9d
+    mov eax, 9
+    syscall
+    cmp rax, -4095
+    jae invalid_plan
+    mov r14, rax
+    mov eax, 3
+    mov rdi, r13
+    syscall
+    mov rax, r14
+    pop rdx
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+lookup:
+    cmp qword [argc], 5
+    jne invalid_args
+    mov rbx, [args]
+    mov rax, [rbx + 24]
+    mov [output_path], rax
+    mov rdi, [rbx + 32]
+    mov esi, 13 * 8
+    call map_plan
+    mov [lookup_adamw], rax
+    mov [lookup_adamw_rows], rdx
+    mov rdi, [rbx + 40]
+    mov esi, 131 * 8
+    call map_plan
+    mov [lookup_forward], rax
+    mov [lookup_forward_rows], rdx
+    xor r12d, r12d
+.adamw:
+    cmp r12, [lookup_adamw_rows]
+    jae .sort_start
+    imul r9, r12, 13 * 8
+    add r9, [lookup_adamw]
+    cmp qword [r9 + 3 * 8], 9 ; value embedding tables only
+    jne .next
+    mov r14, [r9 + 4 * 8]
+    cmp r14, MAX_DEPTH
+    jae invalid_plan          ; also rejects negative layer indices
+    mov rdi, [lookup_rows]
+    cmp rdi, MAX_DEPTH
+    jae invalid_plan
+    imul rdi, 40
+    lea rdi, [buffer + rdi]
+    xor ecx, ecx
+.duplicate:
+    cmp rcx, [lookup_rows]
+    jae .find_forward
+    imul rax, rcx, 40
+    cmp r14, [buffer + rax]
+    je invalid_plan
+    inc rcx
+    jmp .duplicate
+.find_forward:
+    xor r10d, r10d
+    xor r8d, r8d
+.forward:
+    cmp r10, [lookup_forward_rows]
+    jae .found
+    imul rax, r10, 131 * 8
+    add rax, [lookup_forward]
+    cmp r14, [rax + 2 * 8]
+    jne .next_forward
+    test r8, r8
+    jnz invalid_plan          ; duplicate forward row for this layer
+    mov r8, rax
+.next_forward:
+    inc r10
+    jmp .forward
+.found:
+    test r8, r8
+    jz invalid_plan
+    cmp qword [r8 + 5 * 8], 0
+    je invalid_plan
+    mov [rdi], r14
+    mov rax, [r9 + 5 * 8]     ; checkpoint byte offset -> f32 offset
+    test rax, rax
+    js invalid_plan
+    test al, 3
+    jnz invalid_plan
+    shr rax, 2
+    mov [rdi + 8], rax
+    mov rax, [r9 + 10 * 8]    ; table vocab rows
+    test rax, rax
+    jle invalid_plan
+    mov [rdi + 16], rax
+    mov rax, [r9 + 11 * 8]    ; table width
+    test rax, rax
+    jle invalid_plan
+    mov [rdi + 24], rax
+    mov rax, [r8 + 28 * 8]    ; token_rows * head_count * head_dim
+    test rax, rax
+    jle invalid_plan
+    mov rdx, [r8 + 43 * 8]
+    test rdx, rdx
+    jle invalid_plan
+    imul rax, rdx
+    jo invalid_plan
+    mov rdx, [r8 + 44 * 8]
+    test rdx, rdx
+    jle invalid_plan
+    imul rax, rdx
+    jo invalid_plan
+    mov [rdi + 32], rax
+    inc qword [lookup_rows]
+.next:
+    inc r12
+    jmp .adamw
+.sort_start:
+    mov r12, [lookup_rows]
+    test r12, r12
+    jz invalid_plan
+    imul rax, r12, 40
+    mov [output_size], rax
+    dec r12
+.sort_pass:
+    test r12, r12
+    jz write_output
+    xor r13d, r13d
+.sort_pair:
+    cmp r13, r12
+    jae .next_pass
+    imul rdi, r13, 40
+    lea rdi, [buffer + rdi]
+    mov rax, [rdi]
+    cmp rax, [rdi + 40]
+    jbe .next_pair
+    xor r10d, r10d
+.swap:
+    mov rax, [rdi + r10 * 8]
+    mov rdx, [rdi + r10 * 8 + 40]
+    mov [rdi + r10 * 8], rdx
+    mov [rdi + r10 * 8 + 40], rax
+    inc r10
+    cmp r10, 5
+    jb .swap
+.next_pair:
+    inc r13
+    jmp .sort_pair
+.next_pass:
+    dec r12
+    jmp .sort_pass
+
 write_output:
     mov rdi, [output_path]
     cmp byte [rdi], 0
@@ -387,6 +653,10 @@ invalid_window:
 invalid_output:
     lea rsi, [bad_output]
     mov edx, bad_output_len
+    jmp error
+invalid_plan:
+    lea rsi, [bad_plan]
+    mov edx, bad_plan_len
 error:
     mov eax, 1
     mov edi, 2

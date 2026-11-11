@@ -39,7 +39,7 @@ output=${3:-build/native_train_${BENCHMARK_PREFIX}}
 if [[ -n ${NASM:-} ]]; then export PATH="$(dirname "$(command -v "$NASM")"):$PATH"; fi
 command -v nasm >/dev/null || { echo "nasm not found; set NASM to its executable path" >&2; exit 2; }
 mkdir -p build tests/benchmark_schedule "$(dirname "$output")"
-exec 8>tests/benchmark_schedule/.native_train_build.lock
+exec 8>tests/benchmark_schedule/.native_runtime.lock
 flock 8
 
 log_dir=build/native_train_${BENCHMARK_PREFIX}_logs

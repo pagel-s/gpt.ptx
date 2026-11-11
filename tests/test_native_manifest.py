@@ -94,6 +94,52 @@ class NativeManifestTests(unittest.TestCase):
                             temp, 42, flags, prompt, rows, ok=False)
         self.assertFalse(self.output.exists())
 
+    def test_promotion_manifest_is_exact_existing_abi(self):
+        entries = ["source", "stream", "muon_plan", "muon_checkpoint", "next_source", "next_stream"]
+        self.run_writer("promotion", self.output, 4, 7, "step7", *entries)
+        expected = b"D24PROM2" + struct.pack("<2q", 21, 7) + b"step7".ljust(64, b"\0")
+        expected += b"".join(s.encode().ljust(256, b"\0") for s in entries)
+        expected += bytes((21 - len(entries)) * 256)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.run_writer("promotion", self.output, 129, 7, "step7", *entries, ok=False)
+        self.run_writer("promotion", self.output, 4, 0, "step7", *entries, ok=False)
+        self.run_writer("promotion", self.output, 4, 7, "x" * 64, *entries, ok=False)
+
+    def lookup_plans(self, *, duplicate=False):
+        adamw = []
+        forward = []
+        # Deliberately reverse table order: output must be sorted by layer.
+        for layer, offset in [(3, 512), (1, 256)]:
+            row = [0] * 13
+            row[3], row[4], row[5] = 9, layer, offset
+            row[9], row[10], row[11] = 32, 4, 8
+            adamw.append(row)
+            row = [0] * 131
+            row[2], row[5], row[28], row[43], row[44] = layer, 1, 3, 2, 4
+            forward.append(row)
+        if duplicate:
+            adamw.append(adamw[0])
+        a = self.root / "adamw.bin"
+        f = self.root / "forward.bin"
+        a.write_bytes(b"".join(struct.pack("<13q", *row) for row in adamw))
+        f.write_bytes(b"".join(struct.pack("<131q", *row) for row in forward))
+        return a, f
+
+    def test_lookup_uses_real_offsets_dimensions_and_sorted_layers(self):
+        adamw, forward = self.lookup_plans()
+        self.run_writer("lookup", self.output, adamw, forward)
+        expected = struct.pack("<5q", 1, 64, 4, 8, 24)
+        expected += struct.pack("<5q", 3, 128, 4, 8, 24)
+        self.assertEqual(self.output.read_bytes(), expected)
+
+    def test_lookup_rejects_ambiguous_and_ragged_plans(self):
+        adamw, forward = self.lookup_plans(duplicate=True)
+        self.run_writer("lookup", self.output, adamw, forward, ok=False)
+        adamw, forward = self.lookup_plans()
+        forward.write_bytes(forward.read_bytes()[:-1])
+        self.run_writer("lookup", self.output, adamw, forward, ok=False)
+        self.assertFalse(self.output.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
