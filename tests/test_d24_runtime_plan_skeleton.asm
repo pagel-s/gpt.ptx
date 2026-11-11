@@ -1314,7 +1314,9 @@ extern print_uint
 %endif
 %ifdef FUSE_RACE_HIDDEN_CACHE
 ; Snapshot the backward inputs that would otherwise require a full block replay.
-; Keep a bounded cache; larger F32 geometries retain the existing recomputation.
+; Physical batches can retain at most 3 GiB. Larger optional allocations
+; require a separate free-memory reserve before any backward workspaces grow.
+%define ACTIVATION_CACHE_LIMIT_BYTES (3 * 1024 * 1024 * 1024)
 %ifdef D24_BATCHED_TRAINING
 %define ACTIVATION_CACHE_PROBS_BYTES (D24_BATCH_SIZE * D24_SEQ_LEN * D24_SEQ_LEN * D24_HEAD_COUNT * 4)
 %else
@@ -1326,15 +1328,15 @@ extern print_uint
 ; Retain the forward attention output when its extension fits the same
 ; budget. Add LN1, residual V and pre/post-rotary Q/K only when all seven
 ; slices fit; otherwise retain the smaller cache and recomputation policy.
-%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_ATTENTION_CACHE 1
 %define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES)
-%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_QKV_CACHE 1
 %define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES)
 %endif
 %endif
-%if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_ACTIVATION_CACHE 1
 %endif
 %endif
@@ -2307,6 +2309,10 @@ section .bss
     activation_cache_copy_ptrs resq 8
     activation_cache_copy_counts resq 2
     d_forward_activation_cache resq 1
+%if (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES) > (1024 * 1024 * 1024)
+    activation_cache_free_bytes resq 1
+    activation_cache_total_bytes resq 1
+%endif
     forward_activation_snapshot_active resq 1
 %endif
     d_transition_resid resq 1
@@ -13992,6 +13998,16 @@ generation_reforward:
     cmp qword [d_forward_hidden_cache], 0
     je .hidden_cache_allocation_ready
 %ifdef FUSE_RACE_ACTIVATION_CACHE
+%if (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES) > (1024 * 1024 * 1024)
+    ; Leave 4 GiB free for later mandatory backward/optimizer allocations.
+    ; Existing <=1 GiB cache allocations retain their original policy.
+    lea rdi, [activation_cache_free_bytes]
+    lea rsi, [activation_cache_total_bytes]
+    call cuda_mem_get_info
+    mov rax, (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES + 4 * 1024 * 1024 * 1024)
+    cmp [activation_cache_free_bytes], rax
+    jb .hidden_cache_allocation_ready
+%endif
     lea rdi, [d_forward_activation_cache]
     mov rsi, (FORWARD_RESIDENCY_ROWS * ACTIVATION_CACHE_LAYER_BYTES)
     call cuda_mem_alloc_optional
