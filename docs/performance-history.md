@@ -180,11 +180,28 @@ The [current validation record](training-validation.json) preserves earlier
 reports, all ten ledgers and 233 raw reports. Model-quality comparisons still
 require held-out evaluation.
 
-Fresh compiled PyTorch has higher latency on every tested batch-one model size
-and sequence length. It leads most measured effective batches above one;
-the [current scaling report](scaling.md) gives each setting and physical batch
-configuration. Historical small-model timing variability remains a limitation
-when attributing tiny changes to code.
+At the thirty-nine-context milestone, compiled PyTorch has higher latency on
+every tested batch-one model size and sequence length, and lower latency at most
+larger effective batches. Historical small-model timing variability remains a
+limitation when attributing tiny changes to code.
+
+Simultaneous device batching is implemented at `bee6122`. Dense operations use
+all `B*S` token rows together; attention uses compact independent `[B,H,S,S]`
+slices and per-sequence positions. The implementation passes 34 CPU tests,
+77 attention component checks, nine fully independent training comparisons and
+three B3/A2/K3 production workflows, including checkpoint promotion and both
+inference modes with independent logits.
+
+The new ninety-sample sweep reduces batch-eight update times from the preceding
+published 20.35 ms to 9.85 ms at context 128, and from 30.78 ms to 22.66 ms at
+context 512. Fresh compiled PyTorch takes 11.11 ms and 21.75 ms respectively.
+The batch figure retains the preceding accumulation curve; all four scaling
+milestones remain in the [scaling history](training-scaling-progress.json).
+A separate same-source paired smoke confirms the batching gain. The
+[batching report](batching-validation.json) preserves its samples, complete
+independent gates and a failed PyTorch compiler attempt whose fresh-process
+resume completed every remaining point. The [current scaling report](scaling.md)
+gives each setting and physical batch configuration.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and

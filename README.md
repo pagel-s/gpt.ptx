@@ -80,17 +80,19 @@ MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
   bash build/build_train.sh "$profile" "$steps"
 ```
 
-Set the effective batch when building with `D24_GRAD_ACCUM_STEPS=1..64`:
+Set simultaneous device batch and gradient accumulation when building:
 
 ```bash
-D24_GRAD_ACCUM_STEPS=8 MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
+DEVICE_BATCH_SIZE=8 D24_GRAD_ACCUM_STEPS=1 MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
   bash build/build_train.sh "$profile" "$steps"
 ```
 
-This averages gradients from eight independent 128-byte contexts before each
-optimizer update: 1,024 tokens per step. Device batch size is one; accumulation
-sets the number of independent sequences per update. The schedule and default
-data stride use the resulting token count.
+This processes eight independent 128-byte contexts together: 1,024 tokens per
+optimizer update. `DEVICE_BATCH_SIZE=1..64` sets simultaneous sequences;
+`D24_GRAD_ACCUM_STEPS=1..64` sets device batches per update. Both default to one.
+Gradients are averaged over all contributing tokens. The schedule and default
+data stride use `context × device batch × accumulation`. Generation prepares
+a single-sequence inference executable for the selected checkpoint automatically.
 
 ## Training performance
 
@@ -106,21 +108,20 @@ rerun with exclusive GPU access and CPUs 0–15.
 ![Current training performance comparison](docs/training-comparison.svg)
 
 Sequence and effective-batch sweeps use the 8-layer, width-256 model. At context
-2,048, assembly/PTX takes 17.30 ms per update versus compiled PyTorch's 24.32 ms,
-about 41% more tokens per second.
+2,048, assembly/PTX takes 17.48 ms per update versus compiled PyTorch's 24.22 ms,
+about 39% more tokens per second.
 
 ![Training performance across sequence lengths](docs/training-sequence.svg)
 
 Effective batch counts independent contexts contributing to one optimizer
-update. Assembly/PTX processes them with device batch one and accumulation;
-PyTorch uses a simultaneous device batch. Both average the same token-loss
-objective over the same number of contributing tokens.
+update. Both implementations process these sequences in a simultaneous device
+batch and average the same token-loss objective over the same contributing tokens.
 
-At effective batch two, assembly/PTX leads at context 128 and compiled PyTorch
-leads at context 512. Compiled PyTorch leads at batches four and eight on both
-contexts. At context 512 and batch eight, update times are 30.78 ms versus
-21.70 ms. Simultaneous device batching remains the largest measured performance
-gap. Dashed curves retain the preceding assembly/PTX measurements.
+At batch eight and context 128, update times are 9.85 ms versus compiled
+PyTorch's 11.11 ms. At context 512 they are 22.66 ms versus 21.75 ms, a remaining
+4.2% latency gap. Dashed curves retain the preceding accumulation measurements:
+20.35 ms and 30.78 ms respectively. Small differences remain subject to timing
+variability.
 
 ![Training performance across effective batch sizes](docs/training-batch.svg)
 
@@ -137,13 +138,19 @@ and the original PyTorch reference:
 
 ![Training performance improvement over time](docs/training-progress.svg)
 
-The latest ten contexts used at most five candidates each. Their combined paired
+The preceding ten contexts used at most five candidates each. Their combined paired
 checks increased throughput about 58% at context 2,048 and 18% at context 512
-with effective batch eight. The final source passes 32 CPU tests, three production
+with effective batch eight. That source passes 32 CPU tests, three production
 workflows, thirteen independent numerical checks and three byte-exact 41-update
 comparisons. [Optimization history](docs/performance-history.md) records source
 revisions, rejected candidates, known numerical limits and all raw timing
 samples. Short-model timing variability remains documented.
+
+Simultaneous batching passes 34 CPU tests, 77 attention component checks, nine
+fully independent training comparisons and three production workflows at device
+batch three with accumulation two. Checkpoint promotion and both inference modes
+pass independent logit checks. [Batching validation](docs/batching-validation.json)
+records these checks and the supported numerical scope.
 
 The original comparison at revision `f81e78d` is retained below. Compiled
 PyTorch was 2.1–6.9× faster in that initial sweep.

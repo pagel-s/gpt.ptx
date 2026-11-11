@@ -49,14 +49,16 @@ a held-out evaluation command remains future work.
 | `custom` example | 8 | 256 | 4 × 64 | 128 | 6,684,906 |
 
 Context counts bytes: UTF-8 characters can occupy several bytes. Training uses
-one GPU and a device batch of one. `D24_GRAD_ACCUM_STEPS=1..64` selects how many
-independent contexts contribute to an optimizer update. The default is one;
-the presets then process 32 or 64 tokens per step. With sequence length `S` and
-accumulation `A`, tokens per update are `S * A`. Gradients are averaged over all
-contributing tokens, with separate causal boundaries for each context.
+one GPU. `DEVICE_BATCH_SIZE=1..64` selects simultaneous independent sequences,
+and `D24_GRAD_ACCUM_STEPS=1..64` selects device batches per optimizer update.
+Both default to one. With sequence length `S`, device batch `B` and accumulation
+`A`, tokens per update are `S * B * A`. Gradients are averaged over all
+contributing tokens, with separate causal boundaries and positions per sequence.
+Device batching currently uses F32 arithmetic.
 
 Depth must be even and within `4..32`, width a multiple of 64 within `64..1024`,
-and context within `1..2048`. Head width is 64, vocabulary 256 and the derived
+and context within `1..2048`; device batch times context is at most 65,536 rows.
+Head width is 64, vocabulary 256 and the derived
 schedule horizon must be within `41..2,000,000` updates. Compiler checks cover these bounds. GPU workflow
 coverage includes the two presets and the custom example above: 8 layers, width
 256, context 128 and 6,684,906 parameters. The [training benchmark](benchmark.md) also checks 12-layer/width-384 and
@@ -69,25 +71,27 @@ Choose a number of optimizer steps, such as this example budget:
 
 ```bash
 steps=1000
+device_batch=8
 accumulation=1
 ```
 
 Approximate passes over the corpus are
-`steps * context_rows * accumulation / corpus_tokens`. For a budget based on passes, calculate
+`steps * context_rows * device_batch * accumulation / corpus_tokens`. For a budget based on passes, calculate
 `steps` from the encoded shard size:
 
 ```bash
 context=32                 # match the selected model
+device_batch=8             # match DEVICE_BATCH_SIZE at build time
 accumulation=1             # match D24_GRAD_ACCUM_STEPS at build time
 epochs=1
 corpus_tokens=$(( $(wc -c < data/train_i32.bin) / 4 ))
-tokens_per_update=$((context * accumulation))
+tokens_per_update=$((context * device_batch * accumulation))
 steps=$(( (epochs * corpus_tokens + tokens_per_update - 1) / tokens_per_update ))
 ```
 
 The builder rejects a budget beyond the prepared optimizer schedule. The
 schedule horizon is currently
-`floor(2 * scaling_parameters / (context_rows * accumulation))`, with 40 warmup steps and a final
+`floor(2 * scaling_parameters / (context_rows * device_batch * accumulation))`, with 40 warmup steps and a final
 warmdown region. It is derived from model dimensions. The requested step count
 and corpus length determine how much of this schedule the run executes.
 Inspect the generated values in
@@ -99,7 +103,8 @@ Build a preset with the selected step budget:
 
 ```bash
 profile=small
-D24_GRAD_ACCUM_STEPS="${accumulation:-1}" bash build/build_train.sh "$profile" "$steps"
+DEVICE_BATCH_SIZE="${device_batch:-1}" D24_GRAD_ACCUM_STEPS="${accumulation:-1}" \
+  bash build/build_train.sh "$profile" "$steps"
 ```
 
 For explicit dimensions, set all three geometry variables together and choose
@@ -107,13 +112,15 @@ a profile name for that geometry:
 
 ```bash
 profile=my_model
-D24_GRAD_ACCUM_STEPS="${accumulation:-1}" MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
+DEVICE_BATCH_SIZE="${device_batch:-1}" D24_GRAD_ACCUM_STEPS="${accumulation:-1}" \
+  MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
   bash build/build_train.sh "$profile" "$steps"
 ```
 
-Accumulation is compiled into the executable and recorded as `train_plan_rows`
-in its metadata. Its `actual_tokens_per_step` value is the context length times
-that count. Rebuild to change it. The compiler scales the learning-rate schedule
+Device batch and accumulation are compiled into the executable. Metadata records
+`configured_device_batch_size`, `gradient_accumulation_steps`, per-sequence
+`actual_context_rows`, flattened `actual_token_rows` and `actual_tokens_per_step`.
+Rebuild to change them. The compiler scales the learning-rate schedule
 with the configured token batch and keeps 40 warmup updates. Configurations
 whose planned horizon lies outside `41..2,000,000` updates are rejected. Larger
 models can require a longer context or greater accumulation; small models with
@@ -126,6 +133,11 @@ the complete parameter image. `build_runtime.sh`, `build_adamw.sh` and
 step count. Its `build/train_PROFILE.meta` file records the dimensions,
 parameter count and actual tokens per step. Rebuilding selects initial weights;
 use distinct profile names to keep different geometries and their snapshots.
+
+For a model trained with simultaneous device batches, the first generation
+request prepares a single-sequence inference executable. Later requests reuse
+it with the selected checkpoint's weights. The training configuration, manifests
+and saved data cursor are preserved.
 
 ## Train and save a snapshot
 

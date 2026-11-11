@@ -14,16 +14,17 @@ The verified models are `small` (4 layers, width 128, context 32), `medium`
 (6/192/64) and `custom` (8/256/128). They use one GPU, 256 byte tokens, real token
 embeddings, an untied head, Muon and AdamW. The compiler accepts additional
 geometries within the bounds documented in the [workflow](workflow.md).
-Device batch size is one. Configurable accumulation averages independent
-contexts before each update; model size, context length and accumulation are
+Configurable device batches process independent sequences simultaneously;
+accumulation averages several device batches before each update. Model size,
+context length, device batch and accumulation are
 build-time choices. Performance and numerical sweeps cover additional models
 through 51.64M parameters and sequence lengths through 2,048 byte tokens.
 
 Training keeps parameters and optimizer state across all steps in one process.
 Each new invocation starts fresh optimizer moments and a fresh schedule. The
 saved cursor records data progress; named promotions preserve inference weights.
-Cross-process optimizer-state recovery, simultaneous multi-sequence device
-batches and long-run language-quality evaluation remain future work.
+Cross-process optimizer-state recovery and long-run language-quality evaluation
+remain future work.
 
 ## Acceptance criteria
 
@@ -59,11 +60,19 @@ The complete workflows passed on Linux/RTX 4080 on 2026-11-11. All three
 configurations completed preparation, three real optimizer steps, checkpoint
 promotion, decode/replay and independent inference checks.
 
-Latest performance source `37387ef` passes 32 CPU tests, all three production
+Batched source `bee6122` passes 34 CPU tests, 77 compact-attention component
+checks and nine fully independent training comparisons, including device batches
+through 64 and sequence lengths through 2,048. Three production workflows pass
+at device batch three and accumulation two, including promotion, both inference
+modes and independent logits. [Batching validation](batching-validation.json)
+retains the complete reports. Fresh sequence and device-batch comparisons retain
+ninety samples per point and implementation.
+
+Model-size performance source `37387ef` passes 32 CPU tests, all three production
 workflows at accumulation eight, five independent one-update comparisons and
 eight independent three-update trajectories. Fresh model-size, sequence and
 effective-batch comparisons retain ninety samples per implementation and point.
-The [scaling report](scaling.md) identifies measured wins, remaining batching
+The [scaling report](scaling.md) identifies measured wins, remaining performance
 costs and strict numerical limits.
 
 F32 backward checks passed 96 probes for small, 138 for medium and 180 for custom
