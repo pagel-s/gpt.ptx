@@ -17230,6 +17230,11 @@ backward_block_complete:
     call cuda_memcpy_dtoh
 %endif
 %ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
+%if D24_INRUNTIME_REDUCE
+    ; CUDA driver calls may clobber every XMM register. Reload the host scale
+    ; after device scalar accumulation before scaling dense VE gradients.
+    movss xmm1, [reduce_scale_bits]
+%endif
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rcx, ADAMW_VE_ACCUM_VALUES
     call adamw_grad_scale
@@ -17274,6 +17279,9 @@ backward_block_complete:
     mov rdx, LM_HEAD_SAMPLE_BYTES
     call cuda_memcpy_dtoh
 %else
+%if D24_INRUNTIME_REDUCE
+    movss xmm1, [reduce_scale_bits]
+%endif
     mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rcx, LM_HEAD_SAMPLE_VALUES
     call adamw_grad_scale
@@ -19648,6 +19656,10 @@ write_native_checkpoint_receipt:
 ; .text (own scope) so the global label does not split any local-label region.
 kloop_reenter:
     call advance_dataloader_cursor
+    ; Replay retains the jointly allocated embedding buffers across passes.
+    ; Rebuild the WTE mirror from AdamW's newly published host parameters.
+    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_wte
+    FREE_DEVICE_PTR_IF_ALLOCATED d_embedding_pos
 %ifdef FUSE_PROFILE
     call kloop_step_mark               ; PS = full previous-step wall (incl. the untimed optimizer)
 %endif
