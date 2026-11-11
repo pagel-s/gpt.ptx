@@ -26,8 +26,9 @@ profiles.
 
 - Linux x86-64, Bash, NASM, GNU binutils/coreutils and `flock`.
 - NVIDIA GPU/driver exposing `libcuda.so.1`; PTX kernels target `sm_80+`.
-- Python 3 and NumPy in `.venv/` for **offline preparation** and optional checks.
 - `strace` for the full workflow verification command.
+
+Python 3 and NumPy are optional tools for independent numerical checks.
 
 No PyTorch, CUDA C/C++ compiler, BLAS library or model API is required. The
 supported platform is native Linux.
@@ -35,11 +36,10 @@ supported platform is native Linux.
 ## Train and generate
 
 Run from the repository root. Preparation builds each model once for three
-native steps. Training, promotion and generation then invoke no Python.
+native steps. Preparation, tokenization, training, promotion and generation
+invoke no Python and need no virtual environment.
 
 ```bash
-python3 -m venv .venv
-./.venv/bin/python -m pip install numpy
 mkdir -p build/native_demo
 bash build/build_native_byte_tokens.sh
 ./build/byte_tokens encode examples/nanochat_local_train.txt build/native_demo/corpus_i32.bin
@@ -47,7 +47,7 @@ printf 'bar' > build/native_demo/prompt.txt
 demo_suffix="demo_$(date +%s)_$$"
 
 for demo_profile in native_byte_small native_byte_medium; do
-  # Offline preparation uses Python; the step count is compiled into the ELF.
+  # The step count is compiled into the ELF.
   bash build/build_native_train.sh "$demo_profile" 3
   D24_DATALOADER_RESET=1 bash build/run_native_train.sh "$demo_profile" \
     build/native_demo/corpus_i32.bin
@@ -77,9 +77,17 @@ Existing snapshot names are protected against accidental replacement.
 
 ## Verification
 
-Run the real-GPU workflow and independent backward checks with:
+Run the native real-GPU workflow without Python or a virtual environment:
 
 ```bash
+NATIVE_WORKFLOW_PYTHON_ORACLE=0 bash build/verify_native_workflow.sh
+```
+
+For independent numerical checks, create an optional NumPy environment:
+
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install numpy
 bash build/verify_native_workflow.sh
 bash build/verify_native_backward.sh native_byte_small
 bash build/verify_native_backward.sh native_byte_medium
@@ -87,15 +95,17 @@ bash build/verify_native_backward.sh native_byte_medium
 
 The workflow command builds an isolated working copy and exercises both sizes
 with real split shards, three optimizer steps, cursor wrap, checkpoint receipts,
-native promotion and four generated tokens. It checks decode/replay agreement and traces process
-execution to reject Python in runtime stages. The optional post-run NumPy oracle
+native promotion and four generated tokens. It hides `.venv` throughout both
+models' preparation and execution, and rejects Python in their process traces.
+It also checks decode/replay agreement. The optional post-run NumPy oracle
 recomputes inference logits and inspects full checkpoint state, including
 token-indexed embedding moments. Reports are retained; successful exit is the
 acceptance result.
 
-The full workflow gate passed on native Linux with an RTX 4080 on 2026-11-11
-(runtime revision `03f1032`). Both sizes completed three real steps, checkpoint
-promotion and four-token decode/replay with no Python runtime execution. Maximum
+The complete workflow gate passed on native Linux with an RTX 4080 on 2026-11-11
+(native compiler/frontend revision `589fc9c`). Both sizes prepared their models,
+completed three real steps, promoted checkpoints and generated four tokens
+through decode/replay with no Python preparation/runtime execution. Maximum
 independent inference-logit errors were `1.64e-7` (small) and `7.15e-7` (medium).
 The independent float64 backward gates also passed: 96 finite-difference probes
 across 32 used parameter tensors for small, and 138 across 46 for medium, with a
@@ -131,19 +141,21 @@ bash build/build_test_kv_cache_decode.sh
 asm/       Syscalls, CUDA driver bridge and native data/embedding utilities
 ptx/       Hand-written GPU kernels
 tests/     Assembly runtimes, subsystem tests and independent references
-build/     Offline preparation, native launchers and verification commands
-tools/     Native manifest/plan utilities, offline generators and checkers
+build/     Native preparation, launchers and verification commands
+tools/     Native compilers/utilities and independent reference tooling
 docs/      Objective, native workflow, data formats and coding conventions
 ```
 
-`tools/gen_benchmark_schedule.py` is the only Python generator used to prepare
-the production model. It emits immutable plans and initial assets before the
-native loop runs. `build_native_runtime.sh`, `build_native_adamw.sh` and
-`build_native_muon.sh` build its three assembly components without running them.
+`build/native_schedule` compiles immutable plans, optimizer schedules and float
+assets using CPU x86-64 assembly. `build_native_runtime.sh`,
+`build_native_adamw.sh` and `build_native_muon.sh` build the model's three
+assembly components without running them. Generic model dimensions and their
+limits are described in [the native workflow](docs/native_linux.md).
 
 Native utilities handle byte tokenization, manifest writing, parameter
-initialization and plan inspection. The remaining Python fixture generators,
-checkers and `reference_native_generation.py` support independent validation.
+initialization and plan inspection. Python fixture generators,
+`reference_schedule.py`, `reference_native_generation.py` and checkers support
+independent validation; production commands do not invoke them.
 The all-PTX test harness is maintained directly in `tests/test_all_ptx.asm`.
 Training, corpus changes, promotion and generation use the native shell
 entrypoints shown above.

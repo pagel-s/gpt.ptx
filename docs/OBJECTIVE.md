@@ -8,9 +8,10 @@ real shards, save updated state, select a trained inference snapshot and generat
 multiple tokens without Python deciding per-step or per-token transitions.
 
 NASM, the linker, Linux syscalls and the NVIDIA driver are part of this stack.
-Python/NumPy may prepare immutable schedules/test inputs before execution and
-independently check results afterward. Framework execution, CUDA C/C++ kernels
-and BLAS libraries are absent from the native model loop.
+The native CPU compiler prepares immutable model plans and initialization assets.
+Python/NumPy independently check results and generate validation fixtures.
+Framework execution, CUDA C/C++ kernels and BLAS libraries are absent from the
+native model loop.
 
 ## Supported scope
 
@@ -26,8 +27,8 @@ larger models, distributed training and leaderboard results are separate work.
 
 ## Acceptance criteria
 
-1. Prepare each model once; run at least three real steps in one native process
-   with finite cross-entropy and updated AdamW/Muon state.
+1. Prepare each model without Python; run at least three real steps in one
+   native process with finite cross-entropy and updated AdamW/Muon state.
 2. Read real windows/targets across shard boundaries and stream wraps. Publish
    the saved cursor after the final successful optimizer/checkpoint completion.
 3. Scatter WTE/value-embedding gradients by token ID. Unconsumed rows retain
@@ -40,8 +41,9 @@ larger models, distributed training and leaderboard results are separate work.
    execution; inspect complete checkpoint state for finiteness. Independently
    check mean training CE and finite-difference gradient probes for every used
    parameter tensor in a fresh one-step run.
-7. Trace training, promotion and generation execution and establish that Python
-   is not launched in those runtime stages.
+7. Trace preparation, tokenization, training, promotion and generation, and
+   establish that Python is not launched in these stages. Require no virtual
+   environment until optional independent checkers run afterward.
 
 `bash build/verify_native_workflow.sh` verifies the workflow. Run
 `bash build/verify_native_backward.sh native_byte_small` and its
@@ -49,8 +51,10 @@ larger models, distributed training and leaderboard results are separate work.
 These commands use isolated working copies and retain logs, traces and oracle
 results. The NumPy checkers run after native execution has finished.
 
-The gate passed on 2026-11-11 on native Linux/RTX 4080 at runtime revision
-`03f1032`, with both model sizes and the independent post-run inference oracle.
+The complete workflow gate passed on 2026-11-11 on native Linux/RTX 4080 at native
+compiler/frontend revision `589fc9c`, with both model sizes and the independent
+post-run inference oracle. Both complete native pipelines ran without Python or
+a visible `.venv`, including model preparation.
 The independent F32 backward gates also passed for both sizes: two full-tensor
 directional derivatives plus one sampled coordinate per used tensor, 96 probes
 for small and 138 for medium, at 0.2% relative tolerance. This is not an exhaustive
@@ -60,9 +64,9 @@ quality remains outside this demonstration.
 
 ## Python boundary
 
-`tools/gen_benchmark_schedule.py` prepares immutable model plans and initial
-assets offline. Other Python generators and checkers serve independent
-validation. Native paths cover byte tokenization, shard reading, cursor updates,
-manifest writing, full parameter initialization, optimization, promotion,
+`build/native_schedule` prepares immutable model plans, float assets and complete
+optimizer schedules in CPU assembly. Python references and fixture generators
+serve independent validation only. Native paths cover byte tokenization, shard
+reading, cursor updates, manifest writing, full parameter initialization, optimization, promotion,
 generation control and sampling. Shell launchers configure and invoke the
 native programs.
