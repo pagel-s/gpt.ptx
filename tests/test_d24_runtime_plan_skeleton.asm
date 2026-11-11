@@ -1030,6 +1030,15 @@ extern print_uint
     REDUCE_ACCUMULATE_SLICE
     jmp %%done
 %%defer_anchor:
+    ; Small accumulated models retain the deferred contribution on device.
+    ; It is still added last, with the same zero + scale/divide operation.
+    mov rax, [d_reduced_anchor]
+    test rax, rax
+    jz %%host_anchor
+    mov [reduce_dst_base], rax
+    REDUCE_ACCUMULATE_SLICE
+    jmp %%done
+%%host_anchor:
     mov rdi, [d_reduce_scratch]
     xor rsi, rsi
     mov rdx, [reduce_value_count]
@@ -2334,7 +2343,7 @@ section .bss
     cu_func_accum resq 1
     cu_func_scale_accum resq 1
     d_reduced resq 1            ; main accumulator (ordinals 0..N-2), full grad size
-    d_reduced_anchor resq 1     ; (legacy device anchor slot; unused, host-staged now)
+    d_reduced_anchor resq 1     ; bounded deferred contribution; freed before optimizer
     h_reduced_anchor resq 1     ; HOST-staged anchor (microstep-0 deferred contribution)
     d_reduce_scratch resq 1     ; scaled-slice scratch (>= largest param row bytes)
     reduce_total_bytes resq 1   ; full reduced-grad byte span (max off+bytecount)
@@ -14110,9 +14119,26 @@ generation_reforward:
     call cuda_mem_alloc
     cmp qword [d_reduced], 0
     je fail
-    ; host-staged anchor: microstep-0's deferred contribution lives in HOST memory,
-    ; never a 2.72GB device buffer that coexists with Muon's ~10.5GB resident state
-    ; (that coexistence OOM'd the seq2048 K-loop). mmap'd ONCE; rewritten each step.
+    ; Retain small deferred gradients without a pageable-host round trip.
+    ; Bound extra storage at 256 MiB and release it before the optimizer;
+    ; larger models keep the host staging path and its original memory bound.
+    cmp qword [train_microstep_count], 1
+    jbe .reduce_h_anchor_ready
+    cmp qword [reduce_total_bytes], 256 * 1024 * 1024
+    ja .reduce_host_anchor
+    lea rdi, [d_reduced_anchor]
+    mov rsi, [reduce_total_bytes]
+    call cuda_mem_alloc_optional
+    cmp qword [d_reduced_anchor], 0
+    je .reduce_host_anchor
+    mov rdi, [d_reduced_anchor]
+    xor esi, esi
+    mov rdx, [reduce_total_bytes]
+    call cuda_mem_set_d8
+    jmp .reduce_h_anchor_ready
+.reduce_host_anchor:
+    ; Large deferred contributions stay in host memory, mapped once and
+    ; overwritten every step, so they cannot crowd the optimizer state.
     cmp qword [h_reduced_anchor], 0
     jne .reduce_h_anchor_ready
     xor rdi, rdi
@@ -17744,9 +17770,15 @@ backward_block_complete:
     ; still fold their deferred anchor in last, preserving reduction order.
     cmp qword [train_microstep_count], 1
     je .reduce_anchor_merged
-    ; d_reduced[off..] += h_reduced_anchor[off..] / 1. The anchor lives on the HOST;
-    ; stage this row back through the 36MB scratch, then the same accum folds it in
-    ; LAST (/1.0 is exact -> single add). Byte-identical to the old device anchor.
+    ; Merge the deferred contribution last in either storage mode.
+    mov rax, [d_reduced_anchor]
+    test rax, rax
+    jz .reduce_anchor_from_host
+    add rax, [reduce_dst_offset]
+    mov [reduce_grad_ptr], rax
+    jmp .reduce_anchor_add
+.reduce_anchor_from_host:
+    ; Large-model fallback stages one matrix row through reusable scratch.
     mov rdi, [d_reduce_scratch]
     mov rsi, [h_reduced_anchor]
     add rsi, [reduce_dst_offset]
@@ -17758,6 +17790,7 @@ backward_block_complete:
     mov [reduce_dst_ptr], rax
     mov rax, [d_reduce_scratch]
     mov [reduce_grad_ptr], rax
+.reduce_anchor_add:
     mov qword [reduce_divisor], 1
     lea rax, [reduce_dst_ptr]
     mov [kernel_args + 0 * 8], rax
@@ -17832,6 +17865,7 @@ backward_block_complete:
     call kloop_opt_start_mark          ; stamp: next PS also emits PO = optimizer(adamw+muon) wall
 %endif
     FREE_DEVICE_PTR d_reduce_scratch
+    FREE_DEVICE_PTR_IF_ALLOCATED d_reduced_anchor
 %ifdef FUSE_MUON
     ; Phase 3 S3 Slice 2: instead of freeing d_reduced + tearing down, keep the
     ; reduced gradient + context + module resident and hand off to the fused Muon

@@ -17,6 +17,7 @@ cfg_iterations dq 0
 cfg_warmup dq 40
 cfg_warmdown dq 0
 cfg_bf16_act dq 0
+cfg_grad_accum dq 1
 cfg_batch_lr_scale dq 0
 cfg_weight_decay_scaled dq 0
 schedule_f64 times 8 dq 0
@@ -32,9 +33,11 @@ medium_profile db "medium", 0
 help_option db "--help", 0
 lock_name db ".gen_benchmark_schedule.lock", 0
 bf16_environment db "D24_BF16_ACT=", 0
+accum_environment db "D24_GRAD_ACCUM_STEPS=", 0
 usage db "usage: schedule PROFILE [DIRECTORY [DEPTH WIDTH CONTEXT]]", 10
       db "Defaults: small (4/128/32), medium (6/192/64).", 10
       db "Custom: even depth 4..32, width 64..1024 in multiples of 64, context 1..2048.", 10
+      db "D24_GRAD_ACCUM_STEPS=1..64 selects independent context microsteps per update.", 10
 usage_bytes equ $-usage
 error_message db "schedule generation failed: invalid configuration, memory, or output I/O", 10
 error_bytes equ $-error_message
@@ -147,6 +150,9 @@ _start:
     mov rax, [rsp]
     lea rdi, [rsp + rax*8 + 16]
     call read_bf16_environment
+    mov rax, [rsp]
+    lea rdi, [rsp + rax*8 + 16]
+    call read_accum_environment
 
     call layout_generate
     cmp qword [cfg_iterations], 40
@@ -349,6 +355,36 @@ read_bf16_environment:
 .zero:
     cmp byte [r9 + rcx + 1], 0
     jne schedule_fail
+    ret
+.next:
+    add r8, 8
+    jmp .environment
+.done:
+    ret
+
+; Device batch remains one: accumulation repeats complete independent contexts.
+read_accum_environment:
+    mov r8, rdi
+.environment:
+    mov r9, [r8]
+    test r9, r9
+    jz .done
+    lea rsi, [accum_environment]
+    xor ecx, ecx
+.prefix:
+    mov al, [rsi + rcx]
+    test al, al
+    jz .value
+    cmp al, [r9 + rcx]
+    jne .next
+    inc rcx
+    jmp .prefix
+.value:
+    lea rdi, [r9 + rcx]
+    call parse_positive
+    cmp rax, SCHEDULE_MAX_GRAD_ACCUM
+    ja schedule_fail
+    mov [cfg_grad_accum], rax
     ret
 .next:
     add r8, 8

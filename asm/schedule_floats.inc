@@ -110,7 +110,7 @@ schedule_prepare_floats:
     cvtsi2sd xmm1,qword [schedule_i64+SCHEDULE_I64_SCALING_PARAMS*8]
     divsd xmm0,xmm1
     movsd [schedule_f64+SCHEDULE_F64_ACTUAL_TOKENS_PER_SCALING_PARAM*8],xmm0
-    cvtsi2sd xmm0,qword [cfg_context]
+    cvtsi2sd xmm0,qword [schedule_i64+SCHEDULE_I64_TOTAL_BATCH_SIZE*8]
     movsd [schedule_f64+SCHEDULE_F64_PREDICTED_BATCH_SIZE*8],xmm0
     divsd xmm0,[sf_d_ref_batch]
     sqrtsd xmm0,xmm0
