@@ -1400,6 +1400,14 @@ extern print_uint
 %define LM_HEAD_WEIGHT_BYTES (LM_HEAD_WEIGHT_VALUES * 4)
 %define LM_HEAD_LOGIT_VALUES (D24_BOUNDED_TOKEN_ROWS * LM_HEAD_BOUND_VOCAB)
 %define LM_HEAD_LOGIT_BYTES (LM_HEAD_LOGIT_VALUES * 4)
+; Bounded F32 CE keeps row losses after the complete gradient image.
+%ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && (LM_HEAD_BOUND_VOCAB <= 1024)
+%ifndef D24_BF16_ACT
+%define FUSE_RACE_REGISTER_CE 1
+%endif
+%endif
+%endif
 %define LM_HEAD_TARGET_BYTES (D24_BOUNDED_TOKEN_ROWS * 4)
 %define LM_HEAD_SAMPLE_VALUES LM_HEAD_WEIGHT_VALUES
 %define LM_HEAD_SAMPLE_BYTES (LM_HEAD_SAMPLE_VALUES * 4)
@@ -1563,6 +1571,14 @@ section .data
     matmul_transb_mma_backward_b_f32both_kernel_name db "matmul_transb_mma_backward_b_tiled_f32both", 0
     ce_grad_kernel_name db "softmax_cross_entropy_grad", 0
     ce_loss_rows_kernel_name db "ce_loss_rows", 0
+%ifdef FUSE_RACE_REGISTER_CE
+%if LM_HEAD_BOUND_VOCAB <= 256
+    ce_loss_grad_kernel_name db "ce_loss_grad_register_256_f32", 0
+%else
+    ce_loss_grad_kernel_name db "ce_loss_grad_register_1024_f32", 0
+%endif
+    times (32 - ($ - ce_loss_grad_kernel_name)) db 0
+%endif
     relu_squared_kernel_name db "relu_squared_f32", 0
 %ifdef D24_BF16_ACT
     relu_squared_out_bf16_kernel_name db "relu_squared_out_bf16", 0
@@ -2234,6 +2250,9 @@ section .bss
     cu_func_matmul_transb_mma_backward_b_f32both resq 1
     cu_func_ce_grad resq 1
     cu_func_ce_loss_rows resq 1
+%ifdef FUSE_RACE_REGISTER_CE
+    cu_func_ce_loss_grad resq 1
+%endif
     cu_func_relu_squared resq 1
 %ifdef D24_BF16_ACT
     cu_func_relu_squared_out_bf16 resq 1
@@ -7943,6 +7962,12 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_mma_backward_b_f32both_kernel_name]
     call cuda_module_get_function
+%ifdef FUSE_RACE_REGISTER_CE
+    lea rdi, [cu_func_ce_loss_grad]
+    mov rsi, [cu_module]
+    lea rdx, [ce_loss_grad_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_ce_grad]
     mov rsi, [cu_module]
     lea rdx, [ce_grad_kernel_name]
@@ -14474,7 +14499,11 @@ generation_reforward:
     cmp qword [d_lm_head_logits], 0
     je fail
     lea rdi, [d_lm_head_dlogits]
+%ifdef FUSE_RACE_REGISTER_CE
+    mov rsi, (LM_HEAD_LOGIT_BYTES + D24_BOUNDED_TOKEN_ROWS * 4)
+%else
     mov rsi, LM_HEAD_LOGIT_BYTES
+%endif
     call cuda_mem_alloc
     cmp qword [d_lm_head_dlogits], 0
     je fail
@@ -14721,6 +14750,7 @@ generation_reforward:
     call prepare_device_token_accum
 %endif
 
+%ifndef FUSE_RACE_REGISTER_CE
     lea rax, [d_lm_head_logits]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_lm_head_targets]
@@ -14746,6 +14776,7 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%endif
 %ifndef FUSE_RACE
     ; dlogits mirror only feeds the (lean-suppressed) file write; the backward
     ; consumes d_lm_head_dlogits on device
@@ -20965,10 +20996,9 @@ compute_ce_loss:
     ret
 
 %ifdef FUSE_RACE
-; device CE for train passes: ce_loss_rows reduces each logits row on device
-; and writes per-row losses into the dlogits buffer (scratch here; ce_grad
-; overwrites it immediately after), so only rows*4 bytes cross the bus and
-; the 16.7M host exp calls per pass disappear
+; Device CE transfers only one loss per row. Bounded F32 vocabularies fuse
+; the gradient and write losses after its complete image; the generic path
+; uses dlogits as temporary loss storage before the separate gradient launch.
 compute_ce_loss_device:
     lea rax, [d_lm_head_logits]
     mov [kernel_args + 0 * 8], rax
@@ -20980,12 +21010,21 @@ compute_ce_loss_device:
     mov [kernel_args + 3 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 4 * 8], rax
+%ifdef FUSE_RACE_REGISTER_CE
+    mov rdi, [cu_func_ce_loss_grad]
+    mov rsi, ((D24_BOUNDED_TOKEN_ROWS + 3) / 4)
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 4
+%else
     mov rdi, [cu_func_ce_loss_rows]
     mov rsi, D24_BOUNDED_TOKEN_ROWS
     mov rdx, 1
     mov rcx, 1
     mov r8, 256
     mov r9, 1
+%endif
     push 0
     lea rax, [kernel_args]
     push rax
@@ -20997,6 +21036,9 @@ compute_ce_loss_device:
     call cuda_ctx_synchronize
     lea rdi, [probe_out]
     mov rsi, [d_lm_head_dlogits]
+%ifdef FUSE_RACE_REGISTER_CE
+    add rsi, LM_HEAD_LOGIT_BYTES
+%endif
     mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
     call cuda_memcpy_dtoh
     fldz
