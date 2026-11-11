@@ -72,10 +72,16 @@
 %endmacro
 
 %macro MUON_POLAR_ITER 8
-%if %8 = 1 && %7 <= 384 && %7 >= 64 && (%7 % 64) = 0 && %6 >= 128 && (%6 % 32) = 0
+%if %8 = 1 && %7 >= 384 && (%7 % 64) = 0 && %6 >= 128 && (%6 % 32) = 0
+    ; Larger tall matrices reuse each staged operand across a 32x32 tile.
+    SET_PTR_ARG 0, %1
+    SET_PTR_ARG 8, 64
+    PUSH_ARG 24, %7
+    PUSH_ARG 16, %6
+    LAUNCH f_gram_reduce32, ((%7 / 32) * ((%7 / 32) + 1) / 2), 1, 128, 1, 16
+%elif %8 = 1 && %7 < 384 && %7 >= 64 && (%7 % 64) = 0 && %6 >= 128 && (%6 % 32) = 0
     ; Warp-local partitions preserve the existing split4 Gram arithmetic.
-    ; Small tall Grams benefit from the fused reduction; wider/square shapes
-    ; retain their established kernels and reduction launches.
+    ; Small tall Grams use 16x16 output tiles to keep enough CTAs active.
     SET_PTR_ARG 0, %1
     SET_PTR_ARG 8, 64
     PUSH_ARG 24, %7
