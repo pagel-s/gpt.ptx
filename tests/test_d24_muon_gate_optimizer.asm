@@ -118,6 +118,7 @@ section .data
     gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
     matmul64_name db "muon_product64x32_f32", 0
+    polynomial32_name db "muon_polynomial_symmetric32_f32", 0
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
@@ -165,6 +166,7 @@ section .bss
     f_gram_tall64 resq 1
     f_matmul resq 1
     f_matmul64 resq 1
+    f_polynomial32 resq 1
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
@@ -466,6 +468,7 @@ _start:
     GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
     GET_FUNC f_matmul64, matmul64_name
+    GET_FUNC f_polynomial32, polynomial32_name
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name
