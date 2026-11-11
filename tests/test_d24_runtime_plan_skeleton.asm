@@ -1549,8 +1549,10 @@ section .data
     matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce", 0
     matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
     matmul_transb_backward_b_tile32_long_kernel_name db "matmul_transb_backward_b_tile32_long", 0
+    matmul_transb_backward_b_tile64_reg32_kernel_name db "matmul_transb_backward_b_tile64_reg32", 0
     matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce", 0
     matmul_transb_backward_b_tile32_long_reduce_kernel_name db "matmul_transb_backward_b_tile32_long_reduce", 0
+    matmul_transb_backward_b_tile64_reg32_reduce_kernel_name db "matmul_transb_backward_b_tile64_reg32_reduce", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
@@ -2217,8 +2219,10 @@ section .bss
     cu_func_matmul_transb_backward_b_tile16_reduce resq 1
     cu_func_matmul_transb_backward_b_tile32 resq 1
     cu_func_matmul_transb_backward_b_tile32_long resq 1
+    cu_func_matmul_transb_backward_b_tile64_reg32 resq 1
     cu_func_matmul_transb_backward_b_tile32_reduce resq 1
     cu_func_matmul_transb_backward_b_tile32_long_reduce resq 1
+    cu_func_matmul_transb_backward_b_tile64_reg32_reduce resq 1
     cu_func_matmul_transb_backward_b resq 1
     cu_func_matmul_transb_backward_a_tiled64 resq 1
     cu_func_matmul_transb_backward_b_tiled64 resq 1
@@ -4298,6 +4302,40 @@ extern adamw_packed_parameter_offset
     mov rdi, [cu_func_matmul_transb_backward_b_tile32_long_reduce]
     mov r9, 8
 %%long_ready:
+; Reuse each staged operand across 32 register outputs on complete 64x64 tiles.
+; At least 256 output CTAs fill the shared-memory residency limit; long
+; contractions amortize the additional register setup and output work.
+; Short or partial contractions retain their original 256-thread kernel.
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile64]
+    je %%reg64_guard
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile64_reduce]
+    jne %%reg64_ready
+%%reg64_guard:
+    mov rax, [kernel_args + 3 * 8]
+    mov eax, [rax]
+    cmp eax, 8192
+    jb %%reg64_ready
+    test eax, 31
+    jnz %%reg64_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 63
+    jnz %%reg64_ready
+    mov rax, [kernel_args + 5 * 8]
+    test dword [rax], 63
+    jnz %%reg64_ready
+    mov rax, rsi
+    imul rax, rdx
+    cmp rax, 256
+    jb %%reg64_ready
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile64]
+    jne %%reg64_reduce
+    mov rdi, [cu_func_matmul_transb_backward_b_tile64_reg32]
+    jmp %%reg64_selected
+%%reg64_reduce:
+    mov rdi, [cu_func_matmul_transb_backward_b_tile64_reg32_reduce]
+%%reg64_selected:
+    mov r9, 8
+%%reg64_ready:
 %endif
 ; Larger input-gradient outputs reuse eight rows per thread on aligned matrices.
 ; A separate entry leaves the original partial-dimension and short kernels intact.
@@ -7839,6 +7877,10 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_long_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile64_reg32]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile64_reg32_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_reduce_kernel_name]
@@ -7846,6 +7888,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_backward_b_tile32_long_reduce]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_long_reduce_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile64_reg32_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile64_reg32_reduce_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b]
     mov rsi, [cu_module]
