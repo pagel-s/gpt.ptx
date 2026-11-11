@@ -20,6 +20,11 @@ context) and `native_byte_medium` (6 layers, width 192, 64-byte context). Both
 use a 256-token vocabulary, real token embeddings, an untied head and one GPU.
 Token IDs are raw bytes.
 
+An additional custom geometry (8 layers, width 256, 128-byte context,
+6,684,906 parameters) passed native preparation, three-step training, promotion,
+decode/replay and independent inference checks. Other compiler geometry limits
+have CPU checks; they do not establish maximum-size GPU coverage.
+
 The runtime retains parameters and optimizer state across K steps in one process.
 The native launcher does not implement exact cross-process optimizer/schedule
 resume. A saved data cursor records data progress only. Long-run convergence,

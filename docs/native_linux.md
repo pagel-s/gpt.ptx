@@ -47,7 +47,9 @@ NATIVE_MODEL_DEPTH=8 NATIVE_MODEL_DIM=256 NATIVE_CONTEXT_ROWS=128 \
 Depth must be even and within `4..32`, width a multiple of 64 within `64..1024`,
 and context within `1..2048`. The head width is 64 and vocabulary 256; the
 schedule is limited to two million iterations. Custom geometry has CPU
-plan/asset checks; the recorded GPU workflow checks cover the two named models.
+plan/asset checks. The example above also passed the complete GPU workflow:
+8 layers, width 256, context 128 and 6,684,906 parameters. Other compiler limits
+have CPU coverage; maximum-size GPU execution has not been established.
 
 ## Real data, both sizes
 
@@ -172,6 +174,7 @@ compiler/frontend revision `589fc9c`. The retained run directory was
 |---|---:|---:|---:|---:|
 | small | 917,586 | 32 | 3 | `1.63913e-7` |
 | medium | 2,900,114 | 64 | 3 | `7.15256e-7` |
+| custom (8 layers, width 256) | 6,684,906 | 128 | 3 | `1.78814e-6` |
 
 The run checked full checkpoint finiteness and exact extents, token-indexed
 WTE/value-embedding moments, cursor wrap, completion receipts, native promotion,
@@ -179,6 +182,13 @@ decode/replay agreement and preserved training state during generation. Both
 models' preparation and runtime traces contained no Python execution; `.venv`
 remained absent until the independent post-run oracles. Whole-network derivative verification remains
 a separate check below; a three-step run is not a convergence result.
+
+The custom geometry was checked in a separate native Linux/RTX 4080 run retained
+at `/tmp/baremetalchat-native-verify.qatKmu/report`. Native preparation, K=3
+training, promotion and both generation engines passed with no Python execution
+or visible `.venv`; the independent oracle ran afterward. Decode/replay maximum
+logit difference was `3e-7`. The table's custom error is against that independent
+inference reference.
 
 A separate small-model run completed 64 steps on four repetitions of
 `baremetal chat.\n`. Mean training CE fell from `5.535273` to `3.790226` (31.53%).

@@ -14,13 +14,17 @@ workflow. [The objective](docs/OBJECTIVE.md) defines its acceptance criteria.
 |---|---:|---:|---:|---:|---:|
 | `native_byte_small` | 4 | 128 | 2 × 64 | 32 | 917,586 |
 | `native_byte_medium` | 6 | 192 | 3 × 64 | 64 | 2,900,114 |
+| `native_byte_custom` | 8 | 256 | 4 × 64 | 128 | 6,684,906 |
 
-Both use RMSNorm, rotary/QK normalization, causal/windowed attention, ReLU²,
+The first two are built-in defaults. The custom row uses the explicit geometry
+configuration shown in [the native workflow](docs/native_linux.md).
+
+These models use RMSNorm, rotary/QK normalization, causal/windowed attention, ReLU²,
 value embeddings, learned residual scalars, an untied head and Muon/AdamW.
-Both have 256-token vocabularies. Byte tokenization preserves raw UTF-8 bytes
+They have 256-token vocabularies. Byte tokenization preserves raw UTF-8 bytes
 exactly. A short demonstration run establishes the mechanics; useful text
-generation needs suitable data and training. These are the supported native
-profiles.
+generation needs suitable data and training. All three geometries have GPU
+workflow checks; the compiler's other geometry limits have CPU checks.
 
 ## Requirements
 
@@ -107,6 +111,8 @@ The complete workflow gate passed on native Linux with an RTX 4080 on 2026-11-11
 completed three real steps, promoted checkpoints and generated four tokens
 through decode/replay with no Python preparation/runtime execution. Maximum
 independent inference-logit errors were `1.64e-7` (small) and `7.15e-7` (medium).
+The additional 8-layer custom run passed the same native workflow and independent
+inference checks, with maximum logit error `1.79e-6`.
 The independent float64 backward gates also passed: 96 finite-difference probes
 across 32 used parameter tensors for small, and 138 across 46 for medium, with a
 0.2% relative tolerance. Each tensor has two directional probes and one sampled
