@@ -1792,7 +1792,7 @@ section .data
     lm_head_weight_grad_sample_output_file db "tests/benchmark_schedule/d24_lm_head_weight_grad_sample_f32.bin", 0
     backward_zero_seed times RMS_PROBE_VALUES dd 0
 
-    softmax_long_register_kernel_name db "softmax_long_register_f32", 0
+    softmax_long_register_kernel_name db "attention_softmax_long_register_f32", 0
 
     softmax_backward_long_register_kernel_name db "softmax_backward_long_register_f32", 0
 
