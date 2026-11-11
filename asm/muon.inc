@@ -20,10 +20,7 @@
     PUSH_ARG 48, %7
     PUSH_ARG 40, %6
     PUSH_ARG 32, %5
-%if %1 = %2 && %5 = %6 && %6 = %7 && %5 >= 384 && (%5 % 32) = 0
-    ; A Gram and its square are exactly symmetric under ordered F32 FMAs.
-    LAUNCH f_polynomial32, (%7 / 32), (%5 / 32), 16, 8, 40
-%elif %5 >= 256 && %7 >= 256 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 64) = 0
+%if %5 >= 256 && %7 >= 256 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 64) = 0
     LAUNCH f_matmul64, (%7 / 64), (%5 / 32), 16, 8, 40
 %else
     LAUNCH f_matmul, ((%7 + 31) / 32), ((%5 + 31) / 32), 16, 8, 40
