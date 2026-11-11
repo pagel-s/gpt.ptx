@@ -251,6 +251,12 @@ additional verification.
 
 ## Recorded verification
 
+Hardening source `3bd80c0` passes all 32 CPU tests, three A8/K3 workflows,
+five model-size K1 gates and five fully independent K3 cases. The
+[hardening report](hardening.md) records expanded short/wide geometry coverage,
+failure injection, paired regression measurements and unresolved wide-model
+numerical limits.
+
 Performance revision `d994d5b` passed all three production workflows
 with accumulation eight, three optimizer updates, cursor wrap, checkpoint
 promotion, decode/replay and process traces. Maximum independent logit errors

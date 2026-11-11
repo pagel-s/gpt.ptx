@@ -160,30 +160,12 @@ section .bss
 
 section .text
 
-%macro CUDA_CALL 3
-    ; Stash the arguments: the driver call clobbers them, and on failure they are
-    ; the only thing that says WHICH copy/alloc broke. Three stores against a
-    ; driver call is free.
-    mov [cuda_fail_args + 0], rdi
-    mov [cuda_fail_args + 8], rsi
-    mov [cuda_fail_args + 16], rdx
-    ; We are already 16-byte aligned assuming standard SysV ABI entry (with push rbp)
-    ; But just to be absolutely safe across all calls, we'll enforce 16-byte alignment
-    push rbp
-    mov rbp, rsp
-    and rsp, -16
-    call %1
-    mov rsp, rbp
-    pop rbp
-    cmp eax, 0
-    jne %%fail
-    ret
-%%fail:
+%macro CUDA_FAILURE 2
     mov rcx, [rsp]              ; return address = the call site in the runtime
     mov [cuda_fail_site], rcx
     push rax
-    mov rdi, %2
-    mov rsi, %3
+    mov rdi, %1
+    mov rsi, %2
     call sys_print
     pop rdi
     call print_uint
@@ -204,6 +186,28 @@ section .text
     mov rdi, 1
     mov rax, SYS_EXIT
     syscall
+%endmacro
+
+%macro CUDA_CALL 3
+    ; Stash the arguments: the driver call clobbers them, and on failure they are
+    ; the only thing that says WHICH copy/alloc broke. Three stores against a
+    ; driver call is free.
+    mov [cuda_fail_args + 0], rdi
+    mov [cuda_fail_args + 8], rsi
+    mov [cuda_fail_args + 16], rdx
+    ; We are already 16-byte aligned assuming standard SysV ABI entry (with push rbp)
+    ; But just to be absolutely safe across all calls, we'll enforce 16-byte alignment
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    call %1
+    mov rsp, rbp
+    pop rbp
+    cmp eax, 0
+    jne %%fail
+    ret
+%%fail:
+    CUDA_FAILURE %2, %3
 %endmacro
 
 cuda_init:
@@ -382,8 +386,14 @@ cuda_launch_kernel:
 .fail:
     cmp qword [cuda_capture_stream], 0
     je .launch_fatal
+    cmp eax, 900                    ; CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED
+    je .capture_invalidated
+    cmp eax, 901                    ; CUDA_ERROR_STREAM_CAPTURE_INVALIDATED
+    jne .launch_fatal
+.capture_invalidated:
     ; EndCapture must still run after invalidation. The caller will then issue
-    ; the entire region normally, where a genuine kernel error remains fatal.
+    ; the entire region normally. Other errors, including asynchronous device
+    ; failures, must not disappear behind a successful direct launch retry.
     mov dword [cuda_capture_failed], 1
     xor eax, eax
     ret
@@ -506,6 +516,16 @@ cuda_func_set_attribute:
     pop rbp
 %endmacro
 
+; Optional graph operations may surface earlier asynchronous CUDA failures.
+; Preserve their result/arguments and fall back only for explicit resource or
+; unsupported-capture errors. Destruction has no successful fallback.
+%macro CUDA_GRAPH_OPTIONAL_CALL 1
+    mov [cuda_fail_args + 0], rdi
+    mov [cuda_fail_args + 8], rsi
+    mov [cuda_fail_args + 16], rdx
+    CUDA_OPTIONAL_CALL %1
+%endmacro
+
 ; Optional persistent caches may use ordinary recomputation on allocation
 ; pressure. They bypass idle-block tracking, since they are held for the full
 ; training invocation. Other CUDA failures keep the checked diagnostic path.
@@ -533,11 +553,22 @@ cuda_mem_alloc_optional:
 .checked_failure:
     mov rdi, r12
     mov rsi, r13
-    call cuda_mem_alloc_raw
+    pop r13
+    pop r12
+    jmp cuda_mem_alloc_failed
 .done:
     pop r13
     pop r12
     ret
+
+; Preserve the original non-OOM result, including asynchronous CUDA errors.
+; Retrying an unrelated failure can succeed and silently discard that error.
+; Callers restore their stack first so the diagnostic identifies their caller.
+cuda_mem_alloc_failed:
+    mov [cuda_fail_args + 0], rdi
+    mov [cuda_fail_args + 8], rsi
+    mov qword [cuda_fail_args + 16], 0
+    CUDA_FAILURE err_cuMemAlloc, len_cuMemAlloc
 
 cuda_graph_region_begin:
     mov rax, [rdi]
@@ -556,16 +587,29 @@ cuda_graph_region_begin:
     mov qword [cuda_capture_graph], 0
     lea rdi, [cuda_capture_stream]
     mov esi, 1                       ; CU_STREAM_NON_BLOCKING: capture only
-    CUDA_OPTIONAL_CALL cuStreamCreate
+    CUDA_GRAPH_OPTIONAL_CALL cuStreamCreate
     test eax, eax
-    jnz .disable
+    jz .stream_created
+    cmp eax, 2                       ; CUDA_ERROR_OUT_OF_MEMORY
+    je .disable
+    cmp eax, 801                     ; CUDA_ERROR_NOT_SUPPORTED
+    jne cuda_graph_region_failed
+    jmp .disable
+.stream_created:
     mov rdi, [cuda_capture_stream]
     xor esi, esi                     ; CU_STREAM_CAPTURE_MODE_GLOBAL
-    CUDA_OPTIONAL_CALL cuStreamBeginCapture_v2
+    CUDA_GRAPH_OPTIONAL_CALL cuStreamBeginCapture_v2
     test eax, eax
     jz .direct
+    cmp eax, 801                     ; CUDA_ERROR_NOT_SUPPORTED
+    je .capture_unsupported
+    cmp eax, 900                     ; CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED
+    jne cuda_graph_region_failed
+.capture_unsupported:
     mov rdi, [cuda_capture_stream]
-    CUDA_OPTIONAL_CALL cuStreamDestroy_v2
+    CUDA_GRAPH_OPTIONAL_CALL cuStreamDestroy_v2
+    test eax, eax
+    jnz cuda_graph_region_failed
 .disable:
     mov qword [cuda_capture_stream], 0
     mov rax, [cuda_capture_slot]
@@ -579,14 +623,22 @@ cuda_graph_region_end:
     je .done
     mov rdi, [cuda_capture_stream]
     lea rsi, [cuda_capture_graph]
-    CUDA_OPTIONAL_CALL cuStreamEndCapture
+    CUDA_GRAPH_OPTIONAL_CALL cuStreamEndCapture
     test eax, eax
     jz .capture_ended
+    cmp eax, 900                     ; CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED
+    je .capture_invalidated
+    cmp eax, 901                     ; CUDA_ERROR_STREAM_CAPTURE_INVALIDATED
+    jne cuda_graph_region_failed
+.capture_invalidated:
+    mov qword [cuda_capture_graph], 0 ; no graph ownership on a failed capture
     mov dword [cuda_capture_failed], 1
 .capture_ended:
     mov rdi, [cuda_capture_stream]
     mov qword [cuda_capture_stream], 0
-    CUDA_OPTIONAL_CALL cuStreamDestroy_v2
+    CUDA_GRAPH_OPTIONAL_CALL cuStreamDestroy_v2
+    test eax, eax
+    jnz cuda_graph_region_failed
     cmp dword [cuda_capture_failed], 0
     jne .discard
     cmp qword [cuda_capture_graph], 0
@@ -594,16 +646,23 @@ cuda_graph_region_end:
     mov rdi, [cuda_capture_slot]
     mov rsi, [cuda_capture_graph]
     xor edx, edx
-    CUDA_OPTIONAL_CALL cuGraphInstantiateWithFlags
+    CUDA_GRAPH_OPTIONAL_CALL cuGraphInstantiateWithFlags
     test eax, eax
     jz .instantiate_done
+    cmp eax, 2                       ; CUDA_ERROR_OUT_OF_MEMORY
+    je .instantiate_unavailable
+    cmp eax, 801                     ; CUDA_ERROR_NOT_SUPPORTED
+    jne cuda_graph_region_failed
+.instantiate_unavailable:
     mov dword [cuda_capture_failed], 1
 .instantiate_done:
 .discard:
     mov rdi, [cuda_capture_graph]
     test rdi, rdi
     jz .disable
-    CUDA_OPTIONAL_CALL cuGraphDestroy
+    CUDA_GRAPH_OPTIONAL_CALL cuGraphDestroy
+    test eax, eax
+    jnz cuda_graph_region_failed
     mov qword [cuda_capture_graph], 0
     cmp dword [cuda_capture_failed], 0
     jne .disable
@@ -619,6 +678,9 @@ cuda_graph_region_end:
     mov qword [rax], -1
     mov eax, 1                       ; captured launches have not executed yet
     ret
+
+cuda_graph_region_failed:
+    CUDA_FAILURE err_cuGraph, len_cuGraph
 
 cuda_graph_region_destroy:
     mov rax, [rdi]
@@ -673,9 +735,8 @@ cuda_mem_alloc_cached:
     test eax, eax
     jz .track
     cmp eax, 2                       ; CUDA_ERROR_OUT_OF_MEMORY
-    jne .retry_raw
+    jne .checked_failure
     call cuda_cache_release_idle
-.retry_raw:
     mov rdi, r12
     mov rsi, r13
     call cuda_mem_alloc_raw           ; checked retry reports any genuine failure
@@ -709,6 +770,13 @@ cuda_mem_alloc_cached:
     pop r13
     pop r12
     ret
+.checked_failure:
+    mov rdi, r12
+    mov rsi, r13
+    pop r14
+    pop r13
+    pop r12
+    jmp cuda_mem_alloc_failed
 
 cuda_mem_free_cached:
     test rdi, rdi

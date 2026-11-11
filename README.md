@@ -94,50 +94,58 @@ data stride use the resulting token count.
 
 ## Training performance
 
-RTX 4080, F32, batch 1, context 128 bytes. Five configurations span 0.92M to
-51.64M parameters. Timings cover forward, backward and both optimizer updates;
+RTX 4080, F32, context 128 bytes and batch one. The five model sizes span 0.92M
+to 51.64M parameters. Timings cover forward, backward and both optimizer updates;
 data preparation, setup, compilation and final checkpoint writes are excluded.
 
-Twenty-nine optimization agents reduced assembly/PTX step time by **4.4–8.0×**,
-from 10.97–335.63 ms to 2.49–41.87 ms. The dated curves preserve each measured
-milestone:
-
-![Training performance improvement over time](docs/training-progress.svg)
-
-[Optimization history and raw measurements](docs/performance-history.md)
-record the source revisions, numerical checks and timing conditions.
-
-The final model-size sweep reruns both PyTorch references on the same source,
-with exclusive GPU access and CPUs 0–15 for every implementation. Assembly/PTX
-is **1.11–1.84× faster** than compiled PyTorch on four sizes; compiled PyTorch
-is about 1.4% faster on the 22M-parameter model.
+**Assembly/PTX leads on four of five model sizes; compiled PyTorch leads at
+22M parameters, context 2,048 and the measured effective batches above one.**
+The current model-size comparison shows assembly/PTX 1.11–1.84× faster on its
+four winning sizes and compiled PyTorch about 1.4% faster at 22M parameters.
+Both references were rerun with exclusive GPU access and CPUs 0–15.
 
 ![Current training performance comparison](docs/training-comparison.svg)
 
-Sequence and effective-batch sweeps use the 8-layer, width-256 model. Effective
-batch is the number of independent contexts contributing to an update:
-assembly/PTX accumulates them with device batch one, while PyTorch processes
-them as a device batch. Both use the same mean-loss objective and token count.
-The dashed previous-state curves retain the twenty-four-agent measurements.
-Compared with that state, token throughput is **18–21% higher** at sequence
-lengths 1,024–2,048 and **22% higher** at length 512 with effective batch eight.
-Short-model timings remain variable; the detailed report records identical-binary
-diagnostics and avoids attributing tiny differences to the code changes.
+Sequence and effective-batch sweeps use the 8-layer, width-256 model. Assembly/PTX
+has lower latency through context 1,024; at 2,048 it takes 27.52 ms versus compiled
+PyTorch's 24.29 ms. Effective batch counts independent contexts contributing to
+one optimizer update. Assembly/PTX processes them sequentially with device batch
+one and gradient accumulation; PyTorch processes a simultaneous device batch.
+Both use the same mean-loss objective and token count.
 
 ![Training performance across sequence lengths](docs/training-sequence.svg)
+
+At context 512 and effective batch eight, assembly/PTX takes 36.23 ms versus
+compiled PyTorch's 21.68 ms. Simultaneous device batching is the largest measured
+remaining performance gap. The dashed curves retain the previous assembly/PTX
+state in both scaling plots.
 
 ![Training performance across effective batch sizes](docs/training-batch.svg)
 
 [Scaling measurements and conditions](docs/scaling.md) include update latency,
-token throughput, numerical checks and raw samples. Data preparation is excluded
-throughout. Final runs, builds and validation share one exclusive resource lock.
+token throughput, numerical checks and raw samples. All runs, builds and
+validation share one exclusive resource lock. Model-quality comparisons require
+separate held-out evaluation.
+
+Twenty-nine optimization contexts improved assembly/PTX throughput by
+**4.4–8.0× against its original implementation**, reducing step times from
+10.97–335.63 ms to 2.49–41.87 ms. The history plot retains every milestone and
+the original PyTorch reference:
+
+![Training performance improvement over time](docs/training-progress.svg)
+
+The latest five contexts increased token throughput about 18–21% at sequence
+lengths 1,024–2,048 and 22% at context 512 with effective batch eight against
+the preceding assembly/PTX state. [Optimization history](docs/performance-history.md)
+records revisions, checks and raw samples. Short-model timings vary; the report
+retains identical-binary diagnostics and every measurement repetition.
 
 The original comparison at revision `f81e78d` is retained below. Compiled
-PyTorch was **2.1–6.9× faster** in that initial sweep.
+PyTorch was 2.1–6.9× faster in that initial sweep.
 
 ![Original training performance comparison](docs/training-performance.svg)
 
-[Measurements, raw samples and reproduction commands](docs/benchmark.md)
+[Original measurements and reproduction commands](docs/benchmark.md)
 describe the matched model, optimizer and timing boundaries.
 
 ## State and checkpoints
@@ -188,6 +196,9 @@ scope and tolerances.
 A separate 64-step small-model run reduced loss from `5.535273` to `3.790226`
 on a repeated-text corpus. Language quality and long-run convergence need
 further evaluation.
+
+The [hardening report](docs/hardening.md) records failure-path checks, expanded
+shape coverage and explicit wide-model numerical limits.
 
 Component checks:
 
