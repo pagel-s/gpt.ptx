@@ -3645,6 +3645,10 @@ $L_ln_ret:
     .reg .f32 %f<32>;
     .shared .align 4 .b8 sm_smem[1024];
 
+    .reg .pred %sp<5>;
+    .reg .b32 %sr<6>;
+    .reg .b64 %sd<4>;
+    .reg .f32 %sf<12>;
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [C_out];
     ld.param.u32 %r1, [R];
@@ -3662,6 +3666,136 @@ $L_ln_ret:
     add.s64 %rd1, %rd1, %rd3; 
     add.s64 %rd2, %rd2, %rd3; 
 
+    // A warp owns short rows. Keep its four striped values in registers
+    // through the unchanged local order and descending butterfly reductions.
+    setp.ne.u32 %sp1, %r4, 32;
+    setp.gt.u32 %sp2, %r2, 128;
+    or.pred %sp1, %sp1, %sp2;
+    @%sp1 bra $L_sm_register_fallback;
+    mov.f32 %sf5, 0fff800000;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf1, 0fff800000;
+    @%sp1 ld.global.f32 %sf1, [%sd2];
+    max.f32 %sf5, %sf5, %sf1;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf2, 0fff800000;
+    @%sp1 ld.global.f32 %sf2, [%sd2];
+    max.f32 %sf5, %sf5, %sf2;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf3, 0fff800000;
+    @%sp1 ld.global.f32 %sf3, [%sd2];
+    max.f32 %sf5, %sf5, %sf3;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf4, 0fff800000;
+    @%sp1 ld.global.f32 %sf4, [%sd2];
+    max.f32 %sf5, %sf5, %sf4;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 16, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 8, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 4, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 2, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 1, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.f32 %sf7, 0f00000000;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf1, %sf1, %sf5;
+    @%sp1 mul.f32 %sf1, %sf1, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf1, %sf1;
+    @%sp1 add.f32 %sf7, %sf7, %sf1;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf2, %sf2, %sf5;
+    @%sp1 mul.f32 %sf2, %sf2, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf2, %sf2;
+    @%sp1 add.f32 %sf7, %sf7, %sf2;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf3, %sf3, %sf5;
+    @%sp1 mul.f32 %sf3, %sf3, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf3, %sf3;
+    @%sp1 add.f32 %sf7, %sf7, %sf3;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf4, %sf4, %sf5;
+    @%sp1 mul.f32 %sf4, %sf4, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf4, %sf4;
+    @%sp1 add.f32 %sf7, %sf7, %sf4;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 16, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 8, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 4, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 2, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 1, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.idx.b32 %sr3, %sr2, 0, 31, 0xffffffff;
+    mov.b32 %sf7, %sr3;
+    rcp.rn.f32 %sf7, %sf7;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf1, %sf1, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf1;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf2, %sf2, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf2;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf3, %sf3, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf3;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf4, %sf4, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf4;
+    ret;
+$L_sm_register_fallback:
     // find row max
     mov.f32 %f1, 0fff800000; // -inf
     mov.u32 %r7, %r5;
@@ -12143,7 +12277,7 @@ $L_asmq_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-     .shared .align 16 .b8 ast_q[4096];       // [32 rows][32 k]
+    .shared .align 16 .b8 ast_q[4096];       // [32 rows][32 k]
     .shared .align 4 .b8 ast_k[4224];       // [32 k][33 cols] (pad kills bank conflicts)
 
     .reg .pred %vp<4>;
@@ -14104,7 +14238,7 @@ $L_fl_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-     .shared .align 16 .b8 avt_v[8192];       // [32 t][64 d]
+    .shared .align 16 .b8 avt_v[8192];       // [32 t][64 d]
     .shared .align 16 .b8 avt_p[2048];       // [16 rows][32 t]
 
     .reg .pred %vp<4>;
@@ -16620,7 +16754,7 @@ $L_mtbbb_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-     .shared .align 16 .b8 avbt_o[4096];      // [32 rows][32 d]
+    .shared .align 16 .b8 avbt_o[4096];      // [32 rows][32 d]
     .shared .align 4 .b8 avbt_v[4224];      // [32 d][33 cols]
 
     .reg .pred %vp<4>;
@@ -17234,7 +17368,7 @@ $L_avbt_masked_tile:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-     .shared .align 16 .b8 acr_x[8192];       // [32 rows][64 d]
+    .shared .align 16 .b8 acr_x[8192];       // [32 rows][64 d]
     .shared .align 4 .b8 acr_w[2112];       // [16 cols][33 rows] (pad)
 
     .reg .pred %vp<4>;
