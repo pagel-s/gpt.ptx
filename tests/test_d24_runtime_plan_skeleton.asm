@@ -13038,24 +13038,6 @@ generation_reforward:
     mov r14, r12
     imul r14, LAYER_FORWARD_PLAN_ROW_BYTES
 
-%ifdef FUSE_RACE_HIDDEN_CACHE
-    cmp qword [d_forward_hidden_cache], 0
-    je .hidden_cache_binding_ready
-    ; The bounded cache is the hidden storage itself. Each layer writes its
-    ; successor once; all inputs survive the reverse traversal unchanged.
-    mov rbx, r12
-    imul rbx, RMS_PROBE_BYTES
-    add rbx, [d_forward_hidden_cache]
-    mov rax, [forward_residency_plan_in + r13 + FRONTIER_CURRENT_HIDDEN_PHYSICAL_ID * 8]
-    mov [frontier_ptrs + rax * 8 + 7 * 8], rbx
-    mov rax, [forward_residency_plan_in + r13 + FRONTIER_SUCCESSOR_HIDDEN_PHYSICAL_ID * 8]
-    cmp rax, -1
-    je .hidden_cache_binding_ready
-    add rbx, RMS_PROBE_BYTES
-    mov [frontier_ptrs + rax * 8 + 7 * 8], rbx
-.hidden_cache_binding_ready:
-%endif
-
     mov rax, [forward_residency_plan_in + r13 + FRONTIER_Q_LOGICAL_SLOT * 8]
     mov rbx, [frontier_ptrs + 0 * 8]
     mov [d_ptrs + rax], rbx
@@ -13167,6 +13149,25 @@ generation_reforward:
     WRITE_OUTPUT frontier_norm_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 .frontier_chained_input_ready:
+%ifdef FUSE_RACE_HIDDEN_CACHE
+    ; Capture before the ping-pong frontier overwrites this layer's input.
+    ; Every training pass refreshes all slots, including accumulation replays.
+    cmp qword [d_forward_hidden_cache], 0
+    je .hidden_cache_snapshot_ready
+    cmp byte [val_active], 0
+    jne .hidden_cache_snapshot_ready
+    mov r12, [summary_buf + 1001 * 8]
+    mov rax, r12
+    imul rax, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + rax + FORWARD_PLAN_SAVED_HIDDEN_SLOT * 8]
+    mov rsi, [d_ptrs + rax]
+    mov rdi, r12
+    imul rdi, RMS_PROBE_BYTES
+    add rdi, [d_forward_hidden_cache]
+    mov rdx, RMS_PROBE_BYTES
+    call cuda_memcpy_dtod
+.hidden_cache_snapshot_ready:
+%endif
     mov r12, [summary_buf + 1001 * 8]
     mov [forward_loop_index], r12
     mov r14, r12
@@ -14306,32 +14307,33 @@ recompute_backward_row:
 
 replay_backward_prefix:
     sub rsp, 8
+    mov rdi, [frontier_ptrs + 7 * 8]
+    mov rdx, RMS_PROBE_BYTES
+    COPY_INTERLAYER_X0_SEED_TO_RDI
 %ifdef FUSE_RACE_HIDDEN_CACHE
     cmp qword [d_forward_hidden_cache], 0
     je .replay_prefix_uncached
-    ; Rebind the retained target input and immediate predecessor to the two
-    ; frontier slots that prefix replay would have populated.
-    mov rax, [d_forward_hidden_cache]
-    mov [frontier_ptrs + 7 * 8], rax
+    ; Prefix replay leaves the target input and its immediate predecessor in
+    ; the two frontier buffers. Restore exactly that pair from this pass.
     mov r12, [backward_replay_target]
     dec r12
 .replay_cached_pair:
     mov rax, r12
     imul rax, FORWARD_RESIDENCY_ROW_BYTES
     mov rbx, [forward_residency_plan_in + rax + FRONTIER_CURRENT_HIDDEN_PHYSICAL_ID * 8]
-    mov rax, r12
-    imul rax, RMS_PROBE_BYTES
-    add rax, [d_forward_hidden_cache]
-    mov [frontier_ptrs + rbx * 8 + 7 * 8], rax
+    add rbx, 7
+    mov rdi, [frontier_ptrs + rbx * 8]
+    mov rsi, r12
+    imul rsi, RMS_PROBE_BYTES
+    add rsi, [d_forward_hidden_cache]
+    mov rdx, RMS_PROBE_BYTES
+    call cuda_memcpy_dtod
     inc r12
     cmp r12, [backward_replay_target]
     jbe .replay_cached_pair
     jmp .replay_row_done
 .replay_prefix_uncached:
 %endif
-    mov rdi, [frontier_ptrs + 7 * 8]
-    mov rdx, RMS_PROBE_BYTES
-    COPY_INTERLAYER_X0_SEED_TO_RDI
     mov qword [backward_replay_index], 0
     mov qword [backward_replay_mode], 1
 .replay_row_loop:
@@ -17083,12 +17085,6 @@ backward_block_complete:
     lea rsi, [frontier_owned_ptrs]
     lea rdi, [frontier_ptrs]
     mov rcx, 10
-%ifdef FUSE_RACE_HIDDEN_CACHE
-    cmp qword [d_forward_hidden_cache], 0
-    je .backward_restore_owned_ready
-    mov rcx, 7
-.backward_restore_owned_ready:
-%endif
     rep movsq
 %endif
     mov qword [backward_reverse_current], FORWARD_RESIDENCY_ROWS - 2
