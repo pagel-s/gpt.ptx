@@ -36,13 +36,13 @@ extern print_uint
 %endmacro
 
 ; Sparse score/dP tiles are safe only when their next consumer is the masked
-; long F32 softmax. All general, BF16, diagnostic and block-diagonal paths keep
+; masked F32 register softmax. General, BF16, diagnostic and block-diagonal paths keep
 ; their complete output buffers. The full matrix indexing is unchanged.
 %macro SELECT_WINDOW_SCORE_TILES 1
 %ifdef FUSE_RACE
 %ifndef D24_BF16_ACT
 %ifndef D24_BLOCK_DIAG
-    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 1024
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 128
     jbe %%done
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8], 2048
     ja %%done
@@ -1856,10 +1856,12 @@ section .data
     backward_zero_seed times RMS_PROBE_VALUES dd 0
 
     softmax_long_register_kernel_name db "attention_softmax_long_register_f32", 0
+    softmax_window_register_kernel_name db "attention_softmax_window_register_f32", 0
 
     softmax_backward_long_register_kernel_name db "softmax_backward_long_register_f32", 0
 
     softmax_backward_mask_long_register_kernel_name db "softmax_backward_mask_long_register_f32", 0
+    softmax_backward_window_register_kernel_name db "softmax_backward_window_register_f32", 0
 
 section .bss
     manifest_buf resb MANIFEST_BYTES
@@ -2376,10 +2378,12 @@ section .bss
     summary_buf resq SUMMARY_VALUES
 
     cu_func_softmax_long_register resq 1
+    cu_func_softmax_window_register resq 1
 
     cu_func_softmax_backward_long_register resq 1
 
     cu_func_softmax_backward_mask_long_register resq 1
+    cu_func_softmax_backward_window_register resq 1
 
 section .text
 global _start
@@ -4827,7 +4831,21 @@ extern adamw_packed_parameter_offset
     jmp %%done
 %%short:
     cmp qword [%1], 128
-    ja %%done
+    jbe %%group_short
+%ifdef FUSE_RACE
+%ifndef D24_BLOCK_DIAG
+    cmp rdi, [cu_func_softmax]
+    jne %%medium_backward
+    mov rdi, [cu_func_softmax_window_register]
+    jmp %%done
+%%medium_backward:
+    cmp rdi, [cu_func_softmax_backward_mask]
+    jne %%done
+    mov rdi, [cu_func_softmax_backward_window_register]
+%endif
+%endif
+    jmp %%done
+%%group_short:
     cmp rsi, 128
     jb %%done
     add rsi, 3
@@ -7604,6 +7622,10 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [rmsnorm_backward_residual_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_register]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_register_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_softmax_long_register]
     mov rsi, [cu_module]
     lea rdx, [softmax_long_register_kernel_name]
@@ -7611,6 +7633,10 @@ _start:
     lea rdi, [cu_func_softmax_backward_long_register]
     mov rsi, [cu_module]
     lea rdx, [softmax_backward_long_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_register]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_register_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_softmax_backward_mask_long_register]
     mov rsi, [cu_module]
