@@ -20,7 +20,19 @@
     PUSH_ARG 48, %7
     PUSH_ARG 40, %6
     PUSH_ARG 32, %5
-%if %1 = 64 && %2 = 64 && %5 = %6 && %6 = %7 && (%5 % 32) = 0
+%if %5 >= 256 && %7 >= 256 && (%5 % 32) = 0 && (%6 % 128) = 0 && (%7 % 64) = 0
+    SET_PTR_ARG 16, 88
+    LAUNCH f_matmul_split4, (%7 / 64), ((%5 / 32) * 4), 16, 8, 40
+    SET_PTR_ARG 0, 88
+    SET_PTR_ARG 8, %3
+    SET_PTR_ARG 16, %4
+    PUSH_ARG 24, (%5 * %7)
+    mov eax, %8
+    PUSH_ARG 32, rax
+    mov eax, %9
+    PUSH_ARG 40, rax
+    LAUNCH f_polynomial_reduce4, (((%5 * %7) + 255) / 256), 1, 256, 1, 24
+%elif %1 = 64 && %2 = 64 && %5 = %6 && %6 = %7 && (%5 % 32) = 0
     ; Only the Gram-square polynomial input is guaranteed symmetric.
     PUSH_ARG 72, 1
     LAUNCH f_matmul_async32, (%7 / 32), (%5 / 32), 16, 8, 48
@@ -65,7 +77,7 @@
     LAUNCH f_gram, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), (((%8 * %7 + (1 - %8) * %6) + 31) / 32), 16, 8, 24
 %endif
 
-%if (%8 * %7 + (1 - %8) * %6) >= 128 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0
+%if (%8 * %7 + (1 - %8) * %6) >= 192 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0
     ; The Gram is symmetric, so G*G equals the existing split-K G*transpose(G).
     ; Reuse the four-part scratch after the first Gram has been reduced.
     SET_PTR_ARG 0, 64
