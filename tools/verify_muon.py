@@ -1,9 +1,14 @@
+"""Independent Muon references for tall, wide and square update checks."""
+
+import argparse
 from pathlib import Path
 
 import numpy as np
 
 
 ROOT = Path("tests/muon_training_step")
+SHAPES = {"tall": (5, 3), "wide": (3, 5), "square": (4, 4)}
+SEED = 20260620
 COEFFS = [
     (8.156554524902461, -22.48329292557795, 15.878769915207462),
     (4.042929935166739, -2.808917465908714, 0.5000178451051316),
@@ -17,8 +22,8 @@ LR = np.float32(0.02)
 WEIGHT_DECAY = np.float32(0.04)
 
 
-def save(name, value):
-    np.asarray(value, dtype=np.float32).tofile(ROOT / name)
+def save(root, name, value):
+    np.asarray(value, dtype=np.float32).tofile(root / name)
 
 
 def reference(
@@ -62,7 +67,7 @@ def reference(
     return param_new, momentum_new, second_new, update
 
 
-def make_case(name, rows, cols, seed):
+def make_case(root, name, rows, cols, seed):
     rng = np.random.default_rng(seed)
     param = rng.normal(0, 0.3, (rows, cols)).astype(np.float32)
     grad = rng.normal(0, 0.2, (rows, cols)).astype(np.float32)
@@ -82,15 +87,55 @@ def make_case(name, rows, cols, seed):
         ("second_ref", second_ref),
         ("update_ref", update_ref),
     ):
-        save(f"{name}_{suffix}_f32.bin", value)
+        save(root, f"{name}_{suffix}_f32.bin", value)
+
+
+
+def prepare(root=ROOT):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    for offset, (name, shape) in enumerate(SHAPES.items()):
+        make_case(root, name, *shape, SEED + offset)
+    print("generated tall, wide, and square Muon training fixtures")
+
+
+def read_tensor(path, shape):
+    expected = int(np.prod(shape))
+    if path.stat().st_size != expected * 4:
+        raise SystemExit(f"{path}: expected {shape} ({expected * 4} bytes)")
+    values = np.fromfile(path, dtype=np.float32)
+    if not np.isfinite(values).all():
+        raise SystemExit(f"{path}: non-finite values")
+    return values
+
+
+def check_case(root, case, name, shape, atol=3e-6, rtol=3e-5):
+    gpu = read_tensor(root / f"{case}_{name}_gpu_f32.bin", shape)
+    ref = read_tensor(root / f"{case}_{name}_ref_f32.bin", shape)
+    if not np.allclose(gpu, ref, atol=atol, rtol=rtol):
+        index = int(np.argmax(np.abs(gpu - ref)))
+        raise SystemExit(
+            f"{case} {name} mismatch at {index}: gpu={gpu[index]} ref={ref[index]} "
+            f"max_abs={np.max(np.abs(gpu - ref))}"
+        )
+    print(f"{case} {name}: max_abs={np.max(np.abs(gpu - ref)):.3e}")
+
+
+def check(root=ROOT):
+    root = Path(root)
+    for case, matrix_shape in SHAPES.items():
+        factor_shape = (matrix_shape[0], 1) if matrix_shape[0] >= matrix_shape[1] else (1, matrix_shape[1])
+        for name in ("param", "momentum", "second", "update"):
+            check_case(root, case, name, factor_shape if name == "second" else matrix_shape)
+    print("Muon tall/wide/square training step checks passed")
 
 
 def main():
-    ROOT.mkdir(parents=True, exist_ok=True)
-    make_case("tall", 5, 3, 20260620)
-    make_case("wide", 3, 5, 20260621)
-    make_case("square", 4, 4, 20260622)
-    print("generated tall, wide, and square Muon training fixtures")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("prepare", "check"))
+    parser.add_argument("--output-dir", type=Path, default=ROOT)
+    args = parser.parse_args()
+    {"prepare": prepare, "check": check}[args.command](args.output_dir)
 
 
 if __name__ == "__main__":
