@@ -163,8 +163,10 @@ extern print_uint
 %define DEC_LAYER_WEIGHT_STRIDE (12 * DEC_SQ_BYTES + 4096)
 %define DEC_KV_LAYER_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_HIDDEN_DIM * 4)
 %define DEC_ROW_BYTES (D24_HIDDEN_DIM * 4)
-%define DEC_ROWS_X0 0
-%define DEC_ROWS_CUR (1 * DEC_ROW_BYTES)
+%define DEC_ROWS_INPUT_BATCH (23 * DEC_ROW_BYTES)
+%define DEC_INPUT_BYTES ((2 + D24_LAYER_COUNT) * DEC_ROW_BYTES)
+%define DEC_ROWS_X0 DEC_ROWS_INPUT_BATCH
+%define DEC_ROWS_CUR (DEC_ROWS_INPUT_BATCH + DEC_ROW_BYTES)
 %define DEC_ROWS_LN1 (2 * DEC_ROW_BYTES)
 %define DEC_ROWS_Q (3 * DEC_ROW_BYTES)
 %define DEC_ROWS_K (4 * DEC_ROW_BYTES)
@@ -179,7 +181,8 @@ extern print_uint
 %define DEC_ROWS_FC (13 * DEC_ROW_BYTES)
 %define DEC_ROWS_ACT (17 * DEC_ROW_BYTES)
 %define DEC_ROWS_ABF16 (21 * DEC_ROW_BYTES)
-%define DEC_ROWS_TOTAL (23 * DEC_ROW_BYTES)
+%define DEC_ROWS_VE_BATCH (DEC_ROWS_INPUT_BATCH + 2 * DEC_ROW_BYTES)
+%define DEC_ROWS_TOTAL (DEC_ROWS_INPUT_BATCH + DEC_INPUT_BYTES)
 %define DEC_DIM_MM_BLOCKS ((D24_HIDDEN_DIM + 15) / 16)
 %define DEC_MLP_MM_BLOCKS ((4 * D24_HIDDEN_DIM + 15) / 16)
 %define DEC_VOCAB_MM_BLOCKS ((LM_HEAD_BOUND_VOCAB + 15) / 16)
@@ -2047,7 +2050,8 @@ section .bss
     dec_ve_row_off resq 1
     d_dec_resid_lambda resq 1
     d_dec_x0_lambda resq 1
-    dec_host_row resd D24_HIDDEN_DIM
+    ; All token-dependent decode inputs share one host-to-device transfer.
+    dec_host_inputs resb DEC_INPUT_BYTES
     gen_max_new resq 1
     gen_argmax_vocab resq 1
     gen_count resq 1
@@ -19787,11 +19791,11 @@ dec_rmsnorm_row:
     DEC_LAUNCH_TAIL
     ret
 
-; single-token value-embedding gather: r12 = layer idx. with the VE manifest
+; Stage one token-dependent VE row on the host: r12 = layer idx. With the VE manifest
 ; active the token's table row is read by id; otherwise the layer's default
 ; stream fixture is indexed by absolute position, matching the full-width
 ; forward's per-row semantics
-dec_gather_ve_row:
+dec_stage_ve_row:
     push rbx
     push r13
     push r14
@@ -19802,10 +19806,13 @@ dec_gather_ve_row:
     mov rax, [dec_pos]
     imul rax, DEC_ROW_BYTES
     add rsi, rax
-    mov rdi, [d_dec_rows]
-    add rdi, DEC_ROWS_VE
-    mov rdx, DEC_ROW_BYTES
-    call cuda_memcpy_htod
+    mov rax, r12
+    imul rax, DEC_ROW_BYTES
+    lea rdi, [dec_host_inputs + 2 * DEC_ROW_BYTES]
+    add rdi, rax
+    mov ecx, DEC_ROW_BYTES
+    cld
+    rep movsb
     jmp .gathered
 .table_gather:
     xor rbx, rbx
@@ -19830,16 +19837,14 @@ dec_gather_ve_row:
     shl rax, 2
     mov rcx, rax
     mov rdi, [ve_table_fd]
-    lea rsi, [dec_host_row]
+    mov rax, r12
+    imul rax, DEC_ROW_BYTES
+    lea rsi, [dec_host_inputs + 2 * DEC_ROW_BYTES]
+    add rsi, rax
     mov rdx, DEC_ROW_BYTES
     call sys_pread
     cmp rax, DEC_ROW_BYTES
     jne fail
-    mov rdi, [d_dec_rows]
-    add rdi, DEC_ROWS_VE
-    lea rsi, [dec_host_row]
-    mov rdx, DEC_ROW_BYTES
-    call cuda_memcpy_htod
 .gathered:
     pop r15
     pop r14
@@ -19856,19 +19861,37 @@ dec_forward_token:
     push r13
     push r14
     push r15
-    ; x0 and current rows come straight from the host wte image
+    ; Stage both WTE rows and every VE input before launching this token's
+    ; layers. A single upload orders them after the previous token without
+    ; forcing another host synchronization between the GPU layers.
     mov rax, [dec_token]
     imul rax, DEC_ROW_BYTES
     add rax, [wte_active_seed_ptr]
     mov r15, rax
-    mov rdi, [d_dec_rows]
+    lea rdi, [dec_host_inputs]
     mov rsi, r15
-    mov rdx, DEC_ROW_BYTES
-    call cuda_memcpy_htod
-    mov rdi, [d_dec_rows]
-    add rdi, DEC_ROWS_CUR
+    mov ecx, DEC_ROW_BYTES
+    cld
+    rep movsb
+    lea rdi, [dec_host_inputs + DEC_ROW_BYTES]
     mov rsi, r15
-    mov rdx, DEC_ROW_BYTES
+    mov ecx, DEC_ROW_BYTES
+    rep movsb
+    xor r12d, r12d
+.stage_inputs:
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
+    je .next_input
+    call dec_stage_ve_row
+.next_input:
+    inc r12
+    cmp r12, D24_LAYER_COUNT
+    jb .stage_inputs
+    mov rdi, [d_dec_rows]
+    add rdi, DEC_ROWS_INPUT_BATCH
+    lea rsi, [dec_host_inputs]
+    mov rdx, DEC_INPUT_BYTES
     call cuda_memcpy_htod
     mov rax, [dec_pos]
     inc rax
@@ -19938,14 +19961,15 @@ dec_forward_token:
     ; value-embedding gate mix
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
     je .ve_done
-    call dec_gather_ve_row
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_LN1
     mov [dec_ptr_a], rax
     lea rax, [r14 + DEC_STAGE6_OFF]
     mov [dec_ptr_b], rax
-    mov rax, [d_dec_rows]
-    add rax, DEC_ROWS_VE
+    mov rax, r12
+    imul rax, DEC_ROW_BYTES
+    add rax, DEC_ROWS_VE_BATCH
+    add rax, [d_dec_rows]
     mov [dec_ptr_c], rax
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_V
@@ -20134,6 +20158,7 @@ dec_forward_token:
     add rax, DEC_ROWS_RES2
     mov [dec_ptr_a], rax
     mov rax, [d_dec_rows]
+    add rax, DEC_ROWS_X0
     mov [dec_ptr_b], rax
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_CUR
