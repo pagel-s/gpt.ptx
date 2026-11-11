@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from gen_benchmark_schedule import (
+from reference_schedule import (
     ACTIVATION_KIND,
     ACTIVATION_SCOPE,
     ACTIVATION_WORKSPACE_PLAN_FIELDS,
