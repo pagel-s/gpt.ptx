@@ -71,6 +71,10 @@ depth=$(field depth)
 dim=$(field model_dim)
 vocab=$(field vocab_size)
 padded_vocab=$(field padded_vocab_size)
+(( vocab == padded_vocab )) || {
+  echo "native token-indexed training currently requires an unpadded vocabulary; use a native_byte_* profile" >&2
+  exit 2
+}
 rows=$(plan_field layer_forward_plan token_rows)
 forward_rows=$(awk '/^[0-9]+:/ {n++} END {print n+0}' "${schedule}_forward_residency_plan_fields.txt")
 train_rows=$(awk '/^[0-9]+:/ {sub(/^[0-9]+: /, ""); split($0,v,","); if(v[1]==0) n++} END {print n+0}' "${schedule}_microbatch_plan_fields.txt")
