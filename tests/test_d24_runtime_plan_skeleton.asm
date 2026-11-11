@@ -19807,6 +19807,20 @@ kloop_reenter:
 %define KLOOP_ADAMW_DIM0 10
 %define KLOOP_ADAMW_DIM1 11
 kloop_gather_value_embedding_rows:
+    ; Every layer gathers the same immutable window. Upload its indices once
+    ; so later gathers can queue without an intervening host transfer.
+    cmp qword [d_gather_idx], 0
+    jne .indices_ready
+    lea rdi, [d_gather_idx]
+    mov rsi, D24_BOUNDED_TOKEN_ROWS * 4
+    call cuda_mem_alloc
+    cmp qword [d_gather_idx], 0
+    je fail
+.indices_ready:
+    mov rdi, [d_gather_idx]
+    lea rsi, [gen_window_buf]
+    mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
+    call cuda_memcpy_htod
     mov qword [kloop_ve_row], 0
 .row:
     mov rax, [kloop_ve_row]
@@ -19882,19 +19896,6 @@ kloop_gather_value_embedding_rows:
     mov rax, [d_gather_scratch]
     mov [kloop_gather_dst], rax
 .gather_dst_ready:
-    cmp qword [d_gather_idx], 0
-    jne .gather_bufs_ready
-    lea rdi, [d_gather_idx]
-    mov rsi, D24_BOUNDED_TOKEN_ROWS * 4
-    call cuda_mem_alloc
-    cmp qword [d_gather_idx], 0
-    je fail
-.gather_bufs_ready:
-    mov rdi, [d_gather_idx]
-    lea rsi, [gen_window_buf]
-    mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
-    call cuda_memcpy_htod
-
     mov rax, [kloop_ve_row]
     imul rax, KLOOP_ADAMW_ROW_BYTES
     lea r10, [kloop_adamw_plan_in + rax]
@@ -19937,6 +19938,15 @@ kloop_gather_value_embedding_rows:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+    ; Race forwards and backward recomputation consume the resident seed
+    ; table directly. Host mirrors are needed only by diagnostic dumps or the
+    ; scratch fallback; checkpoint generation reloads the optimizer image.
+    cmp qword [d_value_stream_seed_table], 0
+    jne .next
+%endif
+%endif
     ; one contiguous dtoh: token_rows x dim floats == layer3_value_stream_seed_in_size
     mov rax, [kloop_ve_row]
     imul rax, KLOOP_ADAMW_ROW_BYTES
