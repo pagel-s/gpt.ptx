@@ -82,12 +82,12 @@
     SET_PTR_ARG 8, 48
     PUSH_ARG 24, %2
     PUSH_ARG 16, %1
-    LAUNCH f_row_square, %1, 1, 1, 1, 16
+    LAUNCH f_row_square, ((%1 + 3) / 4), 1, 128, 1, 16
     SET_PTR_ARG 0, 48
     SET_PTR_ARG 8, 56
     PUSH_ARG 24, %1
     PUSH_ARG 16, 1
-    LAUNCH f_reduce, 1, 1, 1, 1, 16
+    LAUNCH f_reduce, 1, 1, 32, 1, 16
     SET_PTR_ARG 0, 32
     SET_PTR_ARG 8, 56
     SET_PTR_ARG 16, 32
@@ -105,12 +105,17 @@
     PUSH_ARG 32, %4
     PUSH_ARG 24, %2
     PUSH_ARG 16, %1
-    LAUNCH f_variance, (%4 * %1 + (1 - %4) * %2), 1, 1, 1, 24
+%if %4 = 1
+    LAUNCH f_variance_row, ((%1 + 3) / 4), 1, 128, 1, 24
+%else
+    ; Each lane owns a column: accesses across lanes are contiguous.
+    LAUNCH f_variance, ((%2 + 63) / 64), 1, 64, 1, 24
+%endif
     SET_PTR_ARG 0, 96
     SET_PTR_ARG 8, 112
     PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
     PUSH_ARG 16, 1
-    LAUNCH f_reduce, 1, 1, 1, 1, 16
+    LAUNCH f_reduce, 1, 1, 32, 1, 16
     SET_PTR_ARG 0, 96
     SET_PTR_ARG 8, 24
     SET_PTR_ARG 16, 104
@@ -123,7 +128,7 @@
     SET_PTR_ARG 8, 120
     PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
     PUSH_ARG 16, 1
-    LAUNCH f_reduce, 1, 1, 1, 1, 16
+    LAUNCH f_reduce, 1, 1, 32, 1, 16
     SET_PTR_ARG 0, 40
     SET_PTR_ARG 8, 24
     SET_PTR_ARG 16, 112

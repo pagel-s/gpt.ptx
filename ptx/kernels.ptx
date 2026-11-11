@@ -122,6 +122,173 @@ $L_muon_row_sq_ret:
     ret;
 }
 
+// Cooperative F32 row-square reductions: four warps own four independent rows.
+// Grid ceil(R/4), block 128. All lanes participate in every shuffle.
+.visible .entry muon_row_square_warp_f32(
+    .param .u64 X,
+    .param .u64 row_sums,
+    .param .u32 R,
+    .param .u32 C
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [row_sums];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    mov.u32 %r3, %tid.x;
+    and.b32 %r4, %r3, 31;
+    shr.u32 %r5, %r3, 5;
+    mov.u32 %r6, %ctaid.x;
+    mad.lo.u32 %r6, %r6, 4, %r5;
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra $L_muon_row_warp_ret;
+    mov.u32 %r7, %r4;
+    mov.f32 %f1, 0f00000000;
+$L_muon_row_warp_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_muon_row_warp_reduce;
+    mad.lo.u32 %r8, %r6, %r2, %r7;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    fma.rn.f32 %f1, %f2, %f2, %f1;
+    add.u32 %r7, %r7, 32;
+    bra $L_muon_row_warp_loop;
+$L_muon_row_warp_reduce:
+    shfl.sync.bfly.b32 %f2, %f1, 16, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 8, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 4, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 2, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 1, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    setp.ne.u32 %p3, %r4, 0;
+    @%p3 bra $L_muon_row_warp_ret;
+    mul.wide.u32 %rd5, %r6, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+$L_muon_row_warp_ret:
+    ret;
+}
+
+// Cooperative F32 row-square reductions: four warps own four independent rows.
+// Grid ceil(R/4), block 128. All lanes participate in every shuffle.
+.visible .entry muon_factored_variance_row_f32(
+    .param .u64 X,
+    .param .u64 row_sums,
+    .param .u32 R,
+    .param .u32 C,
+    .param .u32 tall
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [row_sums];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    mov.u32 %r3, %tid.x;
+    and.b32 %r4, %r3, 31;
+    shr.u32 %r5, %r3, 5;
+    mov.u32 %r6, %ctaid.x;
+    mad.lo.u32 %r6, %r6, 4, %r5;
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra $L_muon_var_row_ret;
+    mov.u32 %r7, %r4;
+    mov.f32 %f1, 0f00000000;
+$L_muon_var_row_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_muon_var_row_reduce;
+    mad.lo.u32 %r8, %r6, %r2, %r7;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    fma.rn.f32 %f1, %f2, %f2, %f1;
+    add.u32 %r7, %r7, 32;
+    bra $L_muon_var_row_loop;
+$L_muon_var_row_reduce:
+    shfl.sync.bfly.b32 %f2, %f1, 16, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 8, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 4, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 2, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 1, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    setp.ne.u32 %p3, %r4, 0;
+    @%p3 bra $L_muon_var_row_ret;
+    mul.wide.u32 %rd5, %r6, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    cvt.rn.f32.u32 %f2, %r2;
+    div.full.f32 %f3, %f1, %f2;
+    st.global.f32 [%rd6], %f3;
+$L_muon_var_row_ret:
+    ret;
+}
+
+// F32 sum of the optimizer's row/factor statistics. One warp per output row.
+.visible .entry muon_reduce_sum_warp_f32(
+    .param .u64 X,
+    .param .u64 sums,
+    .param .u32 R,
+    .param .u32 C
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [sums];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    mov.u32 %r3, %tid.x;
+    mov.u32 %r4, %ctaid.x;
+    setp.ge.u32 %p1, %r4, %r1;
+    @%p1 bra $L_muon_reduce_warp_ret;
+    mov.u32 %r5, %r3;
+    mov.f32 %f1, 0f00000000;
+$L_muon_reduce_warp_loop:
+    setp.ge.u32 %p2, %r5, %r2;
+    @%p2 bra $L_muon_reduce_warp_reduce;
+    mad.lo.u32 %r6, %r4, %r2, %r5;
+    mul.wide.u32 %rd3, %r6, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r5, %r5, 32;
+    bra $L_muon_reduce_warp_loop;
+$L_muon_reduce_warp_reduce:
+    shfl.sync.bfly.b32 %f2, %f1, 16, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 8, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 4, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 2, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 1, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    setp.ne.u32 %p3, %r3, 0;
+    @%p3 bra $L_muon_reduce_warp_ret;
+    mul.wide.u32 %rd5, %r4, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+$L_muon_reduce_warp_ret:
+    ret;
+}
+
 // 29b. X = G / (sqrt(sum_squares) * 1.01 + 1e-6).
 .visible .entry muon_normalize_f32(
     .param .u64 G,

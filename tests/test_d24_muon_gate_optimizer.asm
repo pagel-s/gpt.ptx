@@ -110,8 +110,8 @@ section .data
     db 0
 
     momentum_name db "muon_momentum_nesterov_f32", 0
-    row_square_name db "muon_row_square_sum_f32", 0
-    reduce_name db "reduce_sum", 0
+    row_square_name db "muon_row_square_warp_f32", 0
+    reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
     gram_name db "matmul_transb_tiled64", 0
     gram_tall_name db "matmul_transb_backward_b_tiled64", 0
@@ -119,6 +119,7 @@ section .data
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
+    variance_row_name db "muon_factored_variance_row_f32", 0
     variance_update_name db "muon_variance_update_f32", 0
     apply_variance_name db "muon_apply_variance_f32", 0
     cautious_name db "muon_cautious_update_f32", 0
@@ -163,6 +164,7 @@ section .bss
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
+    f_variance_row resq 1
     f_variance_update resq 1
     f_apply_variance resq 1
     f_cautious resq 1
@@ -461,6 +463,7 @@ _start:
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name
+    GET_FUNC f_variance_row, variance_row_name
     GET_FUNC f_variance_update, variance_update_name
     GET_FUNC f_apply_variance, apply_variance_name
     GET_FUNC f_cautious, cautious_name
