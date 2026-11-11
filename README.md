@@ -86,8 +86,8 @@ RTX 4080, F32, batch 1, context 128 bytes. Five configurations span 0.92M to
 51.64M parameters. Timings cover forward, backward and both optimizer updates;
 data preparation, setup, compilation and final checkpoint writes are excluded.
 
-Fourteen optimization agents reduced assembly/PTX step time by **3.4–6.8×**,
-from 10.97–335.63 ms to 3.25–49.11 ms. The dated curves preserve each measured
+Seventeen optimization agents reduced assembly/PTX step time by **3.5–7.0×**,
+from 10.97–335.63 ms to 3.13–47.69 ms. The dated curves preserve each measured
 milestone:
 
 ![Training performance improvement over time](docs/training-progress.svg)

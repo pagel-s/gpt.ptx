@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | After five agents ms | After fourteen agents ms | Latest speedup |
+| Layers × width | Parameters | Original ms | After five agents ms | After seventeen agents ms | Latest speedup |
 |---|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.25 | 3.37× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.67 | 4.03× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 9.39 | 4.93× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 24.65 | 5.55× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 49.11 | 6.83× |
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.13 | 3.51× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.44 | 4.20× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.94 | 5.17× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 24.04 | 5.69× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 47.69 | 7.04× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -61,6 +61,15 @@ and another 96 at context 37 on the attention patch. Split-product checks over
 41 steps retained identical final loss records; maximum per-tensor relative L2
 state difference was `1.44e-5` against the earlier control. The split changes
 F32 summation grouping.
+
+The seventeen-agent milestone is `af597e3`. Resident gradient reduction and
+exact power-of-two averaging reduce host work; K16 asynchronous product staging
+and cache policy reduce Muon shared-memory costs. Compact symmetric Gram grids
+launch only the required triangle, with measured tile selection. The combined
+revision passed all five numerical gates, all 32 CPU tests and all three
+production workflows. The selected changes separately passed byte-exact
+41-step parameter and optimizer-state comparisons. All historical curves use
+batch one and context 128; batch-size and sequence-length sweeps are separate.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and
