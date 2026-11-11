@@ -3153,7 +3153,7 @@ extern adamw_packed_parameter_offset
     mov [%1], rax
 %endmacro
 
-%macro WRITE_OUTPUT 3
+%macro WRITE_OUTPUT 3-4 fail
     cmp qword [suppress_output], 0
     jne %%done
     cmp byte [accum_replay], 0
@@ -3165,7 +3165,7 @@ extern adamw_packed_parameter_offset
     mov rdx, 420
     call sys_open
     cmp rax, 0
-    jl fail
+    jl %4
     mov [fd], rax
 
     mov rdi, [fd]
@@ -3173,7 +3173,7 @@ extern adamw_packed_parameter_offset
     mov rdx, %3
     call sys_write
     cmp rax, %3
-    jne fail
+    jne %4
 
     mov rdi, [fd]
     call sys_close
@@ -18338,7 +18338,9 @@ generation_cleanup:
 
 fail:
     mov qword [suppress_output], 0
-    WRITE_OUTPUT summary_file, summary_buf, SUMMARY_BYTES
+    ; The summary is best effort: an unwritable output must not re-enter fail.
+    WRITE_OUTPUT summary_file, summary_buf, SUMMARY_BYTES, .report
+.report:
     mov rdi, msg_fail
     mov rsi, msg_fail_len
     call sys_print
