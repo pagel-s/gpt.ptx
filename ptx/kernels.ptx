@@ -46947,3 +46947,70 @@ $L_mgsa32_store:
 $L_mgsa32_ret:
     ret;
 }
+
+// Eight row partitions cooperate on 32 adjacent variance columns. Each warp
+// reads a contiguous row, then a fixed F32 shared tree combines the partitions.
+.visible .entry muon_factored_variance_columns_f32(
+    .param .u64 X, .param .u64 v_mean,
+    .param .u32 M, .param .u32 N, .param .u32 tall
+)
+{
+    .reg .pred %p<5>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<5>;
+    .shared .align 16 .b8 mvc_sums[1024];
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [v_mean];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [N];
+    mov.u32 %r3, %tid.x;
+    mov.u32 %r4, %tid.y;
+    mov.u32 %r5, %ctaid.x;
+    mad.lo.u32 %r5, %r5, 32, %r3;
+    setp.lt.u32 %p1, %r5, %r2;
+    mov.u32 %r6, %r4;
+    mov.f32 %f1, 0f00000000;
+$L_mvc_sum:
+    setp.ge.u32 %p2, %r6, %r1;
+    @%p2 bra $L_mvc_reduce;
+    mad.lo.u32 %r7, %r6, %r2, %r5;
+    mul.wide.u32 %rd3, %r7, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    mov.f32 %f2, 0f00000000;
+    @%p1 ld.global.f32 %f2, [%rd4];
+    fma.rn.f32 %f1, %f2, %f2, %f1;
+    add.u32 %r6, %r6, 8;
+    bra $L_mvc_sum;
+$L_mvc_reduce:
+    mad.lo.u32 %r8, %r4, 32, %r3;
+    shl.b32 %r8, %r8, 2;
+    mov.u32 %r9, mvc_sums;
+    add.u32 %r8, %r9, %r8;
+    st.shared.f32 [%r8], %f1;
+    bar.sync 0;
+    mov.u32 %r10, 4;
+$L_mvc_tree:
+    setp.lt.u32 %p2, %r4, %r10;
+    @!%p2 bra $L_mvc_tree_sync;
+    shl.b32 %r11, %r10, 7;
+    add.u32 %r11, %r8, %r11;
+    ld.shared.f32 %f2, [%r11];
+    add.rn.f32 %f1, %f1, %f2;
+    st.shared.f32 [%r8], %f1;
+$L_mvc_tree_sync:
+    bar.sync 0;
+    shr.u32 %r10, %r10, 1;
+    setp.ne.u32 %p3, %r10, 0;
+    @%p3 bra $L_mvc_tree;
+    setp.eq.u32 %p3, %r4, 0;
+    and.pred %p3, %p3, %p1;
+    @!%p3 bra $L_mvc_ret;
+    cvt.rn.f32.u32 %f3, %r1;
+    div.full.f32 %f4, %f1, %f3;
+    mul.wide.u32 %rd5, %r5, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f4;
+$L_mvc_ret:
+    ret;
+}
