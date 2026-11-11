@@ -1192,6 +1192,40 @@ class ScheduleConfig:
 
 
 SCHEDULE_CASES = [
+    # Complete byte-vocabulary models for native corpus / generation workflows.
+    # Every context row is trained; these are not the two-row diagnostic probes.
+    ScheduleConfig(
+        name="native_byte_small",
+        depth=4,
+        aspect_ratio=32,
+        head_dim=64,
+        seq_len=32,
+        vocab_size=256,
+        device_batch_size=1,
+        world_size=1,
+        total_batch_size=32,
+        eval_tokens=64,
+        target_param_data_ratio=2.0,
+        bounded_token_rows=32,
+        real_gradient_contributions=True,
+        eval_windows=2,
+    ),
+    ScheduleConfig(
+        name="native_byte_medium",
+        depth=6,
+        aspect_ratio=32,
+        head_dim=64,
+        seq_len=64,
+        vocab_size=256,
+        device_batch_size=1,
+        world_size=1,
+        total_batch_size=64,
+        eval_tokens=128,
+        target_param_data_ratio=2.0,
+        bounded_token_rows=64,
+        real_gradient_contributions=True,
+        eval_windows=2,
+    ),
     ScheduleConfig(
         name="tiny",
         depth=4,
@@ -1382,6 +1416,14 @@ def schedule_config_by_name(name):
             return apply_env_overrides(config)
     known = ", ".join(config.name for config in SCHEDULE_CASES)
     raise KeyError(f"unknown schedule profile {name!r}; known profiles: {known}")
+
+
+def selected_schedule_cases():
+    """Build just the requested model, avoiding unrelated large fixture output."""
+    name = os.environ.get("BENCHMARK_PREFIX", "").strip()
+    if name:
+        return [schedule_config_by_name(name)]
+    return [apply_env_overrides(config) for config in SCHEDULE_CASES]
 
 
 def save(path, array):
@@ -5256,8 +5298,7 @@ def main():
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         (OUT_DIR / "runtime_policy_checked_i64.bin").unlink(missing_ok=True)
         (OUT_DIR / "optimizer_schedule_checked_i64.bin").unlink(missing_ok=True)
-        for config in SCHEDULE_CASES:
-            config = apply_env_overrides(config)
+        for config in selected_schedule_cases():
             i64, f64 = write_case(config)
             print(
                 f"{config.name}: depth={i64['depth']} dim={i64['model_dim']} "

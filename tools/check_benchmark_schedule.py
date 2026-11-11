@@ -55,7 +55,7 @@ from gen_benchmark_schedule import (
     RUNTIME_POLICY_FIELDS,
     RUNTIME_POLICY_TIERS,
     ROTARY_QK_FIELDS,
-    SCHEDULE_CASES,
+    selected_schedule_cases,
     TOPOLOGY_META_FIELDS,
     TOPOLOGY_ROW_FIELDS,
     VALUE_EMBED_STREAM_FIELDS,
@@ -124,7 +124,7 @@ from gen_benchmark_schedule import (
 ROOT = Path("tests/benchmark_schedule")
 
 
-CASES = SCHEDULE_CASES
+CASES = selected_schedule_cases()
 
 
 def read_i64(path):
