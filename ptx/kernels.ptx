@@ -3764,6 +3764,10 @@ $L_ln_ret:
     .reg .f32 %f<32>;
     .shared .align 4 .b8 sm_smem[1024];
 
+    .reg .pred %sp<5>;
+    .reg .b32 %sr<6>;
+    .reg .b64 %sd<4>;
+    .reg .f32 %sf<12>;
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [C_out];
     ld.param.u32 %r1, [R];
@@ -3781,6 +3785,136 @@ $L_ln_ret:
     add.s64 %rd1, %rd1, %rd3; 
     add.s64 %rd2, %rd2, %rd3; 
 
+    // A warp owns short rows. Keep its four striped values in registers
+    // through the unchanged local order and descending butterfly reductions.
+    setp.ne.u32 %sp1, %r4, 32;
+    setp.gt.u32 %sp2, %r2, 128;
+    or.pred %sp1, %sp1, %sp2;
+    @%sp1 bra $L_sm_register_fallback;
+    mov.f32 %sf5, 0fff800000;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf1, 0fff800000;
+    @%sp1 ld.global.f32 %sf1, [%sd2];
+    max.f32 %sf5, %sf5, %sf1;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf2, 0fff800000;
+    @%sp1 ld.global.f32 %sf2, [%sd2];
+    max.f32 %sf5, %sf5, %sf2;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf3, 0fff800000;
+    @%sp1 ld.global.f32 %sf3, [%sd2];
+    max.f32 %sf5, %sf5, %sf3;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd1, %sd1;
+    mov.f32 %sf4, 0fff800000;
+    @%sp1 ld.global.f32 %sf4, [%sd2];
+    max.f32 %sf5, %sf5, %sf4;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 16, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 8, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 4, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 2, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.b32 %sr2, %sf5;
+    shfl.sync.bfly.b32 %sr3, %sr2, 1, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    max.f32 %sf5, %sf5, %sf6;
+    mov.f32 %sf7, 0f00000000;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf1, %sf1, %sf5;
+    @%sp1 mul.f32 %sf1, %sf1, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf1, %sf1;
+    @%sp1 add.f32 %sf7, %sf7, %sf1;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf2, %sf2, %sf5;
+    @%sp1 mul.f32 %sf2, %sf2, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf2, %sf2;
+    @%sp1 add.f32 %sf7, %sf7, %sf2;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf3, %sf3, %sf5;
+    @%sp1 mul.f32 %sf3, %sf3, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf3, %sf3;
+    @%sp1 add.f32 %sf7, %sf7, %sf3;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    @%sp1 sub.f32 %sf4, %sf4, %sf5;
+    @%sp1 mul.f32 %sf4, %sf4, 0f3fb8aa3b;
+    @%sp1 ex2.approx.f32 %sf4, %sf4;
+    @%sp1 add.f32 %sf7, %sf7, %sf4;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 16, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 8, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 4, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 2, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.bfly.b32 %sr3, %sr2, 1, 31, 0xffffffff;
+    mov.b32 %sf6, %sr3;
+    add.f32 %sf7, %sf7, %sf6;
+    mov.b32 %sr2, %sf7;
+    shfl.sync.idx.b32 %sr3, %sr2, 0, 31, 0xffffffff;
+    mov.b32 %sf7, %sr3;
+    rcp.rn.f32 %sf7, %sf7;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf1, %sf1, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf1;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf2, %sf2, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf2;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf3, %sf3, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf3;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd2, %sd1;
+    mul.f32 %sf4, %sf4, %sf7;
+    @%sp1 st.global.f32 [%sd2], %sf4;
+    ret;
+$L_sm_register_fallback:
     // find row max
     mov.f32 %f1, 0fff800000; // -inf
     mov.u32 %r7, %r5;
@@ -7047,6 +7181,10 @@ $L_lnwg_ret:
     .reg .f32 %f<16>;
     .shared .align 4 .b8 smb_smem[1024];
 
+    .reg .pred %sp<5>;
+    .reg .b32 %sr<6>;
+    .reg .b64 %sd<6>;
+    .reg .f32 %sf<16>;
     ld.param.u64 %rd1, [probs];
     ld.param.u64 %rd2, [d_probs];
     ld.param.u64 %rd3, [d_scores];
@@ -7065,6 +7203,106 @@ $L_lnwg_ret:
     add.s64 %rd6, %rd2, %rd4; // d_probs row
     add.s64 %rd7, %rd3, %rd4; // d_scores row
 
+    // Short rows retain probabilities and upstream gradients in registers.
+    // Preserve the original per-lane FMA sequence and lane-zero reduction tree.
+    setp.ne.u32 %sp1, %r4, 32;
+    setp.gt.u32 %sp2, %r2, 128;
+    or.pred %sp1, %sp1, %sp2;
+    @%sp1 bra $L_smb_register_fallback;
+    mov.f32 %sf9, 0f00000000;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf1, 0f00000000;
+    mov.f32 %sf5, 0f00000000;
+    @%sp1 ld.global.f32 %sf1, [%sd2];
+    @%sp1 ld.global.f32 %sf5, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf1, %sf5, %sf9;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf2, 0f00000000;
+    mov.f32 %sf6, 0f00000000;
+    @%sp1 ld.global.f32 %sf2, [%sd2];
+    @%sp1 ld.global.f32 %sf6, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf2, %sf6, %sf9;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf3, 0f00000000;
+    mov.f32 %sf7, 0f00000000;
+    @%sp1 ld.global.f32 %sf3, [%sd2];
+    @%sp1 ld.global.f32 %sf7, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf3, %sf7, %sf9;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf4, 0f00000000;
+    mov.f32 %sf8, 0f00000000;
+    @%sp1 ld.global.f32 %sf4, [%sd2];
+    @%sp1 ld.global.f32 %sf8, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf4, %sf8, %sf9;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 16, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 8, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 4, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 2, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 1, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.idx.b32 %sr3, %sr2, 0, 31, 0xffffffff;
+    mov.b32 %sf9, %sr3;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf5, %sf5, %sf9;
+    mul.f32 %sf5, %sf5, %sf1;
+    @%sp1 st.global.f32 [%sd2], %sf5;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf6, %sf6, %sf9;
+    mul.f32 %sf6, %sf6, %sf2;
+    @%sp1 st.global.f32 [%sd2], %sf6;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf7, %sf7, %sf9;
+    mul.f32 %sf7, %sf7, %sf3;
+    @%sp1 st.global.f32 [%sd2], %sf7;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf8, %sf8, %sf9;
+    mul.f32 %sf8, %sf8, %sf4;
+    @%sp1 st.global.f32 [%sd2], %sf8;
+    ret;
+$L_smb_register_fallback:
     mov.f32 %f1, 0f00000000; // dot
     mov.u32 %r7, %r5;
 $L_smb_dot_loop:
@@ -12262,9 +12500,13 @@ $L_asmq_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 ast_q[4096];       // [32 rows][32 k]
+    .shared .align 16 .b8 ast_q[4096];       // [32 rows][32 k]
     .shared .align 4 .b8 ast_k[4224];       // [32 k][33 cols] (pad kills bank conflicts)
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [Q];
     ld.param.u64 %rd2, [K];
     ld.param.u64 %rd3, [Scores];
@@ -12318,6 +12560,53 @@ $L_ast_kloop:
     sub.u32 %r18, %r3, %r17;
     min.u32 %r18, %r18, 32;         // kend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r18, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_ast_vector_fallback;
+    shr.u32 %vr2, %r8, 3;
+    and.b32 %vr3, %r8, 7;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r6, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    mad.lo.u32 %vr6, %vr2, 32, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, ast_q;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %r5, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    ld.global.v4.f32 {%vf1, %vf2, %vf3, %vf4}, [%vd2];
+    mad.lo.u32 %vr6, %vr3, 33, %vr2;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, ast_k;
+    add.u32 %vr6, %vr6, %vr7;
+    st.shared.f32 [%vr6 + 0], %vf1;
+    st.shared.f32 [%vr6 + 132], %vf2;
+    st.shared.f32 [%vr6 + 264], %vf3;
+    st.shared.f32 [%vr6 + 396], %vf4;
+$L_ast_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_ast_ldk_done;
+$L_ast_vector_fallback:
     mov.u32 %r19, %r8;
 $L_ast_ldq:
     setp.ge.u32 %p6, %r19, 1024;
@@ -14172,9 +14461,13 @@ $L_fl_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 avt_v[8192];       // [32 t][64 d]
-    .shared .align 4 .b8 avt_p[2048];       // [16 rows][32 t]
+    .shared .align 16 .b8 avt_v[8192];       // [32 t][64 d]
+    .shared .align 16 .b8 avt_p[2048];       // [16 rows][32 t]
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [Probs];
     ld.param.u64 %rd2, [V];
     ld.param.u64 %rd3, [Out];
@@ -14226,6 +14519,70 @@ $L_avt_chunk:
     sub.u32 %r19, %r1, %r18;
     min.u32 %r19, %r19, 32;         // ttend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r19, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 16;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 64;
+    setp.gt.u32 %vp2, %vr1, %r3;
+    or.pred %vp1, %vp1, %vp2;
+    and.b32 %vr1, %r1, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_avt_vector_fallback;
+    shr.u32 %vr2, %r8, 4;
+    and.b32 %vr3, %r8, 15;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %vr2, 0;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avt_v;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %vr2, 16;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avt_v;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    setp.ge.u32 %vp3, %r8, 128;
+    @%vp3 bra $L_avt_vector_staged;
+    shr.u32 %vr2, %r8, 3;
+    and.b32 %vr3, %r8, 7;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r6, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r1, %r17;
+    add.u32 %vr5, %vr5, %r18;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    mad.lo.u32 %vr6, %vr2, 32, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avt_p;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+$L_avt_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_avt_ldp_done;
+$L_avt_vector_fallback:
     mov.u32 %r20, %r8;
 $L_avt_ldv:
     setp.ge.u32 %p3, %r20, 2048;
@@ -16620,9 +16977,13 @@ $L_mtbbb_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 avbt_o[4096];      // [32 rows][32 d]
+    .shared .align 16 .b8 avbt_o[4096];      // [32 rows][32 d]
     .shared .align 4 .b8 avbt_v[4224];      // [32 d][33 cols]
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [d_out];
     ld.param.u64 %rd2, [V];
     ld.param.u64 %rd3, [d_probs];
@@ -16675,6 +17036,53 @@ $L_avbt_dloop:
     sub.u32 %r18, %r3, %r17;
     min.u32 %r18, %r18, 32;         // dend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r18, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_avbt_vector_fallback;
+    shr.u32 %vr2, %r8, 3;
+    and.b32 %vr3, %r8, 7;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r6, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    mad.lo.u32 %vr6, %vr2, 32, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avbt_o;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %r5, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    ld.global.v4.f32 {%vf1, %vf2, %vf3, %vf4}, [%vd2];
+    mad.lo.u32 %vr6, %vr3, 33, %vr2;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avbt_v;
+    add.u32 %vr6, %vr6, %vr7;
+    st.shared.f32 [%vr6 + 0], %vf1;
+    st.shared.f32 [%vr6 + 132], %vf2;
+    st.shared.f32 [%vr6 + 264], %vf3;
+    st.shared.f32 [%vr6 + 396], %vf4;
+$L_avbt_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_avbt_ldv_done;
+$L_avbt_vector_fallback:
     mov.u32 %r19, %r8;
 $L_avbt_ldo:
     setp.ge.u32 %p6, %r19, 1024;
@@ -17183,9 +17591,13 @@ $L_avbt_masked_tile:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 acr_x[8192];       // [32 rows][64 d]
+    .shared .align 16 .b8 acr_x[8192];       // [32 rows][64 d]
     .shared .align 4 .b8 acr_w[2112];       // [16 cols][33 rows] (pad)
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [W];
     ld.param.u64 %rd2, [X];
     ld.param.u64 %rd3, [Out];
@@ -17234,6 +17646,74 @@ $L_acr_rloop:
     sub.u32 %r19, %r1, %r18;
     min.u32 %r19, %r19, 32;         // rrend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r19, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 16;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 64;
+    setp.gt.u32 %vp2, %vr1, %r3;
+    or.pred %vp1, %vp1, %vp2;
+    and.b32 %vr1, %r1, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_acr_vector_fallback;
+    shr.u32 %vr2, %r8, 4;
+    and.b32 %vr3, %r8, 15;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %vr2, 0;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, acr_x;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %vr2, 16;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, acr_x;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    setp.ge.u32 %vp3, %r8, 128;
+    @%vp3 bra $L_acr_vector_staged;
+    shr.u32 %vr2, %r8, 2;
+    and.b32 %vr3, %r8, 3;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r18, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r1, %r17;
+    add.u32 %vr5, %vr5, %r6;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    ld.global.v4.f32 {%vf1, %vf2, %vf3, %vf4}, [%vd2];
+    mad.lo.u32 %vr6, %vr3, 33, %vr2;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, acr_w;
+    add.u32 %vr6, %vr6, %vr7;
+    st.shared.f32 [%vr6 + 0], %vf1;
+    st.shared.f32 [%vr6 + 132], %vf2;
+    st.shared.f32 [%vr6 + 264], %vf3;
+    st.shared.f32 [%vr6 + 396], %vf4;
+$L_acr_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_acr_ldw_done;
+$L_acr_vector_fallback:
     mov.u32 %r20, %r8;
 $L_acr_ldx:
     setp.ge.u32 %p3, %r20, 2048;
@@ -25746,6 +26226,10 @@ $L_rmsbr_ret:
     .reg .f32 %f<16>;
     .shared .align 4 .b8 smbm_smem[1024];
 
+    .reg .pred %sp<5>;
+    .reg .b32 %sr<6>;
+    .reg .b64 %sd<6>;
+    .reg .f32 %sf<16>;
     ld.param.u64 %rd1, [probs];
     ld.param.u64 %rd2, [d_probs];
     ld.param.u64 %rd3, [d_scores];
@@ -25767,6 +26251,130 @@ $L_rmsbr_ret:
     add.s64 %rd6, %rd2, %rd4; // d_probs row
     add.s64 %rd7, %rd3, %rd4; // d_scores row
 
+    // Short rows retain probabilities and upstream gradients in registers.
+    // Preserve the original per-lane FMA sequence and lane-zero reduction tree.
+    setp.ne.u32 %sp1, %r4, 32;
+    setp.gt.u32 %sp2, %r2, 128;
+    or.pred %sp1, %sp1, %sp2;
+    @%sp1 bra $L_smbm_register_fallback;
+    mov.f32 %sf9, 0f00000000;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf1, 0f00000000;
+    mov.f32 %sf5, 0f00000000;
+    @%sp1 ld.global.f32 %sf1, [%sd2];
+    @%sp1 ld.global.f32 %sf5, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf1, %sf5, %sf9;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf2, 0f00000000;
+    mov.f32 %sf6, 0f00000000;
+    @%sp1 ld.global.f32 %sf2, [%sd2];
+    @%sp1 ld.global.f32 %sf6, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf2, %sf6, %sf9;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf3, 0f00000000;
+    mov.f32 %sf7, 0f00000000;
+    @%sp1 ld.global.f32 %sf3, [%sd2];
+    @%sp1 ld.global.f32 %sf7, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf3, %sf7, %sf9;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd5, %sd1;
+    add.s64 %sd3, %rd6, %sd1;
+    mov.f32 %sf4, 0f00000000;
+    mov.f32 %sf8, 0f00000000;
+    @%sp1 ld.global.f32 %sf4, [%sd2];
+    @%sp1 ld.global.f32 %sf8, [%sd3];
+    @%sp1 fma.rn.f32 %sf9, %sf4, %sf8, %sf9;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 16, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 8, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 4, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 2, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.bfly.b32 %sr3, %sr2, 1, 31, 0xffffffff;
+    mov.b32 %sf10, %sr3;
+    add.f32 %sf9, %sf9, %sf10;
+    mov.b32 %sr2, %sf9;
+    shfl.sync.idx.b32 %sr3, %sr2, 0, 31, 0xffffffff;
+    mov.b32 %sf9, %sr3;
+    add.u32 %sr1, %r5, 0;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf5, %sf5, %sf9;
+    mul.f32 %sf5, %sf5, %sf1;
+    setp.gt.u32 %sp2, %sr1, %rmask1;
+    sub.u32 %sr4, %rmask1, %sr1;
+    setp.gt.u32 %sp3, %sr4, %rmask0;
+    or.pred %sp2, %sp2, %sp3;
+    @!%sp2 mul.f32 %sf5, %sf5, %fscale;
+    @%sp2 mov.f32 %sf5, 0f00000000;
+    @%sp1 st.global.f32 [%sd2], %sf5;
+    add.u32 %sr1, %r5, 32;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf6, %sf6, %sf9;
+    mul.f32 %sf6, %sf6, %sf2;
+    setp.gt.u32 %sp2, %sr1, %rmask1;
+    sub.u32 %sr4, %rmask1, %sr1;
+    setp.gt.u32 %sp3, %sr4, %rmask0;
+    or.pred %sp2, %sp2, %sp3;
+    @!%sp2 mul.f32 %sf6, %sf6, %fscale;
+    @%sp2 mov.f32 %sf6, 0f00000000;
+    @%sp1 st.global.f32 [%sd2], %sf6;
+    add.u32 %sr1, %r5, 64;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf7, %sf7, %sf9;
+    mul.f32 %sf7, %sf7, %sf3;
+    setp.gt.u32 %sp2, %sr1, %rmask1;
+    sub.u32 %sr4, %rmask1, %sr1;
+    setp.gt.u32 %sp3, %sr4, %rmask0;
+    or.pred %sp2, %sp2, %sp3;
+    @!%sp2 mul.f32 %sf7, %sf7, %fscale;
+    @%sp2 mov.f32 %sf7, 0f00000000;
+    @%sp1 st.global.f32 [%sd2], %sf7;
+    add.u32 %sr1, %r5, 96;
+    setp.lt.u32 %sp1, %sr1, %r2;
+    mul.wide.u32 %sd1, %sr1, 4;
+    add.s64 %sd2, %rd7, %sd1;
+    sub.f32 %sf8, %sf8, %sf9;
+    mul.f32 %sf8, %sf8, %sf4;
+    setp.gt.u32 %sp2, %sr1, %rmask1;
+    sub.u32 %sr4, %rmask1, %sr1;
+    setp.gt.u32 %sp3, %sr4, %rmask0;
+    or.pred %sp2, %sp2, %sp3;
+    @!%sp2 mul.f32 %sf8, %sf8, %fscale;
+    @%sp2 mov.f32 %sf8, 0f00000000;
+    @%sp1 st.global.f32 [%sd2], %sf8;
+    ret;
+$L_smbm_register_fallback:
     mov.f32 %f1, 0f00000000; // dot
     mov.u32 %r7, %r5;
 $L_smbm_dot_loop:
