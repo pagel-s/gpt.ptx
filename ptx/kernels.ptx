@@ -30336,9 +30336,151 @@ $L_btb64_store:
     ret;
 }
 
+// Fused momentum/Nesterov plus the unchanged four-warp row-square order.
+.visible .entry muon_momentum_row_square_warp_f32(
+    .param .u64 grad,
+    .param .u64 momentum_buffer,
+    .param .u64 X,
+    .param .u64 row_sums,
+    .param .u32 R,
+    .param .u32 C,
+    .param .f32 momentum
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<16>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [row_sums];
+    ld.param.u32 %r1, [R];
+    ld.param.u32 %r2, [C];
+    ld.param.u64 %rd9, [grad];
+    ld.param.u64 %rd10, [momentum_buffer];
+    ld.param.f32 %f3, [momentum];
+    sub.f32 %f4, 0f3f800000, %f3;
+    mov.u32 %r3, %tid.x;
+    and.b32 %r4, %r3, 31;
+    shr.u32 %r5, %r3, 5;
+    mov.u32 %r6, %ctaid.x;
+    mad.lo.u32 %r6, %r6, 4, %r5;
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra $L_muon_momentum_row_warp_ret;
+    mov.u32 %r7, %r4;
+    mov.f32 %f1, 0f00000000;
+$L_muon_momentum_row_warp_loop:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra $L_muon_momentum_row_warp_reduce;
+    mad.lo.u32 %r8, %r6, %r2, %r7;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd11, %rd9, %rd3;
+    add.s64 %rd12, %rd10, %rd3;
+    ld.global.f32 %f5, [%rd11];
+    ld.global.f32 %f6, [%rd12];
+    mul.f32 %f7, %f3, %f6;
+    fma.rn.f32 %f8, %f4, %f5, %f7;
+    mul.f32 %f9, %f4, %f5;
+    fma.rn.f32 %f2, %f3, %f8, %f9;
+    st.global.f32 [%rd12], %f8;
+    st.global.f32 [%rd4], %f2;
+    fma.rn.f32 %f1, %f2, %f2, %f1;
+    add.u32 %r7, %r7, 32;
+    bra $L_muon_momentum_row_warp_loop;
+$L_muon_momentum_row_warp_reduce:
+    shfl.sync.bfly.b32 %f2, %f1, 16, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 8, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 4, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 2, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    shfl.sync.bfly.b32 %f2, %f1, 1, 31, 0xffffffff;
+    add.f32 %f1, %f1, %f2;
+    setp.ne.u32 %p3, %r4, 0;
+    @%p3 bra $L_muon_momentum_row_warp_ret;
+    mul.wide.u32 %rd5, %r6, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+$L_muon_momentum_row_warp_ret:
+    ret;
+}
 
-
-
+// Fused variance scaling and cautious update; keep the scaled X output too.
+.visible .entry muon_apply_variance_cautious_f32(
+    .param .u64 X,
+    .param .u64 second_moment,
+    .param .u64 sum_v_mean,
+    .param .u64 sum_contributions,
+    .param .u32 M,
+    .param .u32 N,
+    .param .u32 tall,
+    .param .u32 reduced_size,
+    .param .u64 params,
+    .param .f32 lr,
+    .param .f32 weight_decay
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<32>;
+    ld.param.u64 %rd1, [X];
+    ld.param.u64 %rd2, [second_moment];
+    ld.param.u64 %rd3, [sum_v_mean];
+    ld.param.u64 %rd4, [sum_contributions];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [N];
+    ld.param.u32 %r3, [tall];
+    ld.param.u32 %r4, [reduced_size];
+    ld.param.u64 %rd9, [params];
+    ld.param.f32 %f15, [lr];
+    ld.param.f32 %f16, [weight_decay];
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.u32 %r8, %r5, %r6, %r7;
+    mul.lo.u32 %r9, %r1, %r2;
+    setp.ge.u32 %p1, %r8, %r9;
+    @%p1 bra $L_muon_apply_cautious_ret;
+    div.u32 %r10, %r8, %r2;
+    rem.u32 %r11, %r8, %r2;
+    setp.ne.u32 %p2, %r3, 0;
+    selp.u32 %r12, %r10, %r11, %p2;
+    mul.wide.u32 %rd5, %r12, 4;
+    add.s64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f1, [%rd6];
+    max.f32 %f2, %f1, 0f2edbe6ff;
+    sqrt.rn.f32 %f3, %f2;
+    div.full.f32 %f3, 0f3f800000, %f3;
+    ld.global.f32 %f4, [%rd3];
+    cvt.rn.f32.u32 %f5, %r4;
+    mul.f32 %f6, %f4, %f5;
+    sqrt.rn.f32 %f7, %f6;
+    ld.global.f32 %f8, [%rd4];
+    sqrt.rn.f32 %f9, %f8;
+    max.f32 %f10, %f9, 0f2edbe6ff;
+    div.full.f32 %f11, %f7, %f10;
+    mul.f32 %f12, %f3, %f11;
+    mul.wide.u32 %rd7, %r8, 4;
+    add.s64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f13, [%rd8];
+    mul.f32 %f14, %f13, %f12;
+    st.global.f32 [%rd8], %f14;
+    add.s64 %rd10, %rd9, %rd7;
+    ld.global.f32 %f17, [%rd10];
+    mul.f32 %f18, %f17, %f14;
+    setp.ge.f32 %p3, %f18, 0f00000000;
+    selp.f32 %f19, %f17, 0f00000000, %p3;
+    mul.f32 %f20, %f16, %f19;
+    add.f32 %f21, %f14, %f20;
+    mul.f32 %f22, %f15, %f21;
+    sub.f32 %f23, %f17, %f22;
+    st.global.f32 [%rd10], %f23;
+$L_muon_apply_cautious_ret:
+    ret;
+}
 
 // Full aligned Muon tiles overlap the next global stage with ordered F32 FMAs.
 .visible .entry muon_product64x32_async_f32(

@@ -69,16 +69,45 @@
     SET_PTR_ARG 0, 8
     SET_PTR_ARG 8, 16
     SET_PTR_ARG 16, 32
+%ifdef MUON_FUSED_POINTWISE
+    SET_PTR_ARG 24, 48
+    mov eax, [muon_momentum_bits]
+    PUSH_ARG 48, rax
+    PUSH_ARG 40, %2
+    PUSH_ARG 32, %1
+    LAUNCH f_momentum_row, ((%1 + 3) / 4), 1, 128, 1, 24
+%else
     mov eax, [muon_momentum_bits]
     PUSH_ARG 32, rax
     PUSH_ARG 24, (%1 * %2)
     LAUNCH f_momentum, ((%1 * %2 + 63) / 64), 1, 64, 1, 16
+%endif
 
+%ifdef MUON_POLAR_GRAPHS
+    ; Normalization, the five polynomials and raw variance use only persistent
+    ; scratch and shape constants. Momentum, second moments and schedule values
+    ; remain outside this graph. Replay stays on the null stream.
+%if %1 = GATE_DIM0 && %2 = GATE_DIM1
+    lea rdi, [muon_polar_graphs + 0 * 8]
+%elif %1 = %2
+    lea rdi, [muon_polar_graphs + 1 * 8]
+%elif %3 = 0
+    lea rdi, [muon_polar_graphs + 2 * 8]
+%else
+    lea rdi, [muon_polar_graphs + 3 * 8]
+%endif
+    call cuda_graph_region_begin
+    test eax, eax
+    jz %%polar_done
+%%polar_launches:
+%endif
+%ifndef MUON_FUSED_POINTWISE
     SET_PTR_ARG 0, 32
     SET_PTR_ARG 8, 48
     PUSH_ARG 24, %2
     PUSH_ARG 16, %1
     LAUNCH f_row_square, ((%1 + 3) / 4), 1, 128, 1, 16
+%endif
     SET_PTR_ARG 0, 48
     SET_PTR_ARG 8, 56
     PUSH_ARG 24, %1
@@ -112,6 +141,12 @@
     PUSH_ARG 24, (%4 * %1 + (1 - %4) * %2)
     PUSH_ARG 16, 1
     LAUNCH f_reduce, 1, 1, 32, 1, 16
+%ifdef MUON_POLAR_GRAPHS
+    call cuda_graph_region_end
+    test eax, eax
+    jnz %%polar_launches             ; capture unsupported: execute once directly
+%%polar_done:
+%endif
     SET_PTR_ARG 0, 96
     SET_PTR_ARG 8, 24
     SET_PTR_ARG 16, 104
@@ -129,10 +164,20 @@
     SET_PTR_ARG 8, 24
     SET_PTR_ARG 16, 112
     SET_PTR_ARG 24, 120
+%ifdef MUON_FUSED_POINTWISE
+    SET_PTR_ARG 64, 0
+    mov eax, [muon_weight_decay_bits]
+    PUSH_ARG 80, rax
+    mov eax, [muon_lr_bits]
+    PUSH_ARG 72, rax
+%endif
     PUSH_ARG 56, (%4 * %2 + (1 - %4) * %1)
     PUSH_ARG 48, %4
     PUSH_ARG 40, %2
     PUSH_ARG 32, %1
+%ifdef MUON_FUSED_POINTWISE
+    LAUNCH f_apply_cautious, ((%1 * %2 + 255) / 256), 1, 256, 1, 48
+%else
     LAUNCH f_apply_variance, ((%1 * %2 + 63) / 64), 1, 64, 1, 32
     SET_PTR_ARG 0, 0
     SET_PTR_ARG 8, 40
@@ -142,4 +187,5 @@
     PUSH_ARG 24, rax
     PUSH_ARG 16, (%1 * %2)
     LAUNCH f_cautious, ((%1 * %2 + 63) / 64), 1, 64, 1, 24
+%endif
 %endmacro

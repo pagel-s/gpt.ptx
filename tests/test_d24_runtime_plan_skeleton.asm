@@ -7,6 +7,7 @@
 extern sys_exit
 extern cuda_report_launches
 extern cuda_report_syncs
+extern cuda_cache_enable
 extern sys_open
 extern sys_read
 extern sys_pread
@@ -2017,6 +2018,8 @@ section .bss
     ; repointed here at loop init.
     global kloop_wte_seed_ptr
     kloop_wte_seed_ptr resq 1             ; mmap'd (201MB fixed)
+    global kloop_resident_seed_mode
+    kloop_resident_seed_mode resq 1
     kloop_ve_row resq 1                 ; value-embed gather counters (bss:
     kloop_ve_tok resq 1                 ;  cuda calls clobber registers)
     kloop_dump_replay_save resb 1       ; FUSE_KLOOP_DUMP accum_replay save
@@ -2344,6 +2347,7 @@ section .bss
 %endif
     probe_out resd PROBE_OUT_VALUES
     microbatch_frontier_seed_host resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
+    d_replay_embedding_seed resq 1        ; borrowed from the live replay workspace
     microbatch_host resb MICRO_SLICE_BYTES
     embedding_pos_zero resd D24_POS_VALUES
     summary_buf resq SUMMARY_VALUES
@@ -2933,6 +2937,8 @@ extern sys_clock_gettime
 ; the resident AdamW state (exported by the AdamW phase); the per-window value-
 ; embed gather reads the updated kind-9 tables straight from it on steps >= 2.
 extern adamw_kloop_d_state
+extern adamw_kloop_d_wte
+extern adamw_kloop_d_lm_head
 extern adamw_packed_parameter_offset
 %endif
 
@@ -3452,12 +3458,25 @@ extern adamw_packed_parameter_offset
 %endif
 %endmacro
 
+%macro COPY_MICROBATCH_SEED_TO_RDI 0
+%ifdef FUSE_RACE
+    mov rsi, [d_replay_embedding_seed]
+    test rsi, rsi
+    jz %%host
+    call cuda_memcpy_dtod
+    jmp %%done
+%%host:
+%endif
+    mov rsi, [microbatch_frontier_seed_host]
+    call cuda_memcpy_htod
+%%done:
+%endmacro
+
 %macro COPY_INTERLAYER_X0_SEED_TO_RDI 0
 %ifdef TOKEN_EMBEDDINGS
     ; Every residual blend and backward recomputation uses this window's
     ; original token embeddings, not the diagnostic positional x0 fixture.
-    mov rsi, [microbatch_frontier_seed_host]
-    call cuda_memcpy_htod
+    COPY_MICROBATCH_SEED_TO_RDI
 %else
 %ifdef FUSE_RACE
     mov rsi, [d_interlayer_x0_seed]
@@ -6750,6 +6769,15 @@ _start:
     mov edx, [cu_device]
     call cuda_ctx_create
 
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+    ; This resident invocation submits all execution on its one context's
+    ; null stream, so returned small scratch blocks can be reused in order.
+    mov rdi, [cu_ctx]
+    call cuda_cache_enable
+%endif
+%endif
+
 %ifdef FUSE_RACE
     lea rdi, [d_value_stream_seed_table]
     mov rsi, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
@@ -7386,6 +7414,9 @@ _start:
 .real_workspace_alloc_done:
 
 generation_reforward:
+    ; Only the training replay fast path borrows the live embedding workspace.
+    ; Validation and generation retain their ordinary host seed publication.
+    mov qword [d_replay_embedding_seed], 0
 %ifdef FUSE_KLOOP_FAIL_TRACE
     mov qword [dbg_fail_site], 1
 %endif
@@ -7644,9 +7675,21 @@ generation_reforward:
     cmp qword [d_embedding_pos], 0
     je fail
     mov rdi, [d_embedding_wte]
+%ifdef FUSE_KLOOP
+    cmp qword [kloop_resident_seed_mode], 0
+    je .embedding_host_seed
+    mov rsi, [adamw_kloop_d_wte]
+    test rsi, rsi
+    jz .embedding_host_seed
+    mov rdx, LM_HEAD_WEIGHT_BYTES
+    call cuda_memcpy_dtod
+    jmp .embedding_wte_uploaded
+.embedding_host_seed:
+%endif
     mov rsi, [wte_active_seed_ptr]
     mov rdx, LM_HEAD_WEIGHT_BYTES
     call cuda_memcpy_htod
+.embedding_wte_uploaded:
     mov rdi, [d_embedding_pos]
     lea rsi, [embedding_pos_zero]
     mov rdx, D24_POS_BYTES
@@ -7686,6 +7729,20 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+%if D24_FRONTIER_SEED_FROM_MICROBATCH
+    cmp byte [accum_replay], 0
+    je .embedding_host_publication
+    ; The replay allocation stays alive through the whole backward pass.
+    ; Residual x0 copies and the frontier seed can consume it on the GPU.
+    mov rax, [d_ptrs + r12]
+    mov [d_replay_embedding_seed], rax
+    jmp .generation_frontier_reentry
+.embedding_host_publication:
+%endif
+%endif
+%endif
     lea rdi, [probe_out]
     mov rsi, [d_ptrs + r12]
     mov rdx, RMS_PROBE_BYTES
@@ -12818,6 +12875,11 @@ generation_reforward:
     inc qword [kloop_init_row]
     jmp .kloop_source_init
 .kloop_source_init_done:
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+    mov qword [kloop_resident_seed_mode], 1
+%endif
+%endif
     ; Preserve the selected WTE image, including a carried inference checkpoint.
     ; Its initial default aliases the LM head, but trained untied images differ.
     cld
@@ -13006,9 +13068,8 @@ generation_reforward:
     jne .frontier_chained_input_ready
     mov rdi, rbx
 %if D24_FRONTIER_SEED_FROM_MICROBATCH
-    mov rsi, [microbatch_frontier_seed_host]
     mov rdx, RMS_PROBE_BYTES
-    call cuda_memcpy_htod
+    COPY_MICROBATCH_SEED_TO_RDI
 %else
     mov rdx, [forward_residency_plan_in + r13 + FRONTIER_HIDDEN_BUFFER_BYTES * 8]
     COPY_INTERLAYER_X0_SEED_TO_RDI
@@ -13342,9 +13403,21 @@ generation_reforward:
     cmp qword [d_lm_head_weight], 0
     je fail
     mov rdi, [d_lm_head_weight]
+%ifdef FUSE_KLOOP
+    cmp qword [kloop_resident_seed_mode], 0
+    je .lm_head_host_seed
+    mov rsi, [adamw_kloop_d_lm_head]
+    test rsi, rsi
+    jz .lm_head_host_seed
+    mov rdx, LM_HEAD_WEIGHT_BYTES
+    call cuda_memcpy_dtod
+    jmp .lm_head_seed_uploaded
+.lm_head_host_seed:
+%endif
     mov rsi, [lm_head_active_seed_ptr]
     mov rdx, LM_HEAD_WEIGHT_BYTES
     call cuda_memcpy_htod
+.lm_head_seed_uploaded:
 %if D24_FORWARD_BF16
     ; tensor-core forward LM head: keep a bf16 copy of the weights (rounded
     ; once) plus a bf16 activation scratch; the mma matmul reads both
