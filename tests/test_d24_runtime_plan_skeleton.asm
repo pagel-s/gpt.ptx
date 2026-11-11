@@ -1197,7 +1197,14 @@ extern print_uint
 ; Keep a bounded cache; larger F32 geometries retain the existing recomputation.
 %define ACTIVATION_CACHE_PROBS_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_BOUNDED_TOKEN_ROWS * D24_HEAD_COUNT * 4)
 ; Probability tails can leave a layer extent eight bytes off vector alignment.
-%define ACTIVATION_CACHE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
+%define ACTIVATION_CACHE_BASE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
+%define ACTIVATION_CACHE_LAYER_BYTES ACTIVATION_CACHE_BASE_LAYER_BYTES
+; Retain the forward attention output when the expanded cache fits the same
+; budget. Wider shapes preserve the original snapshot/recompute policy.
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%define FUSE_RACE_ATTENTION_CACHE 1
+%define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES)
+%endif
 %if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
 %define FUSE_RACE_ACTIVATION_CACHE 1
 %endif
@@ -13467,6 +13474,9 @@ generation_reforward:
     mov [d_ptrs + rax], rbx
     RUN_FORWARD_KV_CACHE_DECODE frontier_kv_decode_attention_output_file
     RUN_FORWARD_ATTENTION_VALUE frontier_probs_output_file, frontier_attention_value_output_file
+%ifdef FUSE_RACE_ATTENTION_CACHE
+    SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
+%endif
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -15449,6 +15459,13 @@ run_backward_block:
 
 .backward_value_residual_recompute_done:
 
+%ifdef FUSE_RACE_ATTENTION_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_attention_output_uncached
+    RESTORE_BACKWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
+    jmp .backward_attention_output_ready
+.backward_attention_output_uncached:
+%endif
     ; Aggregate retained probabilities against recomputed V into buffer 4.
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_attention_probs]
@@ -15540,6 +15557,9 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_attention_recompute_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
+%ifdef FUSE_RACE_ATTENTION_CACHE
+.backward_attention_output_ready:
+%endif
     ; Reload output projection and differentiate it in both directions.
     RELOAD_BACKWARD_PARAMETER_BIND 3, 3
     mov r13, [backward_forward_plan_offset]
