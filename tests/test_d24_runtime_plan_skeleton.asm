@@ -1,6 +1,7 @@
 %include "sys.inc"
 %include "cuda.inc"
 %include "token_shards.inc"
+%include "native_finite.inc"
 
 extern sys_exit
 extern cuda_report_launches
@@ -13421,6 +13422,10 @@ generation_reforward:
     WRITE_OUTPUT_KEEP ce_loss_output_file, ce_loss_record, CE_LOSS_RECORD_BYTES
     jmp .train_loss_committed
 
+    mov eax, [ce_loss_record + 24]
+    call native_f32_loss_bits
+    test eax, eax
+    jnz fail
     ; validation replay: one held-out window per re-entry. Commit this
     ; window's logits (indexed) and accumulate its CE, then advance to the
     ; next val-split row; after the last window commit the mean CE, restore
@@ -13436,6 +13441,10 @@ generation_reforward:
     movss xmm0, [val_ce_sum]
     addss xmm0, [ce_loss_record + 24]
     movss [val_ce_sum], xmm0
+    mov eax, [ce_loss_record + 24]
+    call native_f32_loss_bits
+    test eax, eax
+    jnz fail
     inc qword [val_window_index]
     mov rcx, [val_row_cursor]
     inc rcx
@@ -13463,6 +13472,11 @@ generation_reforward:
     mov rax, [ce_loss_magic_ref]
     mov [ce_loss_record], rax
     mov qword [ce_loss_record + 8], 1
+    ; Validation means must remain finite too, including their accumulation.
+    mov eax, [ce_loss_record + 24]
+    call native_f32_loss_bits
+    test eax, eax
+    jnz fail
     mov rax, [lm_head_token_rows]
     imul rax, [val_window_index]
     mov [ce_loss_record + 16], rax
@@ -17080,6 +17094,11 @@ backward_block_complete:
     mov rax, [ce_loss_magic_ref]
     mov [ce_loss_record], rax
     mov qword [ce_loss_record + 8], 1
+    ; Numeric failure must not reach optimizers, cursor commit, or receipt.
+    mov eax, [ce_loss_record + 24]
+    call native_f32_loss_bits
+    test eax, eax
+    jnz fail
     mov rax, [lm_head_token_rows]
     imul rax, [train_microstep_count]
     mov [ce_loss_record + 16], rax
@@ -17095,6 +17114,10 @@ backward_block_complete:
     cvttss2si rdi, xmm0
     call print_uint
 %endif
+    movd eax, xmm0
+    call native_f32_trace_bits
+    test eax, eax
+    jnz fail
     ; AdamW-side mean gradients over all microsteps
 %ifndef FUSE_KLOOP
     cmp qword [train_microstep_count], 1
@@ -19024,6 +19047,14 @@ generation_step:
     jge .topk_done
     mov rax, -1
     xor rcx, rcx
+    ; Replay and decode share this final-row sampler. Check BEFORE argmax/top-k
+    ; comparisons can silently choose a token from NaN/Inf model outputs.
+    mov rdi, [lm_head_logit_out_ptr]
+    add rdi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
+    mov rsi, LM_HEAD_BOUND_VOCAB
+    call native_f32_logits
+    test eax, eax
+    jnz fail
 .topk_scan_loop:
     cmp rcx, [gen_argmax_vocab]
     jge .topk_scan_done
@@ -19932,6 +19963,7 @@ kloop_step_mark:
     mov rdx, rdi
     sub rdx, rsi
     mov rdi, 1
+NATIVE_FINITE_IMPLEMENTATION
     call sys_write
 .kls_done:
     ret
