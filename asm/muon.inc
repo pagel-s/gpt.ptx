@@ -28,29 +28,12 @@
 %endmacro
 
 %macro MUON_POLAR_ITER 8
-%if (%8 * %7 + (1 - %8) * %6) >= 512
-    SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, %1
-    SET_PTR_ARG 16, 64
-%if %8 = 1
-    PUSH_ARG 40, %7
-    PUSH_ARG 32, %7
-    PUSH_ARG 24, %6
-    LAUNCH f_gram_tall64, ((%7 + 63) / 64), ((%7 + 63) / 64), 16, 16, 24
-%else
-    PUSH_ARG 40, %6
-    PUSH_ARG 32, %7
-    PUSH_ARG 24, %6
-    LAUNCH f_gram64, ((%6 + 63) / 64), ((%6 + 63) / 64), 16, 16, 24
-%endif
-%else
     SET_PTR_ARG 0, %1
     SET_PTR_ARG 8, 64
     PUSH_ARG 32, %8
     PUSH_ARG 24, %7
     PUSH_ARG 16, %6
     LAUNCH f_gram, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), (((%8 * %7 + (1 - %8) * %6) + 31) / 32), 16, 8, 24
-%endif
 
     MUON_PRODUCT 64, 64, 80, 64, (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), %4, %5
 %if %8 = 1

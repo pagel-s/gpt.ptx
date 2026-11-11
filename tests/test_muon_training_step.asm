@@ -25,7 +25,7 @@ section .data
     row_square_name db "muon_row_square_warp_f32", 0
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
-    gram_name db "muon_gram32_f32", 0
+    gram_name db "muon_gram_symmetric32_f32", 0
     gram64_name db "muon_gram_wide64_f32", 0
     gram_tall64_name db "muon_gram_tall64_f32", 0
     matmul_name db "muon_product32_f32", 0
