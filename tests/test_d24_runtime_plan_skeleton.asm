@@ -1199,11 +1199,16 @@ extern print_uint
 ; Probability tails can leave a layer extent eight bytes off vector alignment.
 %define ACTIVATION_CACHE_BASE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
 %define ACTIVATION_CACHE_LAYER_BYTES ACTIVATION_CACHE_BASE_LAYER_BYTES
-; Retain the forward attention output when the expanded cache fits the same
-; budget. Wider shapes preserve the original snapshot/recompute policy.
+; Retain the forward attention output when its extension fits the same
+; budget. Add LN1, residual V and pre/post-rotary Q/K only when all seven
+; slices fit; otherwise retain the smaller cache and recomputation policy.
 %if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
 %define FUSE_RACE_ATTENTION_CACHE 1
 %define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES)
+%if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
+%define FUSE_RACE_QKV_CACHE 1
+%define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES)
+%endif
 %endif
 %if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= (1024 * 1024 * 1024)
 %define FUSE_RACE_ACTIVATION_CACHE 1
@@ -13362,8 +13367,17 @@ generation_reforward:
     RUN_FORWARD_PROJECTION FORWARD_PLAN_Q_PARAM_SLOT, FORWARD_PLAN_Q_OUTPUT_ROW, FORWARD_PLAN_Q_OUTPUT_SLOT, ACT_Q_KIND, attention_q_weight_seed_in, 0, frontier_q_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, frontier_k_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_V_PARAM_SLOT, FORWARD_PLAN_V_OUTPUT_ROW, FORWARD_PLAN_V_OUTPUT_SLOT, ACT_V_KIND, attention_v_weight_seed_in, 2, frontier_v_output_file
+%ifdef FUSE_RACE_QKV_CACHE
+    SNAPSHOT_FORWARD_ACTIVATION d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    SNAPSHOT_FORWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+%endif
     RUN_FORWARD_ROTARY FORWARD_PLAN_Q_OUTPUT_SLOT, 0, frontier_q_rotary_output_file
     RUN_FORWARD_ROTARY FORWARD_PLAN_K_OUTPUT_SLOT, 1, frontier_k_rotary_output_file
+%ifdef FUSE_RACE_QKV_CACHE
+    SNAPSHOT_FORWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+%endif
     RUN_FORWARD_SCORE frontier_scores_output_file
     RUN_FORWARD_KV_PRESERVE_Q
 
@@ -13474,6 +13488,9 @@ generation_reforward:
     mov [d_ptrs + rax], rbx
     RUN_FORWARD_KV_CACHE_DECODE frontier_kv_decode_attention_output_file
     RUN_FORWARD_ATTENTION_VALUE frontier_probs_output_file, frontier_attention_value_output_file
+%ifdef FUSE_RACE_QKV_CACHE
+    SNAPSHOT_FORWARD_ACTIVATION BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+%endif
 %ifdef FUSE_RACE_ATTENTION_CACHE
     SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
 %endif
@@ -15319,6 +15336,20 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_res1_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_value_inputs_uncached
+    RESTORE_BACKWARD_ACTIVATION d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    RESTORE_BACKWARD_ACTIVATION BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    ; Keep parameter aliases live for the later projection/gate derivatives.
+    RELOAD_BACKWARD_PARAMETER_BIND 2, 2
+    mov r13, [backward_forward_plan_offset]
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
+    je .backward_value_residual_recompute_done
+    RELOAD_BACKWARD_PARAMETER_BIND 6, 6
+    jmp .backward_value_residual_recompute_done
+.backward_value_inputs_uncached:
+%endif
     ; Recompute terminal LN1 from the retained hidden ping-pong row.
     mov r13, [backward_forward_plan_offset]
     mov r14, [backward_residency_offset]
@@ -16010,6 +16041,14 @@ run_backward_block:
     ; Recompute terminal rotary-normalized Q/K from retained LN1.
     RELOAD_BACKWARD_PARAMETER_BIND 0, 0
     RELOAD_BACKWARD_PARAMETER_BIND 1, 1
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_rotary_inputs_uncached
+    RESTORE_BACKWARD_ACTIVATION BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    RESTORE_BACKWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    jmp .backward_rotary_inputs_ready
+.backward_rotary_inputs_uncached:
+%endif
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
     mov [kernel_args + 0 * 8], rax
@@ -16200,6 +16239,9 @@ run_backward_block:
 
 %endif
 
+%ifdef FUSE_RACE_QKV_CACHE
+.backward_rotary_inputs_ready:
+%endif
     ALLOC_ONCE_DEVICE_PTR d_backward_q, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_backward_k, RMS_PROBE_BYTES
 
@@ -16334,6 +16376,14 @@ run_backward_block:
 %endif
 
     ; Recompute pre-rotary projections, then route gradients through rotary RMSNorm.
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [d_forward_activation_cache], 0
+    je .backward_projection_inputs_uncached
+    RESTORE_BACKWARD_ACTIVATION BW_ACT2, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    RESTORE_BACKWARD_ACTIVATION BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES), RMS_PROBE_BYTES
+    jmp .backward_projection_inputs_ready
+.backward_projection_inputs_uncached:
+%endif
     mov r13, [backward_forward_plan_offset]
     lea rax, [d_frontier_norm]
     mov [kernel_args + 0 * 8], rax
@@ -16444,6 +16494,9 @@ run_backward_block:
 .recompute_f32b_5_done:
 %endif
 
+%ifdef FUSE_RACE_QKV_CACHE
+.backward_projection_inputs_ready:
+%endif
     mov r13, [backward_forward_plan_offset]
     lea rax, [BW_ACT2]
     mov [kernel_args + 0 * 8], rax
