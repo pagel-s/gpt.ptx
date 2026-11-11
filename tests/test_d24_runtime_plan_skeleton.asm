@@ -163,8 +163,10 @@ extern print_uint
 %define DEC_LAYER_WEIGHT_STRIDE (12 * DEC_SQ_BYTES + 4096)
 %define DEC_KV_LAYER_BYTES (D24_BOUNDED_TOKEN_ROWS * D24_HIDDEN_DIM * 4)
 %define DEC_ROW_BYTES (D24_HIDDEN_DIM * 4)
-%define DEC_ROWS_X0 0
-%define DEC_ROWS_CUR (1 * DEC_ROW_BYTES)
+%define DEC_ROWS_INPUT_BATCH (23 * DEC_ROW_BYTES)
+%define DEC_INPUT_BYTES ((2 + D24_LAYER_COUNT) * DEC_ROW_BYTES)
+%define DEC_ROWS_X0 DEC_ROWS_INPUT_BATCH
+%define DEC_ROWS_CUR (DEC_ROWS_INPUT_BATCH + DEC_ROW_BYTES)
 %define DEC_ROWS_LN1 (2 * DEC_ROW_BYTES)
 %define DEC_ROWS_Q (3 * DEC_ROW_BYTES)
 %define DEC_ROWS_K (4 * DEC_ROW_BYTES)
@@ -179,7 +181,8 @@ extern print_uint
 %define DEC_ROWS_FC (13 * DEC_ROW_BYTES)
 %define DEC_ROWS_ACT (17 * DEC_ROW_BYTES)
 %define DEC_ROWS_ABF16 (21 * DEC_ROW_BYTES)
-%define DEC_ROWS_TOTAL (23 * DEC_ROW_BYTES)
+%define DEC_ROWS_VE_BATCH (DEC_ROWS_INPUT_BATCH + 2 * DEC_ROW_BYTES)
+%define DEC_ROWS_TOTAL (DEC_ROWS_INPUT_BATCH + DEC_INPUT_BYTES)
 %define DEC_DIM_MM_BLOCKS ((D24_HIDDEN_DIM + 15) / 16)
 %define DEC_MLP_MM_BLOCKS ((4 * D24_HIDDEN_DIM + 15) / 16)
 %define DEC_VOCAB_MM_BLOCKS ((LM_HEAD_BOUND_VOCAB + 15) / 16)
@@ -1190,6 +1193,9 @@ extern print_uint
 %ifdef D24_BATCHED_TRAINING
     BATCH_ATTENTION_ROWS
 %ifidni %1, score
+%ifdef D24_BATCH_REGISTER_SCORES
+    mov r8, 64
+%endif
     mov rdx, ((D24_SEQ_LEN + 31) / 32)
     cmp rsi, rdx
     cmova rsi, rdx
@@ -1205,6 +1211,11 @@ extern print_uint
 %define D24_HEAD_DIM 128
 %endif
 %define D24_HEAD_COUNT (D24_HIDDEN_DIM / D24_HEAD_DIM)
+%ifdef D24_BATCHED_TRAINING
+%if (D24_SEQ_LEN >= 128) && ((D24_SEQ_LEN % 32) = 0) && ((D24_HEAD_DIM % 32) = 0)
+%define D24_BATCH_REGISTER_SCORES 1
+%endif
+%endif
 %define D24_VALUE_GATE_CHANNELS 12
 
 ; A resident parameter gradient can be accumulated in its product epilogue.
@@ -1392,6 +1403,14 @@ extern print_uint
 %define LM_HEAD_WEIGHT_BYTES (LM_HEAD_WEIGHT_VALUES * 4)
 %define LM_HEAD_LOGIT_VALUES (D24_BOUNDED_TOKEN_ROWS * LM_HEAD_BOUND_VOCAB)
 %define LM_HEAD_LOGIT_BYTES (LM_HEAD_LOGIT_VALUES * 4)
+; Bounded F32 CE keeps row losses after the complete gradient image.
+%ifdef FUSE_RACE
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && (LM_HEAD_BOUND_VOCAB <= 1024)
+%ifndef D24_BF16_ACT
+%define FUSE_RACE_REGISTER_CE 1
+%endif
+%endif
+%endif
 %define LM_HEAD_TARGET_BYTES (D24_BOUNDED_TOKEN_ROWS * 4)
 %define LM_HEAD_SAMPLE_VALUES LM_HEAD_WEIGHT_VALUES
 %define LM_HEAD_SAMPLE_BYTES (LM_HEAD_SAMPLE_VALUES * 4)
@@ -1448,14 +1467,20 @@ section .data
     value_accum_kernel_name db "value_embed_row_accum_probe", 0
     value_residual_kernel_name db "value_embed_residual_probe", 0
     rmsnorm_kernel_name db "rmsnorm_f32", 0
+    rmsnorm_warp_rows_kernel_name db "rmsnorm_warp_rows_f32", 0
     rotary_qk_kernel_name db "rotary_qk_rmsnorm_f32", 0
     rotary_qk_pair_kernel_name db "rotary_qk_rmsnorm_pair_f32", 0
     rotary_qk_backward_pair_kernel_name db "rotary_qk_rmsnorm_backward_pair_f32", 0
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
 %ifdef D24_BATCHED_TRAINING
     attention_scores_kernel_name db "attention_scores_f32_batch", 0
+%ifdef D24_BATCH_REGISTER_SCORES
+    attention_scores_tiled_kernel_name db "attention_scores_register_f32_batch", 0
+    attention_scores_window_tiled_kernel_name db "attention_scores_window_register_f32_batch", 0
+%else
     attention_scores_tiled_kernel_name db "attention_scores_f32_tiled_batch", 0
     attention_scores_window_tiled_kernel_name db "attention_scores_window_f32_tiled_batch", 0
+%endif
     attention_value_register_kernel_name db "attention_value_register_f32_batch", 0
     attention_colreduce_register_kernel_name db "attention_colreduce_register_f32_batch", 0
     attention_value_tiled_kernel_name db "attention_value_f32_tiled_batch", 0
@@ -1478,8 +1503,13 @@ section .data
     kv_cache_decode_kernel_name db "kv_cache_decode_attention_f32", 0
 %ifdef D24_BATCHED_TRAINING
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32_batch", 0
+%ifdef D24_BATCH_REGISTER_SCORES
+    attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_register_f32_batch", 0
+    attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_register_f32_batch", 0
+%else
     attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled_batch", 0
     attention_value_backward_probs_window_tiled_kernel_name db "attention_value_backward_probs_window_f32_tiled_batch", 0
+%endif
 %else
     attention_value_backward_probs_kernel_name db "attention_value_backward_probs_f32", 0
     attention_value_backward_probs_tiled_kernel_name db "attention_value_backward_probs_f32_tiled", 0
@@ -1507,6 +1537,7 @@ section .data
     copy_cached_slices_kernel_name db "copy_cached_activation_slices_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
     matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
+    matmul_transb_async64_reg8x8_kernel_name db "matmul_transb_async64_reg8x8_f32", 0
     matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
     weight_mirror_gen dq 1
@@ -1520,6 +1551,8 @@ section .data
     matmul_transb_mma_tiled_f32both_kernel_name db "matmul_transb_mma_tiled_f32both", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64", 0
+    matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32", 0
+    matmul_transb_backward_a_reg8_kernel_name db "matmul_transb_backward_a_reg8_f32", 0
     matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16", 0
     matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
@@ -1528,7 +1561,11 @@ section .data
     matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16", 0
     matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce", 0
     matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
+    matmul_transb_backward_b_tile32_long_kernel_name db "matmul_transb_backward_b_tile32_long", 0
+    matmul_transb_backward_b_tile64_reg32_kernel_name db "matmul_transb_backward_b_tile64_reg32", 0
     matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce", 0
+    matmul_transb_backward_b_tile32_long_reduce_kernel_name db "matmul_transb_backward_b_tile32_long_reduce", 0
+    matmul_transb_backward_b_tile64_reg32_reduce_kernel_name db "matmul_transb_backward_b_tile64_reg32_reduce", 0
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
@@ -1538,6 +1575,14 @@ section .data
     matmul_transb_mma_backward_b_f32both_kernel_name db "matmul_transb_mma_backward_b_tiled_f32both", 0
     ce_grad_kernel_name db "softmax_cross_entropy_grad", 0
     ce_loss_rows_kernel_name db "ce_loss_rows", 0
+%ifdef FUSE_RACE_REGISTER_CE
+%if LM_HEAD_BOUND_VOCAB <= 256
+    ce_loss_grad_kernel_name db "ce_loss_grad_register_256_f32", 0
+%else
+    ce_loss_grad_kernel_name db "ce_loss_grad_register_1024_f32", 0
+%endif
+    times (32 - ($ - ce_loss_grad_kernel_name)) db 0
+%endif
     relu_squared_kernel_name db "relu_squared_f32", 0
 %ifdef D24_BF16_ACT
     relu_squared_out_bf16_kernel_name db "relu_squared_out_bf16", 0
@@ -1559,6 +1604,7 @@ section .data
 %endif
     relu_squared_backward_kernel_name db "relu_squared_backward_f32", 0
     residual_rmsnorm_kernel_name db "residual_rmsnorm_f32", 0
+    residual_rmsnorm_warp_rows_kernel_name db "residual_rmsnorm_warp_rows_f32", 0
     rmsnorm_backward_residual_kernel_name db "rmsnorm_backward_residual_f32", 0
     softmax_backward_mask_kernel_name db "softmax_backward_mask_f32", 0
     rmsnorm_backward_kernel_name db "rmsnorm_backward_f32", 0
@@ -1943,12 +1989,22 @@ section .data
     softmax_long_register_kernel_name db "attention_softmax_long_register_f32", 0
     softmax_window_stores_kernel_name db "attention_softmax_window_stores_f32", 0
     softmax_window_register_kernel_name db "attention_softmax_window_register_f32", 0
+%ifdef D24_BATCHED_TRAINING
+    softmax_medium_window_stores_kernel_name db "attention_softmax_medium_window_stores_f32", 0
+    softmax_backward_medium_window_stores_kernel_name db "softmax_backward_medium_window_stores_f32", 0
+    softmax_window_256_kernel_name db "attention_softmax_window_register_256_f32", 0
+    softmax_backward_window_256_kernel_name db "softmax_backward_window_register_256_f32", 0
+    softmax_window_512_kernel_name db "attention_softmax_window_register_512_f32", 0
+    softmax_backward_window_512_kernel_name db "softmax_backward_window_register_512_f32", 0
+%endif
 
     softmax_backward_long_register_kernel_name db "softmax_backward_long_register_f32", 0
 
     softmax_backward_mask_long_register_kernel_name db "softmax_backward_mask_long_register_f32", 0
     softmax_backward_window_stores_kernel_name db "softmax_backward_window_stores_f32", 0
     softmax_backward_window_register_kernel_name db "softmax_backward_window_register_f32", 0
+
+    kv_cache_decode_tiled64_kernel_name db "kv_cache_decode_tiled64_ordered_f32", 0
 
 section .bss
     manifest_buf resb MANIFEST_BYTES
@@ -1996,7 +2052,8 @@ section .bss
     dec_ve_row_off resq 1
     d_dec_resid_lambda resq 1
     d_dec_x0_lambda resq 1
-    dec_host_row resd D24_HIDDEN_DIM
+    ; All token-dependent decode inputs share one host-to-device transfer.
+    dec_host_inputs resb DEC_INPUT_BYTES
     gen_max_new resq 1
     gen_argmax_vocab resq 1
     gen_count resq 1
@@ -2119,6 +2176,7 @@ section .bss
     cu_func_value_accum resq 1
     cu_func_value_residual resq 1
     cu_func_rmsnorm resq 1
+    cu_func_rmsnorm_warp_rows resq 1
     cu_func_rotary_qk resq 1
     cu_func_rotary_qk_backward resq 1
     cu_func_rotary_qk_pair resq 1
@@ -2167,6 +2225,7 @@ section .bss
     cu_func_matmul_transb_tiled128 resq 1
     cu_func_matmul_transb_small resq 1
     cu_func_matmul_transb_async64 resq 1
+    cu_func_matmul_transb_async64_reg8x8 resq 1
     cu_func_matmul_transb_async64x32 resq 1
     cu_func_matmul_transb_small16 resq 1
     cu_func_matmul_transb_bf16 resq 1
@@ -2176,6 +2235,8 @@ section .bss
     cu_func_matmul_transb_mma_tiled_f32both resq 1
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a_tile64 resq 1
+    cu_func_matmul_transb_backward_a_reg32 resq 1
+    cu_func_matmul_transb_backward_a_reg8 resq 1
     cu_func_matmul_transb_backward_a_tile16 resq 1
     cu_func_matmul_transb_backward_a_tile32 resq 1
     cu_func_matmul_transb_backward_a resq 1
@@ -2184,7 +2245,11 @@ section .bss
     cu_func_matmul_transb_backward_b_tile16 resq 1
     cu_func_matmul_transb_backward_b_tile16_reduce resq 1
     cu_func_matmul_transb_backward_b_tile32 resq 1
+    cu_func_matmul_transb_backward_b_tile32_long resq 1
+    cu_func_matmul_transb_backward_b_tile64_reg32 resq 1
     cu_func_matmul_transb_backward_b_tile32_reduce resq 1
+    cu_func_matmul_transb_backward_b_tile32_long_reduce resq 1
+    cu_func_matmul_transb_backward_b_tile64_reg32_reduce resq 1
     cu_func_matmul_transb_backward_b resq 1
     cu_func_matmul_transb_backward_a_tiled64 resq 1
     cu_func_matmul_transb_backward_b_tiled64 resq 1
@@ -2194,6 +2259,9 @@ section .bss
     cu_func_matmul_transb_mma_backward_b_f32both resq 1
     cu_func_ce_grad resq 1
     cu_func_ce_loss_rows resq 1
+%ifdef FUSE_RACE_REGISTER_CE
+    cu_func_ce_loss_grad resq 1
+%endif
     cu_func_relu_squared resq 1
 %ifdef D24_BF16_ACT
     cu_func_relu_squared_out_bf16 resq 1
@@ -2206,6 +2274,7 @@ section .bss
     cu_func_rmsnorm_backward resq 1
     cu_func_rmsnorm_backward_residual resq 1
     cu_func_residual_rmsnorm resq 1
+    cu_func_residual_rmsnorm_warp_rows resq 1
     cu_func_softmax_backward_mask resq 1
     cu_func_residual_add resq 1
     cu_func_interlayer_blend resq 1
@@ -2482,12 +2551,22 @@ section .bss
     cu_func_softmax_long_register resq 1
     cu_func_softmax_window_stores resq 1
     cu_func_softmax_window_register resq 1
+%ifdef D24_BATCHED_TRAINING
+    cu_func_softmax_medium_window_stores resq 1
+    cu_func_softmax_backward_medium_window_stores resq 1
+    cu_func_softmax_window_256 resq 1
+    cu_func_softmax_backward_window_256 resq 1
+    cu_func_softmax_window_512 resq 1
+    cu_func_softmax_backward_window_512 resq 1
+%endif
 
     cu_func_softmax_backward_long_register resq 1
 
     cu_func_softmax_backward_mask_long_register resq 1
     cu_func_softmax_backward_window_stores resq 1
     cu_func_softmax_backward_window_register resq 1
+
+    cu_func_kv_cache_decode_tiled64 resq 1
 
 section .text
 global _start
@@ -3489,11 +3568,16 @@ extern adamw_packed_parameter_offset
     cmp rax, 262144
     jb %%medium_grid
     mov rdi, [cu_func_matmul_transb_async64]
+    mov r9, 8
+    cmp rax, 1048576
+    jb %%tile64_grid
+    mov rdi, [cu_func_matmul_transb_async64_reg8x8]
+    mov r9, 4
+%%tile64_grid:
     add esi, 63
     shr esi, 6
     add edx, 63
     shr edx, 6
-    mov r9, 16
     jmp %%ready
 %%medium_grid:
     ; Rectangular tiles expose enough blocks for the intermediate grids.
@@ -4159,8 +4243,43 @@ extern adamw_packed_parameter_offset
 %%done:
 %endmacro
 
+; Preserve the original 256-thread reduction order inside each row warp.
+; At least 1024 rows amortize each warp's work; moderate columns and a bounded
+; 2M-element footprint avoid latency and streaming-memory regressions.
+; Other thread counts and partial grids retain the original launch geometry.
+; Arguments are row, column, and handle.
+%macro SELECT_F32_NORM_WARP_ROWS 3
+    cmp r8, 256
+    jne %%ready
+    cmp rdx, 1
+    jne %%ready
+    cmp rcx, 1
+    jne %%ready
+    mov rax, [kernel_args + %1 * 8]
+    mov eax, [rax]
+    cmp rsi, rax
+    jne %%ready
+    cmp rsi, 1024
+    jb %%ready
+    mov rax, [kernel_args + %2 * 8]
+    cmp dword [rax], 0
+    je %%ready
+    cmp dword [rax], 384
+    ja %%ready
+    mov eax, [rax]
+    imul rax, rsi
+    cmp rax, 2097152
+    ja %%ready
+    mov rdi, [%3]
+    add rsi, 3
+    shr rsi, 2
+    mov r8, 128
+%%ready:
+%endmacro
+
 ; Select enough independent backward tiles for short-context matrix products.
 ; Inputs are canonical M/K/N; an optional frontier stage enables fused reduction.
+; Both gradient directions return the selected block height in r9 (16 or 8).
 %macro SELECT_BACKWARD_F32_TILE 1-2 -1
 %ifdef FUSE_RACE_BACKWARD_REDUCE
 %ifidni %1, b
@@ -4169,6 +4288,7 @@ extern adamw_packed_parameter_offset
 %endif
 %endif
 %endif
+    mov r9, 16
     mov rax, [kernel_args + 4 * 8]
     mov esi, [rax]
 %ifidni %1, a
@@ -4222,6 +4342,100 @@ extern adamw_packed_parameter_offset
 %%reduce_ready:
 %endif
 %endif
+%endif
+; Long row contractions amortize a 64-row stage while preserving FMA order.
+; Keep the original 16 KiB kernel for every short or partial geometry.
+%ifidni %1, b
+    mov rax, [kernel_args + 3 * 8]
+    mov eax, [rax]
+    cmp eax, 512
+    jb %%long_ready
+    test eax, 63
+    jnz %%long_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 31
+    jnz %%long_ready
+    mov rax, [kernel_args + 5 * 8]
+    test dword [rax], 31
+    jnz %%long_ready
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile32]
+    jne %%long_reduce
+    mov rdi, [cu_func_matmul_transb_backward_b_tile32_long]
+    mov r9, 8
+    jmp %%long_ready
+%%long_reduce:
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
+    jne %%long_ready
+    mov rdi, [cu_func_matmul_transb_backward_b_tile32_long_reduce]
+    mov r9, 8
+%%long_ready:
+; Reuse each staged operand across 32 register outputs on complete 64x64 tiles.
+; At least 256 output CTAs fill the shared-memory residency limit; long
+; contractions amortize the additional register setup and output work.
+; Short or partial contractions retain their original 256-thread kernel.
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile64]
+    je %%reg64_guard
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile64_reduce]
+    jne %%reg64_ready
+%%reg64_guard:
+    mov rax, [kernel_args + 3 * 8]
+    mov eax, [rax]
+    cmp eax, 8192
+    jb %%reg64_ready
+    test eax, 31
+    jnz %%reg64_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 63
+    jnz %%reg64_ready
+    mov rax, [kernel_args + 5 * 8]
+    test dword [rax], 63
+    jnz %%reg64_ready
+    mov rax, rsi
+    imul rax, rdx
+    cmp rax, 256
+    jb %%reg64_ready
+    cmp rdi, [cu_func_matmul_transb_backward_b_tile64]
+    jne %%reg64_reduce
+    mov rdi, [cu_func_matmul_transb_backward_b_tile64_reg32]
+    jmp %%reg64_selected
+%%reg64_reduce:
+    mov rdi, [cu_func_matmul_transb_backward_b_tile64_reg32_reduce]
+%%reg64_selected:
+    mov r9, 8
+%%reg64_ready:
+%endif
+; Medium input-gradient tiles reuse four rows per thread on aligned matrices.
+%ifidni %1, a
+    cmp rdi, [cu_func_matmul_transb_backward_a_tile32]
+    jne %%reg8_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 31
+    jnz %%reg8_ready
+    mov rax, [kernel_args + 5 * 8]
+    cmp dword [rax], 0
+    je %%reg8_ready
+    test dword [rax], 31
+    jnz %%reg8_ready
+    mov rdi, [cu_func_matmul_transb_backward_a_reg8]
+    mov r9, 8
+%%reg8_ready:
+%endif
+; Larger input-gradient outputs reuse eight rows per thread on aligned matrices.
+; A separate entry leaves the original partial-dimension and short kernels intact.
+%ifidni %1, a
+    cmp rdi, [cu_func_matmul_transb_backward_a_tile64]
+    jne %%reg32_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 63
+    jnz %%reg32_ready
+    mov rax, [kernel_args + 5 * 8]
+    cmp dword [rax], 0
+    je %%reg32_ready
+    test dword [rax], 31
+    jnz %%reg32_ready
+    mov rdi, [cu_func_matmul_transb_backward_a_reg32]
+    mov r9, 8
+%%reg32_ready:
 %endif
 %endmacro
 
@@ -4299,7 +4513,6 @@ extern adamw_packed_parameter_offset
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -4385,7 +4598,6 @@ extern adamw_packed_parameter_offset
     SELECT_BACKWARD_F32_TILE b, %2
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -4970,6 +5182,50 @@ extern adamw_packed_parameter_offset
 %if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
 %ifndef D24_BF16_ACT
 %ifndef D24_BLOCK_DIAG
+%ifdef D24_BATCHED_TRAINING
+    ; Smaller complete matrices remain bandwidth-efficient in the device cache.
+    ; Elide medium-row stores once one probability matrix occupies at least 64 MiB.
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_PROBS_PROBE_BYTE_COUNT * 8], (64 * 1024 * 1024)
+    jb %%bounded
+    ; Only this tiled-consumer selector may choose sparse medium output.
+    ; Startup scalar attention keeps the complete-output register kernels.
+    cmp rdi, [cu_func_softmax_window_register]
+    jne %%medium_backward
+    mov rdi, [cu_func_softmax_medium_window_stores]
+    jmp %%done
+%%medium_backward:
+    cmp rdi, [cu_func_softmax_backward_window_register]
+    jne %%long
+    mov rdi, [cu_func_softmax_backward_medium_window_stores]
+    jmp %%done
+%%bounded:
+    ; Cache-resident matrices use complete-output register paths with only
+    ; the stripe slots that can be in range for this sequence length.
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8], 256
+    jbe %%bounded256
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8], 512
+    ja %%long
+    cmp rdi, [cu_func_softmax_window_register]
+    jne %%bounded512_backward
+    mov rdi, [cu_func_softmax_window_512]
+    jmp %%done
+%%bounded512_backward:
+    cmp rdi, [cu_func_softmax_backward_window_register]
+    jne %%long
+    mov rdi, [cu_func_softmax_backward_window_512]
+    jmp %%done
+%%bounded256:
+    cmp rdi, [cu_func_softmax_window_register]
+    jne %%bounded256_backward
+    mov rdi, [cu_func_softmax_window_256]
+    jmp %%done
+%%bounded256_backward:
+    cmp rdi, [cu_func_softmax_backward_window_register]
+    jne %%long
+    mov rdi, [cu_func_softmax_backward_window_256]
+    jmp %%done
+%%long:
+%endif
     cmp rdi, [cu_func_softmax_long_register]
     jne %%backward
     mov rdi, [cu_func_softmax_window_stores]
@@ -5601,6 +5857,7 @@ extern adamw_packed_parameter_offset
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 4, 5, cu_func_residual_rmsnorm_warp_rows
 %else
     mov rdi, [cu_func_residual_add]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_RESIDUAL_GRID_BLOCKS * 8]
@@ -5706,6 +5963,7 @@ extern adamw_packed_parameter_offset
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -6330,6 +6588,7 @@ extern adamw_packed_parameter_offset
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_TRANSITION_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -6707,6 +6966,7 @@ extern adamw_packed_parameter_offset
     mov rdx, 1
     mov rcx, 1
     mov r8, [%1 + BLOCK_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -7405,6 +7665,10 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [rmsnorm_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_rmsnorm_warp_rows]
+    mov rsi, [cu_module]
+    lea rdx, [rmsnorm_warp_rows_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_rotary_qk]
     mov rsi, [cu_module]
     lea rdx, [rotary_qk_kernel_name]
@@ -7488,6 +7752,10 @@ _start:
     lea rdi, [cu_func_kv_cache_decode]
     mov rsi, [cu_module]
     lea rdx, [kv_cache_decode_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_kv_cache_decode_tiled64]
+    mov rsi, [cu_module]
+    lea rdx, [kv_cache_decode_tiled64_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value_backward_probs]
     mov rsi, [cu_module]
@@ -7587,6 +7855,10 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_async64_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_async64_reg8x8]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_async64_reg8x8_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_tiled128_kernel_name]
@@ -7660,6 +7932,14 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_a_tile64_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_reg32]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_reg32_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_reg8]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_reg8_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_a_tile16]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_a_tile16_kernel_name]
@@ -7692,9 +7972,25 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile32_long]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile32_long_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile64_reg32]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile64_reg32_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b_tile32_reduce]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_b_tile32_reduce_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile32_long_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile32_long_reduce_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_b_tile64_reg32_reduce]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_b_tile64_reg32_reduce_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_b]
     mov rsi, [cu_module]
@@ -7724,6 +8020,12 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_mma_backward_b_f32both_kernel_name]
     call cuda_module_get_function
+%ifdef FUSE_RACE_REGISTER_CE
+    lea rdi, [cu_func_ce_loss_grad]
+    mov rsi, [cu_module]
+    lea rdx, [ce_loss_grad_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_ce_grad]
     mov rsi, [cu_module]
     lea rdx, [ce_grad_kernel_name]
@@ -7750,6 +8052,10 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [residual_rmsnorm_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_residual_rmsnorm_warp_rows]
+    mov rsi, [cu_module]
+    lea rdx, [residual_rmsnorm_warp_rows_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_rmsnorm_backward_residual]
     mov rsi, [cu_module]
     lea rdx, [rmsnorm_backward_residual_kernel_name]
@@ -7758,6 +8064,32 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [softmax_window_register_kernel_name]
     call cuda_module_get_function
+%ifdef D24_BATCHED_TRAINING
+    lea rdi, [cu_func_softmax_medium_window_stores]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_medium_window_stores_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_medium_window_stores]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_medium_window_stores_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_256]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_256_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_256]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_256_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_512]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_512_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_512]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_512_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_softmax_window_stores]
     mov rsi, [cu_module]
     lea rdx, [softmax_window_stores_kernel_name]
@@ -8432,6 +8764,7 @@ generation_reforward:
     mov rdx, 1
     mov rcx, 1
     mov r8, 256
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -10145,6 +10478,7 @@ generation_reforward:
     mov rdx, 1
     mov rcx, 1
     mov r8, [value_stream_in + VALUE_STREAM_RMS_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -10845,6 +11179,7 @@ generation_reforward:
     mov rdx, 1
     mov rcx, 1
     mov r8, [interlayer_probe_in + INTERLAYER_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -11817,6 +12152,7 @@ generation_reforward:
     mov rdx, 1
     mov rcx, 1
     mov r8, [block_mlp_in + BLOCK_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -12222,6 +12558,7 @@ generation_reforward:
     mov rdx, 1
     mov rcx, 1
     mov r8, [block_transition_in + INTERLAYER_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -13270,6 +13607,7 @@ generation_reforward:
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -13792,6 +14130,7 @@ generation_reforward:
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r14 + FORWARD_PLAN_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -14229,7 +14568,11 @@ generation_reforward:
     cmp qword [d_lm_head_logits], 0
     je fail
     lea rdi, [d_lm_head_dlogits]
+%ifdef FUSE_RACE_REGISTER_CE
+    mov rsi, (LM_HEAD_LOGIT_BYTES + D24_BOUNDED_TOKEN_ROWS * 4)
+%else
     mov rsi, LM_HEAD_LOGIT_BYTES
+%endif
     call cuda_mem_alloc
     cmp qword [d_lm_head_dlogits], 0
     je fail
@@ -14476,6 +14819,7 @@ generation_reforward:
     call prepare_device_token_accum
 %endif
 
+%ifndef FUSE_RACE_REGISTER_CE
     lea rax, [d_lm_head_logits]
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_lm_head_targets]
@@ -14501,6 +14845,7 @@ generation_reforward:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%endif
 %ifndef FUSE_RACE
     ; dlogits mirror only feeds the (lean-suppressed) file write; the backward
     ; consumes d_lm_head_dlogits on device
@@ -14526,7 +14871,6 @@ generation_reforward:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -14562,7 +14906,6 @@ generation_reforward:
     SELECT_BACKWARD_F32_TILE b
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -14911,6 +15254,7 @@ recompute_backward_row:
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -15416,7 +15760,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15511,7 +15854,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE b, 5
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15745,7 +16087,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15842,7 +16183,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE b, 4
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -15992,6 +16332,7 @@ run_backward_block:
     mov rdx, 1
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_NORM_THREAD_COUNT * 8]
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     push 0
     lea rax, [kernel_args]
@@ -16290,7 +16631,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE a
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -16382,7 +16722,6 @@ run_backward_block:
     SELECT_BACKWARD_F32_TILE b, 3
     mov rcx, 1
     mov r8, 16
-    mov r9, 16
     push 0
     lea rax, [kernel_args]
     push rax
@@ -19455,15 +19794,16 @@ dec_rmsnorm_row:
     mov rdx, 1
     mov rcx, 1
     mov r8, 256
+    SELECT_F32_NORM_WARP_ROWS 2, 3, cu_func_rmsnorm_warp_rows
     mov r9, 1
     DEC_LAUNCH_TAIL
     ret
 
-; single-token value-embedding gather: r12 = layer idx. with the VE manifest
+; Stage one token-dependent VE row on the host: r12 = layer idx. With the VE manifest
 ; active the token's table row is read by id; otherwise the layer's default
 ; stream fixture is indexed by absolute position, matching the full-width
 ; forward's per-row semantics
-dec_gather_ve_row:
+dec_stage_ve_row:
     push rbx
     push r13
     push r14
@@ -19474,10 +19814,13 @@ dec_gather_ve_row:
     mov rax, [dec_pos]
     imul rax, DEC_ROW_BYTES
     add rsi, rax
-    mov rdi, [d_dec_rows]
-    add rdi, DEC_ROWS_VE
-    mov rdx, DEC_ROW_BYTES
-    call cuda_memcpy_htod
+    mov rax, r12
+    imul rax, DEC_ROW_BYTES
+    lea rdi, [dec_host_inputs + 2 * DEC_ROW_BYTES]
+    add rdi, rax
+    mov ecx, DEC_ROW_BYTES
+    cld
+    rep movsb
     jmp .gathered
 .table_gather:
     xor rbx, rbx
@@ -19502,16 +19845,14 @@ dec_gather_ve_row:
     shl rax, 2
     mov rcx, rax
     mov rdi, [ve_table_fd]
-    lea rsi, [dec_host_row]
+    mov rax, r12
+    imul rax, DEC_ROW_BYTES
+    lea rsi, [dec_host_inputs + 2 * DEC_ROW_BYTES]
+    add rsi, rax
     mov rdx, DEC_ROW_BYTES
     call sys_pread
     cmp rax, DEC_ROW_BYTES
     jne fail
-    mov rdi, [d_dec_rows]
-    add rdi, DEC_ROWS_VE
-    lea rsi, [dec_host_row]
-    mov rdx, DEC_ROW_BYTES
-    call cuda_memcpy_htod
 .gathered:
     pop r15
     pop r14
@@ -19528,19 +19869,37 @@ dec_forward_token:
     push r13
     push r14
     push r15
-    ; x0 and current rows come straight from the host wte image
+    ; Stage both WTE rows and every VE input before launching this token's
+    ; layers. A single upload orders them after the previous token without
+    ; forcing another host synchronization between the GPU layers.
     mov rax, [dec_token]
     imul rax, DEC_ROW_BYTES
     add rax, [wte_active_seed_ptr]
     mov r15, rax
-    mov rdi, [d_dec_rows]
+    lea rdi, [dec_host_inputs]
     mov rsi, r15
-    mov rdx, DEC_ROW_BYTES
-    call cuda_memcpy_htod
-    mov rdi, [d_dec_rows]
-    add rdi, DEC_ROWS_CUR
+    mov ecx, DEC_ROW_BYTES
+    cld
+    rep movsb
+    lea rdi, [dec_host_inputs + DEC_ROW_BYTES]
     mov rsi, r15
-    mov rdx, DEC_ROW_BYTES
+    mov ecx, DEC_ROW_BYTES
+    rep movsb
+    xor r12d, r12d
+.stage_inputs:
+    mov r13, r12
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
+    je .next_input
+    call dec_stage_ve_row
+.next_input:
+    inc r12
+    cmp r12, D24_LAYER_COUNT
+    jb .stage_inputs
+    mov rdi, [d_dec_rows]
+    add rdi, DEC_ROWS_INPUT_BATCH
+    lea rsi, [dec_host_inputs]
+    mov rdx, DEC_INPUT_BYTES
     call cuda_memcpy_htod
     mov rax, [dec_pos]
     inc rax
@@ -19576,6 +19935,15 @@ dec_forward_token:
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_Q
     mov [dec_mm_c], rax
+    cmp byte [gen_bf16], 0
+    jne .qkv_bf16
+    ; F32 resident Q/K/V matrices and output rows are contiguous. The same
+    ; row kernel computes all three projections in one launch with identical
+    ; per-output dot products. BF16 blocks retain their original padded layout.
+    mov dword [dec_mm_n], 3 * D24_HIDDEN_DIM
+    call dec_matmul
+    jmp .qkv_ready
+.qkv_bf16:
     call dec_matmul
     lea rax, [r14 + DEC_SQ_BYTES]
     mov [dec_mm_b], rax
@@ -19589,6 +19957,7 @@ dec_forward_token:
     add rax, DEC_ROWS_V
     mov [dec_mm_c], rax
     call dec_matmul
+.qkv_ready:
     ; rotary + qk norm at this absolute position: offset the trig tables
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_DIM * 8]
     imul rax, [dec_pos]
@@ -19602,22 +19971,19 @@ dec_forward_token:
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_Q
     mov [dec_ptr_a], rax
-    call dec_rotary_row
-    mov rax, [d_dec_rows]
-    add rax, DEC_ROWS_K
-    mov [dec_ptr_a], rax
-    call dec_rotary_row
+    call dec_rotary_pair
     ; value-embedding gate mix
     cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_HAS_VALUE_EMBED * 8], 0
     je .ve_done
-    call dec_gather_ve_row
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_LN1
     mov [dec_ptr_a], rax
     lea rax, [r14 + DEC_STAGE6_OFF]
     mov [dec_ptr_b], rax
-    mov rax, [d_dec_rows]
-    add rax, DEC_ROWS_VE
+    mov rax, r12
+    imul rax, DEC_ROW_BYTES
+    add rax, DEC_ROWS_VE_BATCH
+    add rax, [d_dec_rows]
     mov [dec_ptr_c], rax
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_V
@@ -19712,9 +20078,25 @@ dec_forward_token:
     mov [kernel_args + 8 * 8], rax
     mov rdi, [cu_func_kv_cache_decode]
     mov rsi, DEC_ROW_THREAD_BLOCKS
+    mov r8, 256
+    ; One CTA per complete head64, with ordered arithmetic and bounded shared
+    ; score storage. Other geometries and short prefixes retain the generic path.
+    cmp qword [dec_ctx], 128
+    jb .decode_attention_ready
+    cmp qword [dec_ctx], 2048
+    ja .decode_attention_ready
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8], 64
+    jne .decode_attention_ready
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    shl rax, 6
+    cmp rax, D24_HIDDEN_DIM
+    jne .decode_attention_ready
+    mov rdi, [cu_func_kv_cache_decode_tiled64]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 64
+.decode_attention_ready:
     mov rdx, 1
     mov rcx, 1
-    mov r8, 256
     mov r9, 1
     DEC_LAUNCH_TAIL
     ; attention projection and first residual
@@ -19806,6 +20188,7 @@ dec_forward_token:
     add rax, DEC_ROWS_RES2
     mov [dec_ptr_a], rax
     mov rax, [d_dec_rows]
+    add rax, DEC_ROWS_X0
     mov [dec_ptr_b], rax
     mov rax, [d_dec_rows]
     add rax, DEC_ROWS_CUR
@@ -19877,10 +20260,10 @@ dec_forward_token:
     pop rbx
     ret
 
-; rotary + per-head rmsnorm on the single row at [dec_ptr_a] using the
-; position-offset trig pointers staged in dec_cos_ptr/dec_sin_ptr;
-; r13 = plan row byte offset
-dec_rotary_row:
+; Rotate and normalize the Q/K rows together with the existing paired
+; kernel. Both use the same absolute-position trig pointers; each head's
+; arithmetic and reduction stay independent. r13 = plan row byte offset.
+dec_rotary_pair:
     lea rax, [dec_ptr_a]
     mov [kernel_args + 0 * 8], rax
     lea rax, [dec_cos_ptr]
@@ -19897,9 +20280,14 @@ dec_rotary_row:
     mov [kernel_args + 6 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_SCALE_F32_BITS * 8]
     mov [kernel_args + 7 * 8], rax
-    mov rdi, [cu_func_rotary_qk]
+    mov rax, [d_dec_rows]
+    add rax, DEC_ROWS_K
+    mov [dec_ptr_b], rax
+    lea rax, [dec_ptr_b]
+    mov [kernel_args + 8 * 8], rax
+    mov rdi, [cu_func_rotary_qk_pair]
     mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
-    mov rdx, 1
+    mov rdx, 2
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8]
     mov r9, 1
@@ -20728,10 +21116,9 @@ compute_ce_loss:
     ret
 
 %ifdef FUSE_RACE
-; device CE for train passes: ce_loss_rows reduces each logits row on device
-; and writes per-row losses into the dlogits buffer (scratch here; ce_grad
-; overwrites it immediately after), so only rows*4 bytes cross the bus and
-; the 16.7M host exp calls per pass disappear
+; Device CE transfers only one loss per row. Bounded F32 vocabularies fuse
+; the gradient and write losses after its complete image; the generic path
+; uses dlogits as temporary loss storage before the separate gradient launch.
 compute_ce_loss_device:
     lea rax, [d_lm_head_logits]
     mov [kernel_args + 0 * 8], rax
@@ -20743,12 +21130,21 @@ compute_ce_loss_device:
     mov [kernel_args + 3 * 8], rax
     lea rax, [lm_head_vocab_rows]
     mov [kernel_args + 4 * 8], rax
+%ifdef FUSE_RACE_REGISTER_CE
+    mov rdi, [cu_func_ce_loss_grad]
+    mov rsi, ((D24_BOUNDED_TOKEN_ROWS + 3) / 4)
+    mov rdx, 1
+    mov rcx, 1
+    mov r8, 32
+    mov r9, 4
+%else
     mov rdi, [cu_func_ce_loss_rows]
     mov rsi, D24_BOUNDED_TOKEN_ROWS
     mov rdx, 1
     mov rcx, 1
     mov r8, 256
     mov r9, 1
+%endif
     push 0
     lea rax, [kernel_args]
     push rax
@@ -20760,6 +21156,9 @@ compute_ce_loss_device:
     call cuda_ctx_synchronize
     lea rdi, [probe_out]
     mov rsi, [d_lm_head_dlogits]
+%ifdef FUSE_RACE_REGISTER_CE
+    add rsi, LM_HEAD_LOGIT_BYTES
+%endif
     mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
     call cuda_memcpy_dtoh
     fldz

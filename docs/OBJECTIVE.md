@@ -6,7 +6,8 @@ preserve inference weights and generate multiple tokens.
 
 NASM, the linker, Linux syscalls and the NVIDIA driver form the execution stack.
 The CPU assembly compiler prepares model plans, initialization assets and
-optimizer schedules. Independent numerical references check the results.
+optimizer schedules. Bash scripts orchestrate builds, training, promotion and
+generation. Independent numerical references check the results.
 
 ## Current scope
 
@@ -60,7 +61,24 @@ The complete workflows passed on Linux/RTX 4080 on 2026-11-11. All three
 configurations completed preparation, three real optimizer steps, checkpoint
 promotion, decode/replay and independent inference checks.
 
-Batched source `bee6122` passes 34 CPU tests, 77 compact-attention component
+Current source `7eb16b2` passes 34 CPU tests, fourteen fully independent
+training checks and three B3/A2/K3 production workflows through promotion and
+both inference modes. Seven paired 41-update comparisons retain exact native
+gradient and optimizer images. Fresh comparisons cover five model sizes and
+seventeen sequence/device-batch geometries, with ninety training samples per
+implementation and point. Four initial-weight inference configurations retain
+one warmup and five alternating measured requests per revision, with identical
+tokens and logits plus independent F32/generation-BF16 checks.
+
+One inherited strict three-update failure at `8/256/S256/B8/A1/K3` remains
+recorded with unchanged tolerances and byte-identical native control states.
+[Optimization validation](batch-optimization-validation.json) retains the five
+completed five-candidate contexts, selected and rejected changes, final numerical
+checks and remaining limits. The [scaling report](scaling.md) gives the current
+performance results and timing scope. Numerical/workflow verification and
+held-out language quality are separate acceptance areas.
+
+At the device-batching feature milestone, source `bee6122` passed 34 CPU tests, 77 compact-attention component
 checks and nine fully independent training comparisons, including device batches
 through 64 and sequence lengths through 2,048. Three production workflows pass
 at device batch three and accumulation two, including promotion, both inference
@@ -68,7 +86,7 @@ modes and independent logits. [Batching validation](batching-validation.json)
 retains the complete reports. Fresh sequence and device-batch comparisons retain
 ninety samples per point and implementation.
 
-Model-size performance source `37387ef` passes 32 CPU tests, all three production
+At the preceding accumulation milestone, source `37387ef` passed 32 CPU tests, all three production
 workflows at accumulation eight, five independent one-update comparisons and
 eight independent three-update trajectories. Fresh model-size, sequence and
 effective-batch comparisons retain ninety samples per implementation and point.

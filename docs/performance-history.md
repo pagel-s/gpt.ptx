@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | 5 agents ms | 24 agents ms | 29 agents ms | 39 agents ms | Latest speedup |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 2.52 | 2.49 | 2.10 | 5.23× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 4.61 | 4.47 | 3.99 | 5.73× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.05 | 8.18 | 7.32 | 6.32× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 22.41 | 21.88 | 19.75 | 6.92× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 42.67 | 41.87 | 37.46 | 8.96× |
+| Layers × width | Parameters | Original ms | 5 agents ms | 24 agents ms | 29 agents ms | 39 agents ms | Batch optimization ms | Latest speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 2.52 | 2.49 | 2.10 | 1.91 | 5.74× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 4.61 | 4.47 | 3.99 | 3.69 | 6.18× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.05 | 8.18 | 7.32 | 7.10 | 6.52× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 22.41 | 21.88 | 19.75 | 19.00 | 7.20× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 42.67 | 41.87 | 37.46 | 36.61 | 9.17× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -113,7 +113,7 @@ large-model 41-step drift remain recorded numerical limits.
 The twenty-four-agent [combined numerical records](https://github.com/pagel-s/baremetalchat/blob/a0b7a3a186ea15229dbbe9daf1d51ce682b58ecb/docs/training-validation.json)
 remain available at their published revision.
 
-The final milestone and fresh PyTorch comparisons run after all optimizer jobs
+These historical milestones and fresh PyTorch comparisons run after all optimizer jobs
 stop. One exclusive lock serializes builds, validation and measurements, and
 both implementations use CPUs 0–15. Earlier historical sweeps serialized GPU
 work but did not all fix CPU affinity. Every curve retains all ninety samples,
@@ -139,7 +139,8 @@ Long-context throughput increased about 18–21% at lengths 1,024–2,048, and a
 22% at length 512 with effective batch eight, against the previous measured
 state. The [scaling plots](scaling.md) include the previous assembly/PTX curves;
 [scaling history](training-scaling-progress.json) preserves both complete sweeps.
-Compiled PyTorch remains faster at length 2,048 and larger device batches.
+At that milestone, compiled PyTorch remained faster at length 2,048 and larger
+effective batches measured with `Bdev=1,A=N`.
 
 Short-model timings are multimodal: identical source and binary under both
 labels showed an apparent 6% timing difference at 6 layers, width 192. A longer
@@ -192,16 +193,56 @@ slices and per-sequence positions. The implementation passes 34 CPU tests,
 three B3/A2/K3 production workflows, including checkpoint promotion and both
 inference modes with independent logits.
 
-The new ninety-sample sweep reduces batch-eight update times from the preceding
+The feature milestone’s ninety-sample sweep reduces batch-eight update times from the preceding
 published 20.35 ms to 9.85 ms at context 128, and from 30.78 ms to 22.66 ms at
 context 512. Fresh compiled PyTorch takes 11.11 ms and 21.75 ms respectively.
-The batch figure retains the preceding accumulation curve; all four scaling
+The batch figure retains the preceding accumulation curve; these earlier scaling
 milestones remain in the [scaling history](training-scaling-progress.json).
 A separate same-source paired smoke confirms the batching gain. The
 [batching report](batching-validation.json) preserves its samples, complete
 independent gates and a failed PyTorch compiler attempt whose fresh-process
 resume completed every remaining point. The [current scaling report](scaling.md)
 gives each setting and physical batch configuration.
+
+The five-context batch-optimization milestone is `7eb16b2`. Five fresh Astra Ultra
+contexts used five candidates each and selected 17 assembly/PTX commits. Selected
+work improves ordered attention tiles, dense-product staging and register tiles,
+forward normalization, fused cross-entropy, decode input transfers, grouped
+projections/rotary launches and ordered KV-cache attention. Rejected exactness
+and performance candidates remain in the ledgers.
+
+The combined source passes 34 CPU tests, three B3/A2/K3 production workflows,
+fourteen fully independent training cases and all five model-size plus seventeen
+scaling comparisons against eager and compiled PyTorch. Each training timing
+retains ninety samples. Seven alternating K41 native comparisons preserve all
+four gradient and optimizer images byte for byte. Width-256 batch throughput
+increases about 4–16% against the merged batching source; the 4/512 wide case
+gains about 12%, and the small odd-length case is near-neutral. The new model-size
+and scaling sweeps share the same frozen source and preserve every old milestone.
+
+A strict `8/256/S256/B8/A1/K3` failure remains recorded: four gradient elements
+and nine parameter elements exceed the original tolerances. The final source
+reproduces its immutable parent’s native states and loss records byte for byte.
+The one-update case passes. This failure remains excluded from positive counts;
+tolerances are unchanged. Earlier long-trajectory, A64 and wide-head limits remain
+in the historical reports.
+
+Complete native inference requests preserve identical tokens and logit bits.
+The two context-512 models measure 1.31–1.32× throughput and the context-2,048
+model 2.18× against `bee6122`; the short context-37 request measures 0.96×.
+One warmup and five alternating measured repetitions per revision are retained.
+Separate F32 and generation-BF16 logits pass independent references. These are
+initial-weight timings; the trained-checkpoint workflows remain separately verified.
+
+A separate Bash promotion fix handles uutils `od` splitting long checkpoint-plan
+rows at internal buffer boundaries. It passes 28 parser checks and an actual
+16-layer/width-512 trained-checkpoint promotion, preserving frozen assets and
+training states. The [optimization validation](batch-optimization-validation.json)
+contains all five ledgers, raw reports, final combined checks, preserved failures,
+wrapper evidence and complete external validation-harness sources.
+[Inference measurements](inference-comparison.json) and the
+[current scaling report](scaling.md) give per-setting results. Held-out model
+quality and long-run convergence remain unmeasured.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and

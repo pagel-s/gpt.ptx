@@ -25,7 +25,7 @@ character can occupy several bytes.
 
 ## Requirements
 
-- Linux x86-64 with the glibc loader, Bash, NASM, GNU binutils/coreutils and `flock`.
+- Linux x86-64 with the glibc loader, Bash, NASM, GNU binutils, coreutils and `flock`.
 - NVIDIA `sm_80+` GPU and driver, with `libcuda.so` available to the linker and
   `libcuda.so.1` available at runtime.
 - `strace` for workflow verification.
@@ -96,61 +96,65 @@ a single-sequence inference executable for the selected checkpoint automatically
 
 ## Training performance
 
-RTX 4080, F32, context 128 bytes and batch one. The five model sizes span 0.92M
-to 51.64M parameters. Timings cover forward, backward and both optimizer updates;
-data preparation, setup, compilation and final checkpoint writes are excluded.
+RTX 4080, F32, context 128 bytes, device batch one and accumulation one. The five
+model sizes span 0.92M to 51.64M parameters. Timings cover forward, backward and
+both optimizer updates; data preparation, setup, compilation and final checkpoint
+writes are excluded. Current measurements use source `7eb16b2`.
 
-**Assembly/PTX has lower update latency than compiled PyTorch on all five model
-sizes and all seven batch-one sequence lengths tested.** At context 128 it
-provides 1.08–2.19× the compiled reference's throughput. Both references were
-rerun with exclusive GPU access and CPUs 0–15.
+**Assembly/PTX has lower median update latency than compiled PyTorch on all five
+model sizes**, providing 1.09–2.39× its throughput. Both implementations
+use exclusive GPU access and CPUs 0–15.
 
 ![Current training performance comparison](docs/training-comparison.svg)
 
-Sequence and effective-batch sweeps use the 8-layer, width-256 model. At context
-2,048, assembly/PTX takes 17.48 ms per update versus compiled PyTorch's 24.22 ms,
-about 39% more tokens per second.
+The sequence sweep uses the 8-layer, width-256 model. Assembly/PTX has lower
+median latency at all seven batch-one sequence lengths. At context 2,048,
+update times are 16.38 ms versus compiled PyTorch's 23.52 ms.
 
 ![Training performance across sequence lengths](docs/training-sequence.svg)
 
-Effective batch counts independent contexts contributing to one optimizer
-update. Both implementations process these sequences in a simultaneous device
-batch and average the same token-loss objective over the same contributing tokens.
-
-At batch eight and context 128, update times are 9.85 ms versus compiled
-PyTorch's 11.11 ms. At context 512 they are 22.66 ms versus 21.75 ms, a remaining
-4.2% latency gap. Dashed curves retain the preceding accumulation measurements:
-20.35 ms and 30.78 ms respectively. Small differences remain subject to timing
-variability.
+Effective batch is simultaneous device batch times gradient accumulation. Both
+implementations use `Bdev=N, A=1` for the current batch curves, with independent
+causal boundaries and the same mean token-loss objective. Assembly/PTX has lower
+medians in all nine measured batch settings at contexts 128, 512 and 1,024.
+At batch eight/context 512, update times are 20.19 ms versus compiled
+PyTorch's 20.92 ms; at context 1,024 they are 48.11 ms versus
+51.91 ms. Small differences remain subject to timing variability.
 
 ![Training performance across effective batch sizes](docs/training-batch.svg)
 
-[Scaling measurements and conditions](docs/scaling.md) include raw samples,
-throughput and numerical checks. Every point retains ninety samples. All builds,
-validation and timing share one exclusive resource lock. Quality evidence covers
-numerical parity and complete training-to-generation workflows; held-out
-language-quality evaluation remains future work.
+Dashed curves retain the device-batching baseline; dotted curves retain the older
+accumulation implementation. [Scaling measurements](docs/scaling.md) give all
+settings, raw samples and numerical checks. A separate 4-layer/width-512 model
+at batch eight/context 1,024 takes 73.71 ms versus compiled PyTorch’s 58.26 ms,
+a remaining 26.5% latency gap. Each training point retains ninety samples. Builds,
+validation and measurements share one exclusive resource lock.
 
-Thirty-nine optimization contexts improved assembly/PTX throughput by
-**5.2–9.0× against its original implementation**, reducing model-size step times
-from 10.97–335.63 ms to 2.10–37.46 ms. The history plot retains every milestone
-and the original PyTorch reference:
+Five further Astra Ultra contexts evaluated 25 candidates and selected 17
+assembly/PTX commits. Paired 41-update comparisons against the merged batching
+baseline measure 4–16% more throughput across the five width-256 batch settings;
+the small odd-length case is near-neutral. All seven pairs preserve complete
+gradient and optimizer images byte for byte. The model-size history now spans
+5.7–9.2× the original implementation's throughput and retains every
+milestone and the original PyTorch reference.
 
 ![Training performance improvement over time](docs/training-progress.svg)
 
-The preceding ten contexts used at most five candidates each. Their combined paired
-checks increased throughput about 58% at context 2,048 and 18% at context 512
-with effective batch eight. That source passes 32 CPU tests, three production
-workflows, thirteen independent numerical checks and three byte-exact 41-update
-comparisons. [Optimization history](docs/performance-history.md) records source
-revisions, rejected candidates, known numerical limits and all raw timing
-samples. Short-model timing variability remains documented.
+Complete native inference requests gain 1.31–1.32× throughput for the two
+context-512 models and 2.18× for the context-2,048 model, with identical tokens
+and logits. The short context-37 request measures 0.96×. These comparisons use
+initial weights, one warmup and five alternating timed repetitions per revision;
+[the inference report](docs/inference-comparison.json) retains all samples.
 
-Simultaneous batching passes 34 CPU tests, 77 attention component checks, nine
-fully independent training comparisons and three production workflows at device
-batch three with accumulation two. Checkpoint promotion and both inference modes
-pass independent logit checks. [Batching validation](docs/batching-validation.json)
-records these checks and the supported numerical scope.
+The final source passes 34 CPU tests, fourteen fully independent training checks
+and three B3/A2/K3 production workflows through promotion, decode/replay and
+independent logits. One inherited strict three-update failure at
+`8/256/S256/B8/A1/K3` remains recorded with unchanged tolerances.
+[Optimization validation](docs/batch-optimization-validation.json) and
+[history](docs/performance-history.md) preserve selected and rejected candidates,
+component checks, exact-state comparisons and numerical limits. Quality evidence
+covers numerical parity and working training-to-generation workflows; held-out
+language-quality evaluation remains future work.
 
 The original comparison at revision `f81e78d` is retained below. Compiled
 PyTorch was 2.1–6.9× faster in that initial sweep.
@@ -172,10 +176,9 @@ Optimizer output paths are shared across profiles: promote the result before
 training another profile. Snapshot names are protected against replacement.
 Cross-process optimizer-state recovery remains future work.
 
-Training uses one GPU, device batch size one and configurable accumulation.
-Held-out evaluation,
-periodic recovery checkpoints and long-run language-quality measurements remain
-areas for development.
+Training uses one GPU with configurable device batches and accumulation.
+Held-out evaluation, periodic recovery checkpoints and long-run language-quality
+measurements remain areas for development.
 
 ## Verification
 
@@ -198,9 +201,11 @@ MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 \
   bash build/verify_backward.sh custom
 ```
 
-On Linux/RTX 4080, all three workflows passed. Maximum independent logit errors
-were `1.94e-7`, `8.94e-7` and `2.15e-6` with accumulation eight. F32 backward checks passed 414
-finite-difference probes across 138 used parameter tensors, with a 0.2% relative
+At earlier source `37387ef` on Linux/RTX 4080, all three A8 workflows passed.
+Maximum independent logit errors were `1.94e-7`, `8.94e-7` and `2.15e-6`
+with accumulation eight.
+
+The recorded F32 backward checks passed 414 finite-difference probes across 138 used parameter tensors, with a 0.2% relative
 tolerance. Each tensor receives two directional probes and one sampled
 coordinate. [Detailed results](docs/workflow.md#recorded-verification) include
 scope and tolerances.

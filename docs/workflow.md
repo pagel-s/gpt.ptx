@@ -263,12 +263,19 @@ additional verification.
 
 ## Recorded verification
 
-Latest performance source `37387ef` passes 32 CPU tests, all three A8/K3
-production workflows, five independent K1 gates and eight independent K3 cases.
-Maximum independent logit errors remain `1.93715e-7` for small, `8.9407e-7` for
-medium and `2.14577e-6` for custom. Three complete K41 comparisons preserve exact
-gradient and optimizer images. The [scaling report](scaling.md) and
-[validation data](training-validation.json) record current results and limits.
+Current performance source `7eb16b2` passes 34 CPU tests, three B3/A2/K3
+production workflows and fourteen fully independent training checks. Seven paired
+41-update comparisons preserve exact native gradients and optimizer states.
+An inherited strict `8/256/S256/B8/A1/K3` failure remains recorded with unchanged
+tolerances. [Optimization validation](batch-optimization-validation.json) includes
+all final checks, the failed control comparison and complete external harnesses.
+The scaling report retains earlier results alongside current measurements.
+
+The current promotion wrapper reads plan records one qword at a time, supporting
+coreutils implementations that split long formatted rows at internal buffers.
+The portability fix passes 28 parser checks and an actual 16-layer/width-512
+trained-checkpoint promotion with identical frozen assets and training states;
+[optimization validation](batch-optimization-validation.json) retains the evidence.
 
 Hardening source `3bd80c0` passes all 32 CPU tests, three A8/K3 workflows,
 five model-size K1 gates and five fully independent K3 cases. The
@@ -283,7 +290,7 @@ were `1.93715e-7` for small, `8.9407e-7` for medium and `2.14577e-6` for custom.
 Independent three-update loss, full-gradient and complete optimizer-state
 comparisons also passed at `4/128/S37/A3`, `8/256/S513/A2`,
 `8/256/S2048/A1` and `8/256/S512/A8`. All 32 CPU tests passed on the combined source.
-The [scaling report](scaling.md) records the final performance and numerical gates.
+The [scaling report](scaling.md) retains these historical results alongside the current measurements.
 
 On 2026-11-11, Linux/RTX 4080 passed all three workflows at revision `8ec36f0`:
 
