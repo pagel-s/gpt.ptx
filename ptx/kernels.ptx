@@ -8831,11 +8831,27 @@ $L_token_batch_current_offset_batch_ret:
     add.s64 %rd4, %rd1, %rd3;
     add.s64 %rd5, %rd2, %rd3;
     ld.global.f32 %f2, [%rd5];
-    mul.f32 %f2, %f2, %f1;
+    mul.rn.f32 %f2, %f2, %f1;
+    // Integer powers of two have exact reciprocal encodings. Multiplication
+    // gives the same rounded F32 quotient, including gradual underflow.
+    sub.u32 %r7, %r1, 1;
+    and.b32 %r7, %r7, %r1;
+    setp.eq.u32 %p2, %r7, 0;
+    setp.ne.u32 %p3, %r1, 0;
+    and.pred %p2, %p2, %p3;
+    @!%p2 bra $L_scale_accum_f32_general_divide;
+    bfind.u32 %r7, %r1;
+    sub.u32 %r7, 127, %r7;
+    shl.b32 %r7, %r7, 23;
+    mov.b32 %f3, %r7;
+    mul.rn.f32 %f2, %f2, %f3;
+    bra $L_scale_accum_f32_divided;
+$L_scale_accum_f32_general_divide:
     cvt.rn.f32.u32 %f3, %r1;
     div.rn.f32 %f2, %f2, %f3;
+$L_scale_accum_f32_divided:
     ld.global.f32 %f4, [%rd4];
-    add.f32 %f4, %f4, %f2;
+    add.rn.f32 %f4, %f4, %f2;
     st.global.f32 [%rd4], %f4;
 $L_sa_ret:
     ret;
@@ -8871,9 +8887,25 @@ $L_sa_ret:
     add.s64 %rd5, %rd2, %rd3;
     ld.global.f32 %f1, [%rd4];
     ld.global.f32 %f2, [%rd5];
+    // Integer powers of two have exact reciprocal encodings. Multiplication
+    // gives the same rounded F32 quotient, including gradual underflow.
+    sub.u32 %r7, %r1, 1;
+    and.b32 %r7, %r7, %r1;
+    setp.eq.u32 %p2, %r7, 0;
+    setp.ne.u32 %p3, %r1, 0;
+    and.pred %p2, %p2, %p3;
+    @!%p2 bra $L_accum_add_div_f32_general_divide;
+    bfind.u32 %r7, %r1;
+    sub.u32 %r7, 127, %r7;
+    shl.b32 %r7, %r7, 23;
+    mov.b32 %f3, %r7;
+    mul.rn.f32 %f2, %f2, %f3;
+    bra $L_accum_add_div_f32_divided;
+$L_accum_add_div_f32_general_divide:
     cvt.rn.f32.u32 %f3, %r1;
     div.rn.f32 %f2, %f2, %f3;
-    add.f32 %f1, %f1, %f2;
+$L_accum_add_div_f32_divided:
+    add.rn.f32 %f1, %f1, %f2;
     st.global.f32 [%rd4], %f1;
 
 $L_accum_add_div_ret:
@@ -56328,5 +56360,59 @@ $L_mp12832split4_store:
     mul.wide.u32 %rd5, %r18, 4;
     add.s64 %rd6, %rd3, %rd5;
     st.global.f32 [%rd6], %f32;
+    ret;
+}
+
+
+.visible .entry scale_store_f32(
+    .param .u64 dst,
+    .param .u64 grad,
+    .param .f32 alpha,
+    .param .u32 divisor,
+    .param .u32 N
+)
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<8>;
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [grad];
+    ld.param.f32 %f1, [alpha];
+    ld.param.u32 %r1, [divisor];
+    ld.param.u32 %r2, [N];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra $L_ss_ret;
+    mul.wide.u32 %rd3, %r6, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+    ld.global.f32 %f2, [%rd5];
+    mul.rn.f32 %f2, %f2, %f1;
+    // Integer powers of two have exact reciprocal encodings. Multiplication
+    // gives the same rounded F32 quotient, including gradual underflow.
+    sub.u32 %r7, %r1, 1;
+    and.b32 %r7, %r7, %r1;
+    setp.eq.u32 %p2, %r7, 0;
+    setp.ne.u32 %p3, %r1, 0;
+    and.pred %p2, %p2, %p3;
+    @!%p2 bra $L_scale_store_f32_general_divide;
+    bfind.u32 %r7, %r1;
+    sub.u32 %r7, 127, %r7;
+    shl.b32 %r7, %r7, 23;
+    mov.b32 %f3, %r7;
+    mul.rn.f32 %f2, %f2, %f3;
+    bra $L_scale_store_f32_divided;
+$L_scale_store_f32_general_divide:
+    cvt.rn.f32.u32 %f3, %r1;
+    div.rn.f32 %f2, %f2, %f3;
+$L_scale_store_f32_divided:
+    mov.f32 %f4, 0f00000000;
+    add.rn.f32 %f4, %f4, %f2;
+    st.global.f32 [%rd4], %f4;
+$L_ss_ret:
     ret;
 }
