@@ -14,12 +14,16 @@ The verified models are `small` (4 layers, width 128, context 32), `medium`
 (6/192/64) and `custom` (8/256/128). They use one GPU, 256 byte tokens, real token
 embeddings, an untied head, Muon and AdamW. The compiler accepts additional
 geometries within the bounds documented in the [workflow](workflow.md).
+Device batch size is one. Configurable accumulation averages independent
+contexts before each update; model size, context length and accumulation are
+build-time choices. Performance and numerical sweeps cover additional models
+through 51.64M parameters and sequence lengths through 2,048 byte tokens.
 
 Training keeps parameters and optimizer state across all steps in one process.
 Each new invocation starts fresh optimizer moments and a fresh schedule. The
 saved cursor records data progress; named promotions preserve inference weights.
-Cross-process optimizer-state recovery, larger GPU-tested models and long-run
-language-quality evaluation remain future work.
+Cross-process optimizer-state recovery, simultaneous multi-sequence device
+batches and long-run language-quality evaluation remain future work.
 
 ## Acceptance criteria
 
@@ -36,6 +40,9 @@ language-quality evaluation remain future work.
 6. Independently recompute inference logits and mean training cross-entropy,
    inspect complete checkpoint state and probe gradients for every used tensor.
 7. Verify the execution stack through process traces and retain test reports.
+8. Compare completed training steps across model sizes, sequence lengths and
+   effective batches against F32 PyTorch, with isolated measurements, explicit
+   device-batch/accumulation labels and retained raw samples.
 
 `bash build/verify_workflow.sh` exercises all three configurations in isolated
 working copies. `build/verify_backward.sh` checks fresh one-step training runs.

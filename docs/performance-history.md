@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | After five agents ms | After nineteen agents ms | Latest speedup |
-|---|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.34 | 3.28× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.23 | 4.37× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.51 | 5.43× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 23.46 | 5.83× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 44.23 | 7.59× |
+| Layers × width | Parameters | Original ms | After five agents ms | After nineteen agents ms | After twenty-four agents ms | Latest speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.34 | 2.52 | 4.35× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 5.23 | 4.61 | 4.96× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.51 | 8.05 | 5.74× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 23.46 | 22.41 | 6.10× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 44.23 | 42.67 | 7.87× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -87,6 +87,35 @@ tolerances. A fully independent large-model trajectory accumulates F32 drift
 and fails 228 elementwise checks in 26 tensor/field pairs; a final step seeded
 from the native step-40 state passes every original tolerance. The raw history
 records both results, including per-tensor failures. Tolerances are unchanged.
+
+The twenty-four-agent milestone is `2a41b13`. Five fresh contexts used at most
+five candidates each, with 5, 4, 4, 5 and 5 attempts respectively. Selected
+changes add asynchronous partial-row products, accumulation over independent
+contexts, bounded long-sequence snapshots with allocation fallback, register
+attention reductions and deterministic device embedding-gradient accumulation.
+Resident gradient means feed AdamW directly. Implementation changes are confined
+to assembly, assembly includes and PTX.
+
+The combined source passed all five one-step loss, full-gradient and complete
+optimizer-state gates, all 32 CPU tests and all three production workflows at
+accumulation eight. Fully independent three-update comparisons also passed at
+`4/128/S37/A3`, `8/256/S512/A2` and `16/512/S1024/A1`. Selected patches separately
+retained byte-identical 41-step native states in their paired checks; forced
+optional-allocation failures exercised the replay and host-staging fallbacks.
+
+An independent two-update `4/128/S32/A64` trajectory exceeds the original
+elementwise parameter tolerance for WTE, with maximum absolute difference
+`7.5506e-5`; loss, gradients and moments pass. Checking independent gradients
+and then feeding native gradients to the reference optimizer passes both
+updates, with maximum parameter error `1.49e-8`. This result and the earlier
+large-model 41-step drift remain recorded numerical limits.
+
+The final milestone and fresh PyTorch comparisons run after all optimizer jobs
+stop. One exclusive lock serializes builds, validation and measurements, and
+both implementations use CPUs 0–15. Earlier historical sweeps serialized GPU
+work but did not all fix CPU affinity. Every curve retains all ninety samples,
+including slower first repetitions. The [current scaling report](scaling.md)
+contains fresh PyTorch measurements, sequence and effective-batch sweeps.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and
