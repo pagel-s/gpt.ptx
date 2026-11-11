@@ -2004,6 +2004,8 @@ section .data
     softmax_backward_window_stores_kernel_name db "softmax_backward_window_stores_f32", 0
     softmax_backward_window_register_kernel_name db "softmax_backward_window_register_f32", 0
 
+    kv_cache_decode_tiled64_kernel_name db "kv_cache_decode_tiled64_ordered_f32", 0
+
 section .bss
     manifest_buf resb MANIFEST_BYTES
     manifest_read_probe resb 1
@@ -2563,6 +2565,8 @@ section .bss
     cu_func_softmax_backward_mask_long_register resq 1
     cu_func_softmax_backward_window_stores resq 1
     cu_func_softmax_backward_window_register resq 1
+
+    cu_func_kv_cache_decode_tiled64 resq 1
 
 section .text
 global _start
@@ -7748,6 +7752,10 @@ _start:
     lea rdi, [cu_func_kv_cache_decode]
     mov rsi, [cu_module]
     lea rdx, [kv_cache_decode_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_kv_cache_decode_tiled64]
+    mov rsi, [cu_module]
+    lea rdx, [kv_cache_decode_tiled64_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_attention_value_backward_probs]
     mov rsi, [cu_module]
@@ -20070,9 +20078,25 @@ dec_forward_token:
     mov [kernel_args + 8 * 8], rax
     mov rdi, [cu_func_kv_cache_decode]
     mov rsi, DEC_ROW_THREAD_BLOCKS
+    mov r8, 256
+    ; One CTA per complete head64, with ordered arithmetic and bounded shared
+    ; score storage. Other geometries and short prefixes retain the generic path.
+    cmp qword [dec_ctx], 128
+    jb .decode_attention_ready
+    cmp qword [dec_ctx], 2048
+    ja .decode_attention_ready
+    cmp qword [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_DIM * 8], 64
+    jne .decode_attention_ready
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    shl rax, 6
+    cmp rax, D24_HIDDEN_DIM
+    jne .decode_attention_ready
+    mov rdi, [cu_func_kv_cache_decode_tiled64]
+    mov rsi, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROTARY_HEAD_COUNT * 8]
+    mov r8, 64
+.decode_attention_ready:
     mov rdx, 1
     mov rcx, 1
-    mov r8, 256
     mov r9, 1
     DEC_LAUNCH_TAIL
     ; attention projection and first residual

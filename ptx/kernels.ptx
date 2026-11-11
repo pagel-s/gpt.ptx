@@ -111489,3 +111489,306 @@ L_reduce:
 L_done:
     ret;
 }
+
+// Head64 decode attention: coalesced K tiles, one CTA per head, and original
+// increasing-index dot/softmax/value arithmetic. Used only by guarded decode.
+.visible .entry kv_cache_decode_tiled64_ordered_f32(
+    .param .u64 Q,
+    .param .u64 KCache,
+    .param .u64 VCache,
+    .param .u64 Out,
+    .param .u32 ContextLen,
+    .param .u32 HeadCount,
+    .param .u32 HeadDim,
+    .param .f32 Scale,
+    .param .u32 N
+)
+{
+    .reg .pred %p<8>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<32>;
+    .shared .align 16 .f32 kdo_scores[2048];
+    .shared .align 16 .f32 kdo_keys[4160];
+    .shared .align 16 .f32 kdo_query[64];
+    .shared .align 8 .f32 kdo_stats[2];
+    ld.param.u64 %rd1, [Q];
+    ld.param.u64 %rd2, [KCache];
+    ld.param.u64 %rd3, [VCache];
+    ld.param.u64 %rd4, [Out];
+    ld.param.u32 %r1, [ContextLen];
+    ld.param.u32 %r2, [HeadCount];
+    ld.param.u32 %r3, [HeadDim];
+    ld.param.u32 %r4, [N];
+    ld.param.f32 %f1, [Scale];
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %tid.x;
+    mov.u32 %r7, %ntid.x;
+    setp.ne.u32 %p1, %r7, 64;
+    @%p1 bra $L_kdo_ret;
+    setp.ne.u32 %p1, %r3, 64;
+    @%p1 bra $L_kdo_ret;
+    setp.ge.u32 %p1, %r5, %r2;
+    @%p1 bra $L_kdo_ret;
+    setp.eq.u32 %p1, %r1, 0;
+    @%p1 bra $L_kdo_ret;
+    setp.gt.u32 %p1, %r1, 2048;
+    @%p1 bra $L_kdo_ret;
+    mul.lo.u32 %r7, %r2, 64;
+    setp.ne.u32 %p1, %r7, %r4;
+    @%p1 bra $L_kdo_ret;
+    mov.u32 %r20, kdo_scores;
+    mov.u32 %r21, kdo_keys;
+    mov.u32 %r22, kdo_query;
+    mov.u32 %r23, kdo_stats;
+    mad.lo.u32 %r8, %r5, 64, %r6;
+    mul.wide.u32 %rd5, %r8, 4;
+    add.u64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    mad.lo.u32 %r9, %r6, 4, %r22;
+    st.shared.f32 [%r9], %f2;
+    mov.u32 %r24, 0;
+$L_kdo_tile:
+    mov.u32 %r25, %r6;
+$L_kdo_stage:
+    setp.ge.u32 %p1, %r25, 4096;
+    @%p1 bra $L_kdo_staged;
+    shr.u32 %r26, %r25, 6;
+    and.b32 %r27, %r25, 63;
+    add.u32 %r28, %r24, %r26;
+    mad.lo.u32 %r29, %r28, %r2, %r5;
+    mad.lo.u32 %r29, %r29, 64, %r27;
+    mul.wide.u32 %rd5, %r29, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    mov.f32 %f2, 0f00000000;
+    setp.lt.u32 %p2, %r28, %r1;
+    @%p2 ld.global.f32 %f2, [%rd6];
+    mad.lo.u32 %r30, %r26, 65, %r27;
+    mad.lo.u32 %r30, %r30, 4, %r21;
+    st.shared.f32 [%r30], %f2;
+    add.u32 %r25, %r25, 64;
+    bra $L_kdo_stage;
+$L_kdo_staged:
+    bar.sync 0;
+    add.u32 %r31, %r24, %r6;
+    setp.ge.u32 %p1, %r31, %r1;
+    @%p1 bra $L_kdo_score_done;
+    mul.lo.u32 %r34, %r6, 260;
+    add.u32 %r34, %r34, %r21;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r32, 0;
+$L_kdo_dot:
+    shl.b32 %r33, %r32, 2;
+    add.u32 %r35, %r34, %r33;
+    add.u32 %r33, %r22, %r33;
+    ld.shared.f32 %f4, [%r33+0];
+    ld.shared.f32 %f12, [%r35+0];
+    ld.shared.f32 %f5, [%r33+4];
+    ld.shared.f32 %f13, [%r35+4];
+    ld.shared.f32 %f6, [%r33+8];
+    ld.shared.f32 %f14, [%r35+8];
+    ld.shared.f32 %f7, [%r33+12];
+    ld.shared.f32 %f15, [%r35+12];
+    ld.shared.f32 %f8, [%r33+16];
+    ld.shared.f32 %f16, [%r35+16];
+    ld.shared.f32 %f9, [%r33+20];
+    ld.shared.f32 %f17, [%r35+20];
+    ld.shared.f32 %f10, [%r33+24];
+    ld.shared.f32 %f18, [%r35+24];
+    ld.shared.f32 %f11, [%r33+28];
+    ld.shared.f32 %f19, [%r35+28];
+    fma.rn.f32 %f2, %f4, %f12, %f2;
+    fma.rn.f32 %f2, %f5, %f13, %f2;
+    fma.rn.f32 %f2, %f6, %f14, %f2;
+    fma.rn.f32 %f2, %f7, %f15, %f2;
+    fma.rn.f32 %f2, %f8, %f16, %f2;
+    fma.rn.f32 %f2, %f9, %f17, %f2;
+    fma.rn.f32 %f2, %f10, %f18, %f2;
+    fma.rn.f32 %f2, %f11, %f19, %f2;
+    add.u32 %r32, %r32, 8;
+    setp.lt.u32 %p1, %r32, 64;
+    @%p1 bra $L_kdo_dot;
+    mul.f32 %f2, %f2, %f1;
+    mad.lo.u32 %r33, %r31, 4, %r20;
+    st.shared.f32 [%r33], %f2;
+$L_kdo_score_done:
+    bar.sync 0;
+    add.u32 %r24, %r24, 64;
+    setp.lt.u32 %p1, %r24, %r1;
+    @%p1 bra $L_kdo_tile;
+    setp.ne.u32 %p1, %r6, 0;
+    @%p1 bra $L_kdo_max_done;
+    mov.f32 %f2, 0fff800000;
+    mov.u32 %r25, 0;
+$L_kdo_max:
+    mad.lo.u32 %r26, %r25, 4, %r20;
+    ld.shared.f32 %f3, [%r26];
+    max.f32 %f2, %f2, %f3;
+    add.u32 %r25, %r25, 1;
+    setp.lt.u32 %p1, %r25, %r1;
+    @%p1 bra $L_kdo_max;
+    st.shared.f32 [%r23], %f2;
+$L_kdo_max_done:
+    bar.sync 0;
+    ld.shared.f32 %f2, [%r23];
+    mov.u32 %r25, %r6;
+$L_kdo_exp:
+    setp.ge.u32 %p1, %r25, %r1;
+    @%p1 bra $L_kdo_exp_done;
+    mad.lo.u32 %r26, %r25, 4, %r20;
+    ld.shared.f32 %f3, [%r26];
+    sub.f32 %f3, %f3, %f2;
+    mul.f32 %f3, %f3, 0f3fb8aa3b;
+    ex2.approx.f32 %f3, %f3;
+    st.shared.f32 [%r26], %f3;
+    add.u32 %r25, %r25, 64;
+    bra $L_kdo_exp;
+$L_kdo_exp_done:
+    bar.sync 0;
+    setp.ne.u32 %p1, %r6, 0;
+    @%p1 bra $L_kdo_sum_done;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r25, 0;
+$L_kdo_sum8:
+    add.u32 %r26, %r25, 7;
+    setp.ge.u32 %p1, %r26, %r1;
+    @%p1 bra $L_kdo_sum_tail;
+    mad.lo.u32 %r26, %r25, 4, %r20;
+    ld.shared.f32 %f4, [%r26+0];
+    ld.shared.f32 %f5, [%r26+4];
+    ld.shared.f32 %f6, [%r26+8];
+    ld.shared.f32 %f7, [%r26+12];
+    ld.shared.f32 %f8, [%r26+16];
+    ld.shared.f32 %f9, [%r26+20];
+    ld.shared.f32 %f10, [%r26+24];
+    ld.shared.f32 %f11, [%r26+28];
+    add.f32 %f2, %f2, %f4;
+    add.f32 %f2, %f2, %f5;
+    add.f32 %f2, %f2, %f6;
+    add.f32 %f2, %f2, %f7;
+    add.f32 %f2, %f2, %f8;
+    add.f32 %f2, %f2, %f9;
+    add.f32 %f2, %f2, %f10;
+    add.f32 %f2, %f2, %f11;
+    add.u32 %r25, %r25, 8;
+    bra $L_kdo_sum8;
+$L_kdo_sum_tail:
+    setp.ge.u32 %p1, %r25, %r1;
+    @%p1 bra $L_kdo_sum_store;
+    mad.lo.u32 %r26, %r25, 4, %r20;
+    ld.shared.f32 %f3, [%r26];
+    add.f32 %f2, %f2, %f3;
+    add.u32 %r25, %r25, 1;
+    bra $L_kdo_sum_tail;
+$L_kdo_sum_store:
+    st.shared.f32 [%r23+4], %f2;
+$L_kdo_sum_done:
+    bar.sync 0;
+    ld.shared.f32 %f2, [%r23+4];
+    rcp.rn.f32 %f3, %f2;
+    mov.u32 %r25, %r6;
+$L_kdo_weight:
+    setp.ge.u32 %p1, %r25, %r1;
+    @%p1 bra $L_kdo_weight_done;
+    mad.lo.u32 %r26, %r25, 4, %r20;
+    ld.shared.f32 %f4, [%r26];
+    mul.f32 %f4, %f4, %f3;
+    st.shared.f32 [%r26], %f4;
+    add.u32 %r25, %r25, 64;
+    bra $L_kdo_weight;
+$L_kdo_weight_done:
+    bar.sync 0;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r25, 0;
+$L_kdo_value8:
+    add.u32 %r26, %r25, 7;
+    setp.ge.u32 %p1, %r26, %r1;
+    @%p1 bra $L_kdo_value_tail;
+    mad.lo.u32 %r26, %r25, 4, %r20;
+    ld.shared.f32 %f4, [%r26+0];
+    add.u32 %r27, %r25, 0;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f12, [%rd6];
+    ld.shared.f32 %f5, [%r26+4];
+    add.u32 %r27, %r25, 1;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f13, [%rd6];
+    ld.shared.f32 %f6, [%r26+8];
+    add.u32 %r27, %r25, 2;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f14, [%rd6];
+    ld.shared.f32 %f7, [%r26+12];
+    add.u32 %r27, %r25, 3;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f15, [%rd6];
+    ld.shared.f32 %f8, [%r26+16];
+    add.u32 %r27, %r25, 4;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f16, [%rd6];
+    ld.shared.f32 %f9, [%r26+20];
+    add.u32 %r27, %r25, 5;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f17, [%rd6];
+    ld.shared.f32 %f10, [%r26+24];
+    add.u32 %r27, %r25, 6;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f18, [%rd6];
+    ld.shared.f32 %f11, [%r26+28];
+    add.u32 %r27, %r25, 7;
+    mad.lo.u32 %r28, %r27, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f19, [%rd6];
+    fma.rn.f32 %f2, %f4, %f12, %f2;
+    fma.rn.f32 %f2, %f5, %f13, %f2;
+    fma.rn.f32 %f2, %f6, %f14, %f2;
+    fma.rn.f32 %f2, %f7, %f15, %f2;
+    fma.rn.f32 %f2, %f8, %f16, %f2;
+    fma.rn.f32 %f2, %f9, %f17, %f2;
+    fma.rn.f32 %f2, %f10, %f18, %f2;
+    fma.rn.f32 %f2, %f11, %f19, %f2;
+    add.u32 %r25, %r25, 8;
+    bra $L_kdo_value8;
+$L_kdo_value_tail:
+    setp.ge.u32 %p1, %r25, %r1;
+    @%p1 bra $L_kdo_store;
+    mad.lo.u32 %r26, %r25, 4, %r20;
+    ld.shared.f32 %f3, [%r26];
+    mad.lo.u32 %r28, %r25, %r2, %r5;
+    mad.lo.u32 %r28, %r28, 64, %r6;
+    mul.wide.u32 %rd5, %r28, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f4, [%rd6];
+    fma.rn.f32 %f2, %f3, %f4, %f2;
+    add.u32 %r25, %r25, 1;
+    bra $L_kdo_value_tail;
+$L_kdo_store:
+    mad.lo.u32 %r8, %r5, 64, %r6;
+    mul.wide.u32 %rd5, %r8, 4;
+    add.u64 %rd6, %rd4, %rd5;
+    st.global.f32 [%rd6], %f2;
+$L_kdo_ret:
+    ret;
+}
