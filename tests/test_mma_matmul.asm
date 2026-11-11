@@ -27,6 +27,8 @@ section .data
     strip_name db "matmul_transb_mma_strip", 0
     bwd_a_name db "matmul_transb_mma_backward_a", 0
     bwd_b_name db "matmul_transb_mma_backward_b", 0
+    bwd_a_tiled_name db "matmul_transb_mma_backward_a_tiled", 0
+    bwd_b_tiled_name db "matmul_transb_mma_backward_b_tiled", 0
     a_in incbin "tests/golden/mma_A_bf16.bin"
     b_in incbin "tests/golden/mma_B_bf16.bin"
     dc_in incbin "tests/golden/mma_dC_bf16.bin"
@@ -34,6 +36,10 @@ section .data
     strip_out_file db "tests/golden/mma_strip_gpu.bin", 0
     bwd_a_out_file db "tests/golden/mma_bwd_a_gpu.bin", 0
     bwd_b_out_file db "tests/golden/mma_bwd_b_gpu.bin", 0
+    bwd_a_tiled_out_file db "tests/golden/mma_bwd_a_tiled_gpu.bin", 0
+    bwd_b_tiled_out_file db "tests/golden/mma_bwd_b_tiled_gpu.bin", 0
+    tiled_name db "matmul_transb_mma_tiled", 0
+    tiled_out_file db "tests/golden/mma_tiled_gpu.bin", 0
 
 section .bss
     cu_device resq 1
@@ -129,6 +135,42 @@ _start:
     mov rdx, C_BYTES
     call cuda_memcpy_dtoh
     mov rdi, out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_out]
+    mov rdx, C_BYTES
+    call sys_write
+    mov rdi, [fd]
+    call sys_close
+
+    ; --- smem-tiled kernel: same inputs + args, 64x64 block tiles ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [tiled_name]
+    call cuda_module_get_function
+    mov rdi, [cu_func]
+    mov rsi, (MMA_N + 63) / 64      ; grid.x = 64-col tiles
+    mov rdx, (MMA_M + 63) / 64      ; grid.y = 64-row tiles
+    mov rcx, 1
+    mov r8, 128                     ; block.x = 4 warps
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [h_out]
+    mov rsi, [d_c]
+    mov rdx, C_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, tiled_out_file
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
     call sys_open
@@ -249,6 +291,42 @@ _start:
     mov rdi, [fd]
     call sys_close
 
+    ; --- backward_a tiled: same contract, 64x64 output tile ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [bwd_a_tiled_name]
+    call cuda_module_get_function
+    mov rdi, [cu_func]
+    mov rsi, (MMA_K + 63) / 64       ; grid.x = K/64
+    mov rdx, (MMA_M + 63) / 64       ; grid.y = M/64
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [h_bwd]
+    mov rsi, [d_da]
+    mov rdx, DA_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, bwd_a_tiled_out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_bwd]
+    mov rdx, DA_BYTES
+    call sys_write
+    mov rdi, [fd]
+    call sys_close
+
     ; --- backward_b: dB[N,K] = dC^T[N,M] @ A[M,K] (params A,dC,dB,M,N,K) ---
     lea rdi, [cu_func]
     mov rsi, [cu_module]
@@ -286,6 +364,42 @@ _start:
     mov rdx, DB_BYTES
     call cuda_memcpy_dtoh
     mov rdi, bwd_b_out_file
+    mov rsi, O_WRONLY | O_CREAT | O_TRUNC
+    mov rdx, 420
+    call sys_open
+    mov [fd], rax
+    mov rdi, [fd]
+    lea rsi, [h_bwd]
+    mov rdx, DB_BYTES
+    call sys_write
+    mov rdi, [fd]
+    call sys_close
+
+    ; --- backward_b tiled: same contract, 64x64 output tile ---
+    lea rdi, [cu_func]
+    mov rsi, [cu_module]
+    lea rdx, [bwd_b_tiled_name]
+    call cuda_module_get_function
+    mov rdi, [cu_func]
+    mov rsi, (MMA_K + 63) / 64       ; grid.x = K/64
+    mov rdx, (MMA_N + 63) / 64       ; grid.y = N/64
+    mov rcx, 1
+    mov r8, 128
+    mov r9, 1
+    push 0
+    lea rax, [kernel_args]
+    push rax
+    push 0
+    push 0
+    push 1
+    call cuda_launch_kernel
+    add rsp, 40
+    call cuda_ctx_synchronize
+    lea rdi, [h_bwd]
+    mov rsi, [d_db]
+    mov rdx, DB_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, bwd_b_tiled_out_file
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
     call sys_open

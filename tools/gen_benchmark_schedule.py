@@ -1,6 +1,7 @@
 import math
 import fcntl
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -988,6 +989,12 @@ RUNTIME_POLICY_TIERS = [
     (0, 4096, 1 << 20, 1 << 20),
     (1, 4096, 256 << 20, 1 << 30),
     (2, 64 << 20, 1 << 30, 6 << 30),
+    # tier 3: for larger device_batch on big GPUs (>=24GB free). db>16 doubles the micro_token_count
+    # workspace buffers (e.g. fc -> 1.6GB at db=32) past tier-2's 1GB/row cap -> they get skipped ->
+    # null ptr -> crash. This tier lifts row_max to 3GB + residency cap to 22GB so those whitelisted
+    # buffers allocate; the non-whitelisted attention slots (6.4GB at db=32) stay skipped either way.
+    # The tier picker takes the largest tier whose cap <= free mem, so small GPUs still get tier<=2.
+    (3, 64 << 20, 3 << 30, 22 << 30),
 ]
 
 BUFFER_KIND = {
@@ -1007,7 +1014,21 @@ ACTIVATION_SCOPE = {
 DTYPE = {
     "f32": 0,
     "i32": 1,
+    "bf16": 2,
 }
+DTYPE_SIZE = {"f32": 4, "i32": 4, "bf16": 2}
+
+# D24_BF16_ACT: activation-workspace slots stored bf16 (halved). Env-gated so the default
+# plan is byte-identical. Grows as bf16 slices land (Slice 1: mlp_act).
+BF16_ACT_SLOTS = set()
+if os.environ.get("D24_BF16_ACT") == "1":
+    BF16_ACT_SLOTS = {"mlp_act"}
+
+# D24_BF16_ACT also stores the attention scores buffer (d_attention_scores, reused for dscores)
+# bf16 -- halve its allocation byte count (probe_values*2 not *4). Separate from the activation
+# workspace plan: d_attention_scores is cuMemAlloc'd directly from SCORE_PROBE_BYTE_COUNT.
+SCORES_BF16 = os.environ.get("D24_BF16_ACT") == "1"
+SCORE_DTYPE_BYTES = 2 if SCORES_BF16 else 4
 
 ACTIVATION_KIND = {
     "tokens": 0,
@@ -1292,13 +1313,73 @@ SCHEDULE_CASES = [
         # no base gradient image is required.
         real_gradient_contributions=True,
     ),
+    ScheduleConfig(
+        # wide d24 profile: 512-token window makes the step matmul-dominated
+        # (real training shape) and wmma-eligible (512 % 16 == 0). Kept as the
+        # mid-width throughput profile; the bounded 2-row speedrun profile
+        # remains the bit-exact verification vehicle.
+        name="nanochat_d24_speedrun_seq512",
+        depth=24,
+        target_param_data_ratio=8.0,
+        device_batch_size=16,
+        world_size=8,
+        real_gradient_contributions=True,
+        bounded_token_rows=512,
+    ),
+    ScheduleConfig(
+        # FULL nanochat context: token_rows == seq_len == 2048, so the SSSL
+        # window pattern is finally active (18 layers see a 512-token window,
+        # 6 see the full 2048) and attention is the real O(seq^2) shape. This
+        # is the parity profile for the speedrun comparison. Only links in RACE
+        # trim: the diagnostic backward row samples cost 1.18MB/token-row of
+        # .bss and would blow the +-2GB R_X86_64_32S relocation range.
+        name="nanochat_d24_speedrun_seq2048",
+        depth=24,
+        target_param_data_ratio=8.0,
+        device_batch_size=16,
+        world_size=8,
+        real_gradient_contributions=True,
+        bounded_token_rows=2048,
+    ),
 ]
+
+
+def apply_env_overrides(config):
+    """Env-var overrides applied at generation time (main + schedule_config_by_name).
+    - D24_BOUNDED_TOKEN_ROWS_OVERRIDE: per-microstep token budget (mult of 64; note it
+      is capped at seq_len downstream, so >seq_len only sizes the AdamW grad sample).
+    - D24_DEVICE_BATCH_SIZE_OVERRIDE: sequences per microstep. grad_accum auto-recomputes
+      from total_batch, so device_batch_size=1 => 512 microsteps of one full 2048-tok
+      sequence = a FULL SWEEP of the global batch at low per-step memory (one sequence at
+      a time). Total batch is unchanged, so the LR schedule holds.
+
+    Scoped to the config named by BENCHMARK_PREFIX (or D24_OVERRIDE_TARGET) so generating
+    the full case list only reshapes the one being trained -- the others stay default."""
+    target = os.environ.get("D24_OVERRIDE_TARGET") or os.environ.get("BENCHMARK_PREFIX")
+    if target and config.name != target:
+        return config
+    changes = {}
+    override = os.environ.get("D24_BOUNDED_TOKEN_ROWS_OVERRIDE")
+    if override:
+        rows = int(override)
+        if rows % 64 != 0 or rows <= 0:
+            raise ValueError(
+                f"D24_BOUNDED_TOKEN_ROWS_OVERRIDE={rows} must be a positive multiple of 64"
+            )
+        changes["bounded_token_rows"] = rows
+    dbs = os.environ.get("D24_DEVICE_BATCH_SIZE_OVERRIDE")
+    if dbs:
+        n = int(dbs)
+        if n <= 0:
+            raise ValueError(f"D24_DEVICE_BATCH_SIZE_OVERRIDE={n} must be positive")
+        changes["device_batch_size"] = n
+    return replace(config, **changes) if changes else config
 
 
 def schedule_config_by_name(name):
     for config in SCHEDULE_CASES:
         if config.name == name:
-            return config
+            return apply_env_overrides(config)
     known = ", ".join(config.name for config in SCHEDULE_CASES)
     raise KeyError(f"unknown schedule profile {name!r}; known profiles: {known}")
 
@@ -2449,7 +2530,7 @@ def activation_workspace_plan(config, topology_meta, schedule_i64):
 
     def add(kind, scope, layer_idx, count, dtype, dim0, dim1=1, dim2=1):
         row_idx = len(rows)
-        dtype_size = 4
+        dtype_size = DTYPE_SIZE[dtype]
         rows.append(
             [
                 ACTIVATION_KIND[kind],
@@ -2514,7 +2595,8 @@ def activation_workspace_plan(config, topology_meta, schedule_i64):
         ("dx_total", batch_model, batch_rows, dim, 1),
     ]
     for name, count, dim0, dim1, dim2 in reusable_specs:
-        add(name, "reusable", -1, count, "f32", dim0, dim1, dim2)
+        dt = "bf16" if name in BF16_ACT_SLOTS else "f32"
+        add(name, "reusable", -1, count, dt, dim0, dim1, dim2)
 
     plan = np.array(rows, dtype=np.int64)
     if plan.shape[1] != len(ACTIVATION_WORKSPACE_PLAN_FIELDS):
@@ -2525,7 +2607,8 @@ def activation_workspace_plan(config, topology_meta, schedule_i64):
         raise ValueError("activation workspace plan contains duplicate slots")
     if np.any(plan[:, 4] <= 0):
         raise ValueError("activation workspace plan contains non-positive counts")
-    if np.any(plan[:, 5] != plan[:, 4] * 4):
+    expected_bytes = plan[:, 4] * np.where(plan[:, 6] == DTYPE["bf16"], 2, 4)
+    if np.any(plan[:, 5] != expected_bytes):
         raise ValueError("activation workspace byte counts do not match dtype size")
     return plan
 
@@ -3515,7 +3598,7 @@ def attention_score_probe(layer_rows, activation_rows, rotary_qk_row):
             int(activation_rows[scores_row, 4]),
             int(activation_rows[scores_row, 5]),
             probe_values,
-            probe_values * 4,
+            probe_values * SCORE_DTYPE_BYTES,
             int(scale.view(np.uint32)),
             int(masked.view(np.uint32)),
             thread_count,
@@ -5174,6 +5257,7 @@ def main():
         (OUT_DIR / "runtime_policy_checked_i64.bin").unlink(missing_ok=True)
         (OUT_DIR / "optimizer_schedule_checked_i64.bin").unlink(missing_ok=True)
         for config in SCHEDULE_CASES:
+            config = apply_env_overrides(config)
             i64, f64 = write_case(config)
             print(
                 f"{config.name}: depth={i64['depth']} dim={i64['model_dim']} "

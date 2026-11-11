@@ -21,6 +21,20 @@ BF16_SUFFIX="${BF16_SUFFIX}${REDUCE_SUFFIX}"
 FUSE_MUON_BUILD="${FUSE_MUON_BUILD:-0}"
 FUSE_ADAMW_CHAIN="${FUSE_ADAMW_CHAIN:-0}"
 FUSE_DEFINES=()
+# bf16 activation storage (Slice 1: MLP activation). Bare -D since the asm uses %ifdef.
+D24_BF16_ACT="${D24_BF16_ACT:-0}"
+if [ "${D24_BF16_ACT}" = "1" ]; then FUSE_DEFINES+=("-DD24_BF16_ACT"); fi
+# Block-diagonal (same-document) attention masking for packed-sequence training. Off by default.
+# D24_SUBSEQ_LEN is the document length within the token_rows block; default (unset) = seq_len (no-op).
+D24_BLOCK_DIAG="${D24_BLOCK_DIAG:-0}"
+if [ "${D24_BLOCK_DIAG}" = "1" ]; then FUSE_DEFINES+=("-DD24_BLOCK_DIAG"); fi
+if [ -n "${D24_SUBSEQ_LEN}" ]; then FUSE_DEFINES+=("-DD24_SUBSEQ_LEN=${D24_SUBSEQ_LEN}"); fi
+# data-parallel: DP world size (>1 enables the in-runtime cross-GPU all-reduce) + this rank
+if [ -n "${D24_DP_WORLD}" ]; then FUSE_DEFINES+=("-DD24_DP_WORLD=${D24_DP_WORLD}"); fi
+if [ -n "${D24_DP_RANK}" ]; then FUSE_DEFINES+=("-DD24_DP_RANK=${D24_DP_RANK}"); fi
+if [ -n "${D24_DP_ADAMW_ALLREDUCE}" ]; then FUSE_DEFINES+=("-DD24_DP_ADAMW_ALLREDUCE=${D24_DP_ADAMW_ALLREDUCE}"); fi
+if [ -n "${D24_DP_RING}" ]; then FUSE_DEFINES+=("-DD24_DP_RING=${D24_DP_RING}"); fi
+if [ "${D24_DP_TRACE}" = "1" ]; then FUSE_DEFINES+=("-DD24_DP_TRACE"); fi
 if [ "${FUSE_MUON_BUILD}" = "1" ]; then
   FUSE_DEFINES+=("-DFUSE_MUON")
   BF16_SUFFIX="${BF16_SUFFIX}_fusemuon"
@@ -44,9 +58,39 @@ print(int((s[:, 7] + s[:, 10]).max()))
 PY
 )
   FUSE_DEFINES+=("-DFUSE_KLOOP" "-DFUSE_KLOOP_SOURCE_BYTES=${FUSE_KLOOP_SOURCE_BYTES}")
+  # FUSE_KLOOP_STEPS gates the ~2.9GB reduced-grad disk emit to the FINAL step only (both the
+  # kloop_skip_emit gate and the DP all-reduce re-emit). It was never forwarded to nasm, so the
+  # asm fell back to its default of 1 -> `kloop_step >= 1` was true EVERY step and every step paid
+  # a 2.9GB dtoh+pwrite (~10s, GPU idle) that is only needed once. Forward it.
+  FUSE_DEFINES+=("-DFUSE_KLOOP_STEPS=${FUSE_KLOOP_STEPS:-1}")
+  if [ "${FUSE_PROFILE:-0}" = "1" ]; then
+    FUSE_DEFINES+=("-DFUSE_PROFILE")
+  fi
+  if [ "${FUSE_RACE:-0}" = "1" ]; then
+    # race trim: compile out probe dtoh+checksum blocks (verification builds
+    # keep them; correctness is held by the bit-exact kloop_verify harness)
+    FUSE_DEFINES+=("-DFUSE_RACE")
+  fi
   if [ "${FUSE_KLOOP_DUMP:-0}" = "1" ]; then
     # diagnostic: dump step-2 head-end host params at the loop re-entry
     FUSE_DEFINES+=("-DFUSE_KLOOP_DUMP")
+  fi
+  if [ "${FUSE_KLOOP_LOSS_TRACE:-0}" = "1" ]; then
+    # print per-step train CE (x1e6) to stdout; convergence trace only
+    FUSE_DEFINES+=("-DFUSE_KLOOP_LOSS_TRACE")
+  fi
+  if [ "${FUSE_KLOOP_FAIL_TRACE:-0}" = "1" ]; then
+    FUSE_DEFINES+=("-DFUSE_KLOOP_FAIL_TRACE")
+  fi
+  if [ "${FUSE_KLOOP_SKIP_VE_GATHER:-0}" = "1" ]; then
+    # diagnostic: on outer steps >=2 keep the stale value-embed seed instead of
+    # gathering from the resident AdamW state (isolates the re-entry divergence)
+    FUSE_DEFINES+=("-DFUSE_KLOOP_SKIP_VE_GATHER")
+  fi
+  if [ "${FUSE_KLOOP_SKIP_MIRROR_BUMP:-0}" = "1" ]; then
+    # diagnostic: don't invalidate the bf16 weight mirrors at re-entry (reuse the
+    # prior step's converted mirrors; correct only when weights are unchanged)
+    FUSE_DEFINES+=("-DFUSE_KLOOP_SKIP_MIRROR_BUMP")
   fi
   BF16_SUFFIX="${BF16_SUFFIX}_kloop"
 fi
@@ -291,7 +335,7 @@ nasm_retry() {
 
 echo "Building ${BENCHMARK_PREFIX} runtime plan skeleton..."
 nasm_retry build/sys.o asm/sys.asm
-nasm_retry build/cuda.o asm/cuda.asm
+nasm_retry build/cuda.o asm/cuda.asm ${CUDA_ASM_DEFINES:-}
 nasm_retry "${RUNTIME_OBJ}" \
   -DBENCHMARK_PREFIX="${BENCHMARK_PREFIX}" \
   -DD24_LAYER_COUNT="${D24_LAYER_COUNT}" \

@@ -13,7 +13,7 @@ def main() -> None:
     scale = max(1.0, float(np.abs(ref).max()))
     # both wmma kernels accumulate in fp32 but in a hardware-defined order, so
     # allow a small tolerance versus numpy's fp32 sum
-    for name, out in (("wmma", "mma_gpu.bin"), ("wmma_strip", "mma_strip_gpu.bin")):
+    for name, out in (("wmma", "mma_gpu.bin"), ("wmma_strip", "mma_strip_gpu.bin"), ("wmma_tiled", "mma_tiled_gpu.bin")):
         gpu = np.fromfile(ROOT / out, dtype=np.float32).reshape(m, n)
         if not np.isfinite(gpu).all():
             raise SystemExit(f"{name} matmul produced non-finite values")
@@ -29,7 +29,9 @@ def main() -> None:
     # backward kernels: dA[M,K]=dC@B (backward_a), dB[N,K]=dC^T@A (backward_b)
     for name, out, ref_file, shape in (
         ("wmma_backward_a (dA=dC@B)", "mma_bwd_a_gpu.bin", "mma_bwd_a_ref.bin", (m, k)),
+        ("wmma_backward_a_tiled (dA=dC@B)", "mma_bwd_a_tiled_gpu.bin", "mma_bwd_a_ref.bin", (m, k)),
         ("wmma_backward_b (dB=dC^T@A)", "mma_bwd_b_gpu.bin", "mma_bwd_b_ref.bin", (n, k)),
+        ("wmma_backward_b_tiled (dB=dC^T@A)", "mma_bwd_b_tiled_gpu.bin", "mma_bwd_b_ref.bin", (n, k)),
     ):
         bref = np.fromfile(ROOT / ref_file, dtype=np.float32).reshape(shape)
         bscale = max(1.0, float(np.abs(bref).max()))

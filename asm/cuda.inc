@@ -4,11 +4,17 @@ extern cuda_ctx_create
 extern cuda_module_load_data
 extern cuda_module_get_function
 extern cuda_mem_alloc
+extern cuda_mem_host_register
+extern cuda_ipc_get_mem_handle
+extern cuda_ipc_open_mem_handle
+extern cuda_ipc_close_mem_handle
+extern cuda_ctx_sync_force
 extern cuda_mem_set_d8
 extern cuda_mem_get_info
 extern cuda_memcpy_htod
 extern cuda_memcpy_dtoh
 extern cuda_memcpy_dtod
+extern cuda_func_set_attribute
 extern cuda_launch_kernel
 extern cuda_ctx_synchronize
 extern cuda_mem_free

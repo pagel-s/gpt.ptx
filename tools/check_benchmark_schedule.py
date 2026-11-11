@@ -1805,7 +1805,7 @@ def check_case(config):
         require(int(layer_param_rows[:, 2].sum()) == 12, "D24 value-embed layer count mismatch")
         require(activation_rows.shape[0] == 67, "D24 activation workspace row count mismatch")
         require(int(saved_rows[:, 4].sum()) == 25 * batch_model, "D24 saved hidden count mismatch")
-        require(policy[-1, 3] == 6 << 30, "D24 max runtime policy cap mismatch")
+        require(policy[-1, 3] == 22 << 30, "D24 max runtime policy cap mismatch")
         require(probe_values["kind_id"] == 10, "D24 parameter probe should target resid_lambdas")
         require(stage_plan.shape[0] == 17, "D24 parameter stage plan row count mismatch")
         require(layer_probe_values["layer_idx"] == 1, "D24 layer probe should target first value-embed layer")

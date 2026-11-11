@@ -6,6 +6,10 @@ extern cuCtxCreate_v2
 extern cuModuleLoadData
 extern cuModuleGetFunction
 extern cuMemAlloc_v2
+extern cuMemHostRegister_v2
+extern cuIpcGetMemHandle
+extern cuIpcOpenMemHandle_v2
+extern cuIpcCloseMemHandle
 extern cuMemsetD8_v2
 extern cuMemGetInfo_v2
 extern cuMemcpyHtoD_v2
@@ -16,6 +20,17 @@ extern cuCtxSynchronize
 extern cuMemFree_v2
 extern cuModuleUnload
 extern cuCtxDestroy_v2
+extern cuStreamCreate
+extern cuStreamBeginCapture_v2
+extern cuStreamEndCapture
+extern cuGraphInstantiateWithFlags
+extern cuGraphLaunch
+extern cuStreamSynchronize
+extern cuFuncSetAttribute
+extern cuDeviceCanAccessPeer
+extern cuCtxEnablePeerAccess
+extern cuMemcpyPeer
+extern cuCtxSetCurrent
 
 extern sys_print
 extern print_uint
@@ -26,6 +41,10 @@ global cuda_ctx_create
 global cuda_module_load_data
 global cuda_module_get_function
 global cuda_mem_alloc
+global cuda_mem_host_register
+global cuda_ipc_get_mem_handle
+global cuda_ipc_open_mem_handle
+global cuda_ipc_close_mem_handle
 global cuda_mem_set_d8
 global cuda_mem_get_info
 global cuda_memcpy_htod
@@ -36,8 +55,27 @@ global cuda_ctx_synchronize
 global cuda_mem_free
 global cuda_module_unload
 global cuda_ctx_destroy
+global cuda_launch_count
+global cuda_report_launches
+global cuda_sync_count
+global cuda_report_syncs
+global cuda_stream_create
+global cuda_stream_begin_capture
+global cuda_stream_end_capture
+global cuda_graph_instantiate
+global cuda_graph_launch
+global cuda_stream_synchronize
+global cuda_func_set_attribute
+global cuda_device_can_access_peer
+global cuda_ctx_enable_peer_access
+global cuda_memcpy_peer
+global cuda_ctx_set_current
 
 section .data
+    cuda_msg_launches db "LAUNCHES "
+    cuda_msg_launches_len equ $ - cuda_msg_launches
+    cuda_msg_syncs db "SYNCS "
+    cuda_msg_syncs_len equ $ - cuda_msg_syncs
     err_cuInit db "cuInit failed: ", 0
     len_cuInit equ $ - err_cuInit
     err_cuDeviceGet db "cuDeviceGet failed: ", 0
@@ -50,6 +88,14 @@ section .data
     len_cuModuleGetFunction equ $ - err_cuModuleGetFunction
     err_cuMemAlloc db "cuMemAlloc failed: ", 0
     len_cuMemAlloc equ $ - err_cuMemAlloc
+    err_cuMemHostRegister db "cuMemHostRegister failed: ", 0
+    len_cuMemHostRegister equ $ - err_cuMemHostRegister
+    err_cuIpcGet db "cuIpcGetMemHandle failed: ", 0
+    len_cuIpcGet equ $ - err_cuIpcGet
+    err_cuIpcOpen db "cuIpcOpenMemHandle failed: ", 0
+    len_cuIpcOpen equ $ - err_cuIpcOpen
+    err_cuIpcClose db "cuIpcCloseMemHandle failed: ", 0
+    len_cuIpcClose equ $ - err_cuIpcClose
     err_cuMemsetD8 db "cuMemsetD8 failed: ", 0
     len_cuMemsetD8 equ $ - err_cuMemsetD8
     err_cuMemGetInfo db "cuMemGetInfo failed: ", 0
@@ -60,6 +106,14 @@ section .data
     len_cuMemcpyDtoH equ $ - err_cuMemcpyDtoH
     err_cuMemcpyDtoD db "cuMemcpyDtoD failed: ", 0
     len_cuMemcpyDtoD equ $ - err_cuMemcpyDtoD
+    err_cuCanAccess db "cuDeviceCanAccessPeer failed: ", 0
+    len_cuCanAccess equ $ - err_cuCanAccess
+    err_cuEnablePeer db "cuCtxEnablePeerAccess failed: ", 0
+    len_cuEnablePeer equ $ - err_cuEnablePeer
+    err_cuMemcpyPeer db "cuMemcpyPeer failed: ", 0
+    len_cuMemcpyPeer equ $ - err_cuMemcpyPeer
+    err_cuSetCurrent db "cuCtxSetCurrent failed: ", 0
+    len_cuSetCurrent equ $ - err_cuSetCurrent
     err_cuLaunchKernel db "cuLaunchKernel failed: ", 0
     len_cuLaunchKernel equ $ - err_cuLaunchKernel
     err_cuCtxSynchronize db "cuCtxSynchronize failed: ", 0
@@ -70,10 +124,28 @@ section .data
     len_cuModuleUnload equ $ - err_cuModuleUnload
     err_cuCtxDestroy db "cuCtxDestroy failed: ", 0
     len_cuCtxDestroy equ $ - err_cuCtxDestroy
+    err_cuGraph db "cuda graph/stream op failed: ", 0
+    len_cuGraph equ $ - err_cuGraph
+    err_call_site db "  caller return addr: ", 0
+    len_call_site equ $ - err_call_site
+    err_call_args db "  args rdi/rsi/rdx: ", 0
+    len_call_args equ $ - err_call_args
+
+section .bss
+    cuda_launch_count resq 1
+    cuda_sync_count resq 1
+    cuda_fail_site resq 1
+    cuda_fail_args resq 3
 
 section .text
 
 %macro CUDA_CALL 3
+    ; Stash the arguments: the driver call clobbers them, and on failure they are
+    ; the only thing that says WHICH copy/alloc broke. Three stores against a
+    ; driver call is free.
+    mov [cuda_fail_args + 0], rdi
+    mov [cuda_fail_args + 8], rsi
+    mov [cuda_fail_args + 16], rdx
     ; We are already 16-byte aligned assuming standard SysV ABI entry (with push rbp)
     ; But just to be absolutely safe across all calls, we'll enforce 16-byte alignment
     push rbp
@@ -86,11 +158,27 @@ section .text
     jne %%fail
     ret
 %%fail:
+    mov rcx, [rsp]              ; return address = the call site in the runtime
+    mov [cuda_fail_site], rcx
     push rax
     mov rdi, %2
     mov rsi, %3
     call sys_print
     pop rdi
+    call print_uint
+    mov rdi, err_call_site
+    mov rsi, len_call_site
+    call sys_print
+    mov rdi, [cuda_fail_site]
+    call print_uint
+    mov rdi, err_call_args
+    mov rsi, len_call_args
+    call sys_print
+    mov rdi, [cuda_fail_args + 0]
+    call print_uint
+    mov rdi, [cuda_fail_args + 8]
+    call print_uint
+    mov rdi, [cuda_fail_args + 16]
     call print_uint
     mov rdi, 1
     mov rax, SYS_EXIT
@@ -115,6 +203,67 @@ cuda_module_get_function:
 cuda_mem_alloc:
     CUDA_CALL cuMemAlloc_v2, err_cuMemAlloc, len_cuMemAlloc
 
+; cuda_mem_host_register(void* p=rdi, size_t bytes=rsi, unsigned flags=rdx)
+; pins a host region so cuMemcpyH2D/D2H run at full PCIe bandwidth (not the slow
+; pageable path). Used to pin the DP all-reduce shared-mmap staging.
+cuda_mem_host_register:
+    CUDA_CALL cuMemHostRegister_v2, err_cuMemHostRegister, len_cuMemHostRegister
+
+; cuda_ipc_get_mem_handle(CUipcMemHandle* pHandle=rdi, CUdeviceptr dptr=rsi)
+; writes a 64-byte shareable handle for dptr into *pHandle (share across processes).
+cuda_ipc_get_mem_handle:
+    CUDA_CALL cuIpcGetMemHandle, err_cuIpcGet, len_cuIpcGet
+
+; cuda_ipc_close_mem_handle(CUdeviceptr dptr=rdi) -- unmaps a peer handle opened below.
+cuda_ipc_close_mem_handle:
+    CUDA_CALL cuIpcCloseMemHandle, err_cuIpcClose, len_cuIpcClose
+
+; cuda_ctx_sync_force() -- a REAL cuCtxSynchronize even in RACE builds (which %define
+; cuda_ctx_synchronize to a no-op). Needed to fence cross-device IPC P2P reads: a peer
+; must not read this rank's d_reduced until its kernels finish, and this rank must finish
+; reading the peer's memory before anyone reallocs it.
+global cuda_ctx_sync_force
+cuda_ctx_sync_force:
+    CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
+
+; cuda_ipc_open_mem_handle(CUdeviceptr* pdptr=rdi, const CUipcMemHandle* handle_src=rsi, uint flags=rdx)
+; opens a peer's 64-byte handle -> a locally-usable devptr (over P2P). The C API takes the
+; handle BY VALUE (64B, SysV MEMORY class -> passed on the stack); pdptr and Flags are the two
+; INTEGER args -> rdi, rsi. We copy the handle to the stack arg area and marshal accordingly.
+cuda_ipc_open_mem_handle:
+    push rbp
+    mov rbp, rsp
+    mov r10, rdi                 ; pdptr
+    mov r11, rsi                 ; handle_src
+    mov r8, rdx                  ; flags
+    sub rsp, 64
+    and rsp, -16                 ; 16-aligned arg area for the 64-byte by-value handle
+    xor r9, r9
+.copy_handle:
+    mov rax, [r11 + r9*8]
+    mov [rsp + r9*8], rax
+    inc r9
+    cmp r9, 8
+    jl .copy_handle
+    mov rdi, r10                 ; arg0 pdptr
+    mov rsi, r8                  ; arg2 Flags (arg1 handle is the stack MEMORY arg at [rsp])
+    call cuIpcOpenMemHandle_v2
+    mov rsp, rbp
+    pop rbp
+    cmp eax, 0
+    jne .ipc_open_fail
+    ret
+.ipc_open_fail:
+    push rax
+    mov rdi, err_cuIpcOpen
+    mov rsi, len_cuIpcOpen
+    call sys_print
+    pop rdi
+    call print_uint
+    mov rdi, 1
+    mov rax, SYS_EXIT
+    syscall
+
 ; cuda_mem_set_d8(CUdeviceptr dst=rdi, unsigned char uc=rsi, size_t N=rdx)
 cuda_mem_set_d8:
     CUDA_CALL cuMemsetD8_v2, err_cuMemsetD8, len_cuMemsetD8
@@ -132,7 +281,26 @@ cuda_memcpy_dtoh:
 cuda_memcpy_dtod:
     CUDA_CALL cuMemcpyDtoD_v2, err_cuMemcpyDtoD, len_cuMemcpyDtoD
 
+; cuda_device_can_access_peer(int* canAccess=rdi, CUdevice dev=rsi, CUdevice peer=rdx)
+cuda_device_can_access_peer:
+    CUDA_CALL cuDeviceCanAccessPeer, err_cuCanAccess, len_cuCanAccess
+
+; cuda_ctx_enable_peer_access(CUcontext peerCtx=rdi, unsigned Flags=rsi) -- enable the CURRENT
+; context to access peerCtx's memory over P2P. (704 = already-enabled; callers treat as OK.)
+cuda_ctx_enable_peer_access:
+    CUDA_CALL cuCtxEnablePeerAccess, err_cuEnablePeer, len_cuEnablePeer
+
+; cuda_memcpy_peer(dst=rdi, dstCtx=rsi, src=rdx, srcCtx=rcx, size_t N=r8) -- explicit cross-device
+; P2P copy (the fast path when peer access is enabled; bypasses host staging).
+cuda_memcpy_peer:
+    CUDA_CALL cuMemcpyPeer, err_cuMemcpyPeer, len_cuMemcpyPeer
+
+; cuda_ctx_set_current(CUcontext ctx=rdi)
+cuda_ctx_set_current:
+    CUDA_CALL cuCtxSetCurrent, err_cuSetCurrent, len_cuSetCurrent
+
 cuda_launch_kernel:
+    inc qword [cuda_launch_count]
     ; cuLaunchKernel takes 11 arguments!
     ; SysV ABI passes first 6 in RDI, RSI, RDX, RCX, R8, R9
     ; Remaining 5 are passed on the stack.
@@ -191,14 +359,81 @@ cuda_launch_kernel:
     mov rax, SYS_EXIT
     syscall
 
+cuda_report_launches:
+    ; print "LAUNCHES <n>\n" -- host-side count of cuLaunchKernel calls this run
+    mov rdi, cuda_msg_launches
+    mov rsi, cuda_msg_launches_len
+    call sys_print
+    mov rdi, [cuda_launch_count]
+    call print_uint
+    ret
+
+cuda_report_syncs:
+    ; print "SYNCS <n>\n" -- host-side count of cuCtxSynchronize calls this run
+    mov rdi, cuda_msg_syncs
+    mov rsi, cuda_msg_syncs_len
+    call sys_print
+    mov rdi, [cuda_sync_count]
+    call print_uint
+    ret
+
 cuda_ctx_synchronize:
+    inc qword [cuda_sync_count]
+%ifdef D24_SKIP_KERNEL_SYNC
+    ; EXPERIMENT: every launch/copy goes on the null stream, which serializes them,
+    ; and cuMemcpyDtoH is a blocking call -- so an explicit cuCtxSynchronize between
+    ; kernels is redundant for correctness. Skip it to measure the sync overhead that
+    ; dominates the launch-bound step. (Execution errors then surface late, at the
+    ; next blocking copy; fine for a measurement build, gate off for debugging.)
+    xor eax, eax
+    ret
+%endif
     CUDA_CALL cuCtxSynchronize, err_cuCtxSynchronize, len_cuCtxSynchronize
 
 cuda_mem_free:
+%ifdef CUDA_LEAK_FREE
+    ; MEASUREMENT ONLY (never ship): cuMemFree is a context-wide sync point.
+    ; nsys says it costs 18.0s of host time per seq2048 step over 1,782 calls,
+    ; 3.28s of it with the GPU idle. Leaking bounds what a caching allocator
+    ; could recover, and shows whether the working set even fits without frees.
+    xor eax, eax
+    ret
+%else
     CUDA_CALL cuMemFree_v2, err_cuMemFree, len_cuMemFree
+%endif
 
 cuda_module_unload:
     CUDA_CALL cuModuleUnload, err_cuModuleUnload, len_cuModuleUnload
 
 cuda_ctx_destroy:
     CUDA_CALL cuCtxDestroy_v2, err_cuCtxDestroy, len_cuCtxDestroy
+
+; --- CUDA graph / stream-capture driver API (the launch-bound fix: record a launch
+; --- sequence once, replay it per step with a single host call). All CUresult-returning.
+; cuda_stream_create(CUstream *phStream=rdi, uint flags=rsi)
+cuda_stream_create:
+    CUDA_CALL cuStreamCreate, err_cuGraph, len_cuGraph
+
+; cuda_stream_begin_capture(CUstream hStream=rdi, CUstreamCaptureMode mode=rsi)
+cuda_stream_begin_capture:
+    CUDA_CALL cuStreamBeginCapture_v2, err_cuGraph, len_cuGraph
+
+; cuda_stream_end_capture(CUstream hStream=rdi, CUgraph *phGraph=rsi)
+cuda_stream_end_capture:
+    CUDA_CALL cuStreamEndCapture, err_cuGraph, len_cuGraph
+
+; cuda_graph_instantiate(CUgraphExec *phExec=rdi, CUgraph hGraph=rsi, uint64 flags=rdx)
+cuda_graph_instantiate:
+    CUDA_CALL cuGraphInstantiateWithFlags, err_cuGraph, len_cuGraph
+
+; cuda_graph_launch(CUgraphExec hExec=rdi, CUstream hStream=rsi)
+cuda_graph_launch:
+    CUDA_CALL cuGraphLaunch, err_cuGraph, len_cuGraph
+
+; cuda_stream_synchronize(CUstream hStream=rdi)
+cuda_stream_synchronize:
+    CUDA_CALL cuStreamSynchronize, err_cuGraph, len_cuGraph
+
+; cuda_func_set_attribute(CUfunction f=rdi, CUfunction_attribute a=rsi, int v=rdx)
+cuda_func_set_attribute:
+    CUDA_CALL cuFuncSetAttribute, err_cuGraph, len_cuGraph

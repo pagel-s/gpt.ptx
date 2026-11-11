@@ -104,7 +104,16 @@ PROBE_WORDS = np.array(
     dtype=np.uint32,
 )
 def _small_workspace_row_max_bytes() -> int:
-    """Mirrors the runtime's profile-scaled small-workspace threshold."""
+    """Mirrors the runtime's profile-scaled small-workspace threshold.
+
+    Must match SMALL_WORKSPACE_ROW_MAX_BYTES in test_d24_runtime_plan_skeleton.asm
+    exactly. In particular it carries NO quadratic score term: 705de16 removed
+    rows*rows*heads*4 from the runtime because the activation plan holds the full
+    unbounded microbatch byte counts, and at 2048 token rows that term lands on
+    201,326,592 and sweeps in 53 of 67 workspaces. Keeping it here (and not there)
+    made the checker expect 2 extra workspace rows -- 25,165,824 bytes -- at any
+    profile where the two thresholds straddle a row, e.g. seq768.
+    """
     from gen_benchmark_schedule import LAYER_FORWARD_PLAN_FIELDS as _LF
 
     lf = np.fromfile(
@@ -113,12 +122,8 @@ def _small_workspace_row_max_bytes() -> int:
         dtype=np.int64,
     ).reshape(-1, len(_LF))
     token_rows = int(lf[0, _LF.index("token_rows")])
-    # head fields are only populated on value-embed layers, so take the max
-    heads = int(lf[:, _LF.index("head_count")].max())
-    if heads <= 0:
-        heads = int(lf[0, _LF.index("row_stride")]) // 128
     dim = int(lf[0, _LF.index("row_stride")])
-    return max(1 << 20, token_rows * token_rows * heads * 4, token_rows * 4 * dim * 4)
+    return max(1 << 20, token_rows * 4 * dim * 4)
 
 
 SMALL_WORKSPACE_ROW_MAX_BYTES = _small_workspace_row_max_bytes()

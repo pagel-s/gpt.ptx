@@ -210,6 +210,21 @@ section .bss
     current_grad_off resq 1
     current_momentum_off resq 1
     current_second_off resq 1
+    ; packed resident d_state: the checkpoint layout reserves a gradient slot and a
+    ; full-second slot that the resident optimizer never touches (~5.4GB of gaps at
+    ; seq2048). d_state is packed to [param | momentum | factored-second] contiguous;
+    ; momentum/second are shifted down by these constants for DEVICE indexing, while
+    ; the checkpoint FILE writeback keeps the original offsets (byte-identical output).
+    current_packed_momentum_off resq 1
+    current_packed_second_off resq 1
+    muon_mom_shift resq 1
+    muon_sec_shift resq 1
+    muon_packed_state_size resq 1
+    res_param_end resq 1
+    res_mom_start resq 1
+    res_mom_end resq 1
+    res_sec_start resq 1
+    res_sec_end resq 1
 
 section .text
 %ifdef FUSE_MUON
@@ -223,6 +238,9 @@ extern fuse_grad_devptr
 extern d_frontier_source
 extern kloop_step
 extern kloop_reenter
+%ifdef FUSE_PROFILE
+extern kloop_prof_mark
+%endif
 %endif
 %elifdef COMBINED_OPTIMIZER
 global muon_optimizer_entry
@@ -319,6 +337,13 @@ global _start
     mov [current_momentum_off], rax
     mov rax, [matrix_plan_in + r14 + PLAN_SECOND_OFFSET * 8]
     mov [current_second_off], rax
+    ; packed device offsets = checkpoint offset - reclaimed gap (shift 0 => no-op)
+    mov rax, [current_momentum_off]
+    sub rax, [muon_mom_shift]
+    mov [current_packed_momentum_off], rax
+    mov rax, [current_second_off]
+    sub rax, [muon_sec_shift]
+    mov [current_packed_second_off], rax
 %endmacro
 
 ; Load lr/momentum/beta2/weight-decay bit cells for the current step + the group
@@ -340,7 +365,11 @@ global _start
 ; checkpoint at their (checkpoint == gradient) byte offsets. All state in bss.
 %macro RES_WRITEBACK 0
     lea rdi, [h_large_param]
+%ifdef FUSE_KLOOP
+    mov rsi, [d_frontier_source]    ; param lives here (dedup), not in d_state
+%else
     mov rsi, [d_state]
+%endif
     add rsi, [current_param_off]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_dtoh
@@ -353,7 +382,7 @@ global _start
     jne fail
     lea rdi, [h_large_grad]
     mov rsi, [d_state]
-    add rsi, [current_momentum_off]
+    add rsi, [current_packed_momentum_off]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_dtoh
     mov rdi, [checkpoint_fd]
@@ -365,7 +394,7 @@ global _start
     jne fail
     lea rdi, [h_current_factor]
     mov rsi, [d_state]
-    add rsi, [current_second_off]
+    add rsi, [current_packed_second_off]
     mov rdx, [current_factor_bytes]
     call cuda_memcpy_dtoh
     mov rdi, [checkpoint_fd]
@@ -1108,8 +1137,15 @@ _start:
     cmp qword [kloop_step], 1
     jne .res_init_done
 %endif
-    ; ---- size the resident blob: max byte-end over every matrix region ----
+    ; ---- size the resident blob. Track each block's [start,end] so momentum/second
+    ; can be packed against the two reserved-but-unused checkpoint gaps (gradient slot
+    ; and full-second slot). max_checkpoint_end stays = the FILE span (writeback bounds).
     mov qword [max_checkpoint_end], 0
+    mov qword [res_param_end], 0
+    mov qword [res_mom_end], 0
+    mov qword [res_sec_end], 0
+    mov qword [res_mom_start], -1
+    mov qword [res_sec_start], -1
     xor r12, r12
 .res_size_loop:
     cmp r12, MATRIX_PLAN_ROWS
@@ -1123,28 +1159,75 @@ _start:
     mov rax, [matrix_plan_in + r14 + PLAN_GRADIENT_OFFSET * 8]
     add rax, r10
     cmp rax, [max_checkpoint_end]
-    jbe .res_size_mom
+    jbe .rs_param_end
     mov [max_checkpoint_end], rax
+.rs_param_end:
+    cmp rax, [res_param_end]
+    jbe .res_size_mom
+    mov [res_param_end], rax
 .res_size_mom:
+    mov rax, [matrix_plan_in + r14 + PLAN_MOMENTUM_OFFSET * 8]
+    cmp rax, [res_mom_start]
+    jae .rs_mom_end
+    mov [res_mom_start], rax
+.rs_mom_end:
     mov rax, [matrix_plan_in + r14 + PLAN_MOMENTUM_OFFSET * 8]
     add rax, r10
     cmp rax, [max_checkpoint_end]
-    jbe .res_size_sec
+    jbe .rs_mom_end2
     mov [max_checkpoint_end], rax
+.rs_mom_end2:
+    cmp rax, [res_mom_end]
+    jbe .res_size_sec
+    mov [res_mom_end], rax
 .res_size_sec:
+    mov rax, [matrix_plan_in + r14 + PLAN_SECOND_OFFSET * 8]
+    cmp rax, [res_sec_start]
+    jae .rs_sec_end
+    mov [res_sec_start], rax
+.rs_sec_end:
     mov rax, [matrix_plan_in + r14 + PLAN_SECOND_OFFSET * 8]
     add rax, r11
     cmp rax, [max_checkpoint_end]
-    jbe .res_size_next
+    jbe .rs_sec_end2
     mov [max_checkpoint_end], rax
+.rs_sec_end2:
+    cmp rax, [res_sec_end]
+    jbe .res_size_next
+    mov [res_sec_end], rax
 .res_size_next:
     inc r12
     jmp .res_size_loop
 .res_size_done:
+    ; momentum shift = mom_start - param_end (clamp >=0 so a gap-free layout is a no-op).
+    ; FUSE_KLOOP: param is NOT stored in d_state (it lives in d_frontier_source, updated
+    ; in place), so momentum packs to offset 0 and d_state shrinks by the param span.
+    mov rax, [res_mom_start]
+%ifndef FUSE_KLOOP
+    sub rax, [res_param_end]
+%endif
+    jns .mom_shift_ok
+    xor rax, rax
+.mom_shift_ok:
+    mov [muon_mom_shift], rax
+    ; second shift = sec_start - (mom_end - mom_shift)  (packed momentum end)
+    mov rbx, [res_mom_end]
+    sub rbx, rax
+    mov rax, [res_sec_start]
+    sub rax, rbx
+    jns .sec_shift_ok
+    xor rax, rax
+.sec_shift_ok:
+    mov [muon_sec_shift], rax
+    ; packed d_state size = sec_end - sec_shift (contiguous param|momentum|factsec)
+    mov rax, [res_sec_end]
+    sub rax, [muon_sec_shift]
+    mov [muon_packed_state_size], rax
 
-    ; ---- allocate the resident state + the shared Newton-Schulz scratch once
+    ; ---- allocate the resident state (PACKED: reclaims the reserved gradient +
+    ; full-second gaps) + the shared Newton-Schulz scratch once
     lea rdi, [d_state]
-    mov rsi, [max_checkpoint_end]
+    mov rsi, [muon_packed_state_size]
     call cuda_mem_alloc
     ALLOC_EMPTY 8, MAX_BYTES
     ALLOC_EMPTY 32, MAX_BYTES
@@ -1167,6 +1250,9 @@ _start:
     cmp r15, MATRIX_PLAN_ROWS
     jge .res_init_done
     RES_EXTRACT_MATRIX
+%ifndef FUSE_KLOOP
+    ; non-kloop: param lives in d_state; load it from the source. (FUSE_KLOOP keeps the
+    ; param in d_frontier_source and never allocates a d_state param slice.)
     mov rdi, [source_fd]
     lea rsi, [h_large_param]
     mov rdx, [current_value_bytes]
@@ -1179,13 +1265,14 @@ _start:
     lea rsi, [h_large_param]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_htod
+%endif
     mov rdi, [d_state]
-    add rdi, [current_momentum_off]
+    add rdi, [current_packed_momentum_off]
     lea rsi, [h_large_zero]
     mov rdx, [current_value_bytes]
     call cuda_memcpy_htod
     mov rdi, [d_state]
-    add rdi, [current_second_off]
+    add rdi, [current_packed_second_off]
     lea rsi, [h_large_zero]
     mov rdx, [current_factor_bytes]
     call cuda_memcpy_htod
@@ -1246,15 +1333,21 @@ _start:
     mov rdx, [current_value_bytes]
     call cuda_memcpy_htod
 %endif
-    ; aim the param / momentum / second slots at the resident state slices
+    ; aim the param / momentum / second slots at the resident state slices.
+    ; FUSE_KLOOP: the param slot points straight at d_frontier_source (the forward's
+    ; buffer) -- Muon updates it in place, so no d_state param copy and no promote.
+%ifdef FUSE_KLOOP
+    mov rax, [d_frontier_source]
+%else
     mov rax, [d_state]
+%endif
     add rax, [current_param_off]
     mov [d_ptrs + 0], rax
     mov rax, [d_state]
-    add rax, [current_momentum_off]
+    add rax, [current_packed_momentum_off]
     mov [d_ptrs + 16], rax
     mov rax, [d_state]
-    add rax, [current_second_off]
+    add rax, [current_packed_second_off]
     mov [d_ptrs + 24], rax
     ; shape dispatch (reload r14; matches the file-carried matrix loop)
     mov r15, [current_row]
@@ -1307,26 +1400,16 @@ _start:
     jmp .res_matrix_loop
 .res_matrix_done:
 %ifdef FUSE_KLOOP
-    ; ---- K-loop: promote this step's updated matrix params into the runtime's
-    ; resident frontier source, then either loop to the next outer step or finish.
-    ; d_state param slices and d_frontier_source share the same byte offset
-    ; (matrix_plan GRADIENT_OFFSET == frontier stream CHECKPOINT_BYTE_OFFSET), so
-    ; each overlay is a same-offset device-to-device copy.
-    mov qword [current_row], 0
-.kloop_promote_loop:
-    mov r15, [current_row]
-    cmp r15, MATRIX_PLAN_ROWS
-    jge .kloop_promote_done
-    RES_EXTRACT_MATRIX
-    mov rdi, [d_frontier_source]
-    add rdi, [current_param_off]
-    mov rsi, [d_state]
-    add rsi, [current_param_off]
-    mov rdx, [current_value_bytes]
-    call cuda_memcpy_dtod
-    inc qword [current_row]
-    jmp .kloop_promote_loop
+    ; ---- K-loop: the param dedup makes the promote a no-op. Muon's param slot points
+    ; straight at d_frontier_source (matrix_plan GRADIENT_OFFSET == frontier stream
+    ; CHECKPOINT_BYTE_OFFSET), so this step's cautious update already wrote the updated
+    ; params into the runtime's resident frontier source in place -- no copy needed,
+    ; and no 2.53GB d_state param duplicate. Then loop to the next outer step or finish.
 .kloop_promote_done:
+%ifdef FUSE_PROFILE
+    mov dil, 'M'
+    call kloop_prof_mark
+%endif
     mov rax, [kloop_step]
     cmp rax, FUSE_KLOOP_STEPS
     jge .res_steps_done                ; final step: writeback + free + exit below

@@ -52,6 +52,34 @@ def token_values(absolute_positions, vocab_size):
     ).astype(np.int32)
 
 
+def dataset_tokens(vocab_size):
+    """Real-dataset plugin. Set D24_DATASET_TOKENS to a flat int32 token file (one
+    token id per int32, ids folded into 0..vocab-1) to train on real data instead of
+    the synthetic (pos*17+23)%vocab corpus. Any tokenizer works -- point the env at
+    its token dump (see tools/make_dataset.py). Returns the token array or None."""
+    path = os.environ.get("D24_DATASET_TOKENS", "").strip()
+    if not path:
+        return None
+    p = Path(path)
+    if not p.exists():
+        raise SystemExit(f"D24_DATASET_TOKENS file not found: {p}")
+    toks = np.fromfile(p, dtype=np.int32)
+    if toks.size == 0:
+        raise SystemExit(f"D24_DATASET_TOKENS file is empty: {p}")
+    # fold any tokenizer's vocab into the model's bounded vocab (real ids that exceed
+    # 32768 collide; a native <=vocab tokenizer avoids this but this keeps real text).
+    toks = np.mod(toks.astype(np.int64), np.int64(vocab_size)).astype(np.int32)
+    return toks
+
+
+def fill_corpus(real_tokens, size):
+    """Tile/truncate the real token stream to exactly `size` tokens."""
+    if real_tokens.size >= size:
+        return real_tokens[:size].copy()
+    reps = (size + real_tokens.size - 1) // real_tokens.size
+    return np.tile(real_tokens, reps)[:size].copy()
+
+
 def main():
     plan = np.fromfile(ROOT / PLAN_NAME, dtype=np.int64).reshape(
         -1, len(D24_MICROBATCH_PLAN_FIELDS)
@@ -71,6 +99,7 @@ def main():
 
     vocab_size = profile_vocab_size()
     prompt = prompt_tokens(vocab_size)
+    dataset = dataset_tokens(vocab_size)   # real-data plugin (None => synthetic)
     split_bases = {}
     corpora = {}
     for split_id, output_name in (
@@ -83,9 +112,18 @@ def main():
         split_base = int(split_rows[:, 5].min())
         max_local_end = int(np.max(split_rows[:, 4] + split_rows[:, 7]))
         local_positions = np.arange(max_local_end + 1, dtype=np.int64)
-        corpora[split_id] = token_values(
-            np.int64(split_base) + local_positions, vocab_size
-        )
+        if dataset is not None:
+            # real data: train uses the head of the stream, val uses a disjoint tail
+            # (or a fold if the file is short) so held-out eval isn't the train text.
+            if split_id == 0:
+                corpora[split_id] = fill_corpus(dataset, max_local_end + 1)
+            else:
+                tail = dataset[dataset.size // 2 :] if dataset.size > 4 else dataset
+                corpora[split_id] = fill_corpus(tail, max_local_end + 1)
+        else:
+            corpora[split_id] = token_values(
+                np.int64(split_base) + local_positions, vocab_size
+            )
         if split_id == 0 and prompt is not None:
             if prompt.size > corpora[split_id].size:
                 raise SystemExit(
@@ -109,16 +147,23 @@ def main():
             raise SystemExit(f"bad target offset at row {row_index}")
 
         local_offset = int(row[4])
-        corpus = corpora[split_id]
-        staged_slice = corpus[local_offset : local_offset + token_count + 1]
-        if staged_slice.shape != (token_count + 1,):
-            raise SystemExit(f"bad staged slice shape at row {row_index}")
+        if split_id in corpora:
+            corpus = corpora[split_id]
+            staged_slice = corpus[local_offset : local_offset + token_count + 1]
+            if staged_slice.shape != (token_count + 1,):
+                raise SystemExit(f"bad staged slice shape at row {row_index}")
 
-        if prompt is None:
-            absolute_positions = stream_offset + np.arange(token_count + 1, dtype=np.int64)
-            expected_slice = token_values(absolute_positions, vocab_size)
-            if not np.array_equal(staged_slice, expected_slice):
-                raise SystemExit(f"corpus slice mismatch at row {row_index}")
+            if prompt is None and dataset is None:
+                absolute_positions = stream_offset + np.arange(token_count + 1, dtype=np.int64)
+                expected_slice = token_values(absolute_positions, vocab_size)
+                if not np.array_equal(staged_slice, expected_slice):
+                    raise SystemExit(f"corpus slice mismatch at row {row_index}")
+        else:
+            # DP-masked skip row (dp_mask_microbatch_plan sets SPLIT_ID to a sentinel
+            # not in {0,1}). The runtime skips every SPLIT_ID!=0 row, so this row's data
+            # is never read -- stage zeros to keep the per-row-index alignment of
+            # tokens_by_row / targets_by_row (which the runtime indexes by ordinal).
+            staged_slice = np.zeros(token_count + 1, dtype=corpora[0].dtype)
 
         tokens = staged_slice[:-1].copy()
         targets = staged_slice[1:].copy()
