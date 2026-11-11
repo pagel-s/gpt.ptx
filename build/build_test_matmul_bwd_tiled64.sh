@@ -6,7 +6,7 @@ set -e
 # LM-head shape.
 
 echo "Generating backward matmul fixture..."
-./.venv/bin/python tools/gen_matmul_bwd_tiled_fixture.py
+./.venv/bin/python tools/verify_matmul.py prepare
 
 echo "Assembling..."
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o

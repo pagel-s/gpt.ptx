@@ -5,7 +5,7 @@ set -e
 # throughput comparison against matmul_transb_tiled64 at a d24 layer shape.
 
 echo "Generating matmul fixture..."
-./.venv/bin/python tools/gen_matmul_tiled64_fixture.py
+./.venv/bin/python tools/verify_matmul.py prepare
 
 echo "Assembling..."
 nasm -Iasm/ -f elf64 asm/sys.asm -o build/sys.o

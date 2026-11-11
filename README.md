@@ -107,7 +107,9 @@ bash tests/test_generate.sh
 ./.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 bash build/build_test_all_ptx.sh
 bash build/build_test_training_primitives.sh
-bash build/build_test_kv_cache_decode.sh
+bash build/build_test_muon_training_step.sh
+bash build/build_test_attention_tiled.sh
+bash build/build_test_mma_matmul.sh
 ```
 
 ## Code map
