@@ -2004,6 +2004,12 @@ section .bss
     kloop_step_last resq 1              ; separate stamp for the full-step wall timer (PS)
     kloop_opt_start resq 1              ; timestamp at optimizer handoff -> PO = reenter - this
 %endif
+%ifdef BENCHMARK
+    alignb 8
+    benchmark_step_last resq 1
+    benchmark_step_ts resq 2
+    benchmark_step_line resb 48
+%endif
     kloop_skip_emit resb 1              ; 1 = intermediate step, skip the grad emit
     alignb 8
     kloop_dump_fd resq 1                ; FUSE_KLOOP_DUMP dfs dump fd
@@ -2882,6 +2888,8 @@ extern muon_fused_entry
 ; the Muon phase jmp's here after its step + promote to run the next outer step
 global kloop_reenter
 %ifdef FUSE_PROFILE
+extern sys_clock_gettime
+%elifdef BENCHMARK
 extern sys_clock_gettime
 %endif
 ; the resident AdamW state (exported by the AdamW phase); the per-window value-
@@ -19664,6 +19672,9 @@ kloop_reenter:
 %ifdef FUSE_PROFILE
     call kloop_step_mark               ; PS = full previous-step wall (incl. the untimed optimizer)
 %endif
+%ifdef BENCHMARK
+    call benchmark_step_mark
+%endif
     ; the optimizer just rewrote the weights, so every resident bf16 weight mirror
     ; slice is stale; bump the generation so the next pass reconverts each layer once
 %ifndef FUSE_KLOOP_SKIP_MIRROR_BUMP
@@ -20094,6 +20105,54 @@ kloop_opt_start_mark:
     pop r11
     pop rcx
     pop rax
+    ret
+%endif
+%ifdef BENCHMARK
+; Completed middle-step timing: first re-entry arms the clock; each later
+; re-entry emits exactly one STEP_NS for steps 2..K-1. Each interval covers
+; forward, backward, gradient reduction, AdamW, Muon, window loading and the
+; normal in-process handoffs. Initial allocation/JIT and final checkpoint
+; writes fall outside these intervals. Force a GPU fence at the boundary.
+; Unlike FUSE_PROFILE, this mode adds no gradient probes or phase logging.
+benchmark_step_mark:
+    push rbx
+    call cuda_ctx_sync_force
+    mov rdi, 1                         ; CLOCK_MONOTONIC
+    lea rsi, [benchmark_step_ts]
+    call sys_clock_gettime
+    test rax, rax
+    jnz fail
+    mov rax, [benchmark_step_ts]
+    imul rax, 1000000000
+    add rax, [benchmark_step_ts + 8]
+    mov rcx, [benchmark_step_last]
+    test rcx, rcx
+    jz .stamp
+    sub rax, rcx
+    lea rdi, [benchmark_step_line]
+    mov dword [rdi], 'STEP'
+    mov dword [rdi + 4], '_NS '
+    add rdi, 8
+    call itoa_dec
+    mov byte [rdi], 10
+    inc rdi
+    lea rsi, [benchmark_step_line]
+    mov rdx, rdi
+    sub rdx, rsi
+    mov rdi, 1
+    call sys_write
+    ; Timestamp after printing so log output is outside the next interval.
+    mov rdi, 1
+    lea rsi, [benchmark_step_ts]
+    call sys_clock_gettime
+    test rax, rax
+    jnz fail
+    mov rax, [benchmark_step_ts]
+    imul rax, 1000000000
+    add rax, [benchmark_step_ts + 8]
+.stamp:
+    mov [benchmark_step_last], rax
+    pop rbx
     ret
 %endif
 %endif
