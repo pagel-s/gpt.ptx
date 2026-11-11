@@ -3617,13 +3617,6 @@ extern adamw_packed_parameter_offset
     mov [reduce_dst_offset], rax
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
     mov [reduce_value_count], rax
-    mov rax, [d_reduced]
-    add rax, [reduce_dst_offset]
-    mov [reduce_dst_ptr], rax
-    ; The single contribution is already in d_reduced. Multiple microsteps
-    ; still fold their deferred anchor in last, preserving reduction order.
-    cmp qword [train_microstep_count], 1
-    je .reduce_anchor_merged
     cmp qword [train_microstep], 0
     jne %%reduce_to_device
     ANCHOR_STAGE_TO_HOST
@@ -17402,6 +17395,13 @@ backward_block_complete:
     mov [reduce_dst_offset], rax
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
     mov [reduce_value_count], rax
+    mov rax, [d_reduced]
+    add rax, [reduce_dst_offset]
+    mov [reduce_dst_ptr], rax
+    ; The single contribution is already in d_reduced. Multiple microsteps
+    ; still fold their deferred anchor in last, preserving reduction order.
+    cmp qword [train_microstep_count], 1
+    je .reduce_anchor_merged
     ; d_reduced[off..] += h_reduced_anchor[off..] / 1. The anchor lives on the HOST;
     ; stage this row back through the 36MB scratch, then the same accum folds it in
     ; LAST (/1.0 is exact -> single add). Byte-identical to the old device anchor.
