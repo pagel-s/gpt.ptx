@@ -12,6 +12,11 @@ done
 
 BUILD_VALUES=$(bash tools/build_info.sh runtime "$BENCHMARK_PREFIX")
 eval "$BUILD_VALUES"
+(( D24_BATCH_SIZE >= 1 && D24_BATCH_SIZE <= 64 && D24_SEQ_LEN >= 1 && D24_SEQ_LEN <= 2048 \
+   && D24_BOUNDED_TOKEN_ROWS == D24_BATCH_SIZE * D24_SEQ_LEN \
+   && MICRO_TOKEN_COUNT_VALUE == D24_BOUNDED_TOKEN_ROWS && D24_BOUNDED_TOKEN_ROWS <= 65536 )) || {
+  echo 'prepared batch, context and token-row dimensions disagree' >&2; exit 2;
+}
 source_bytes=$(bash tools/build_info.sh source-bytes "$BENCHMARK_PREFIX")
 defines=(
   -DTOKEN_EMBEDDINGS -DFUSE_MUON -DFUSE_ADAMW -DFUSE_KLOOP -DFUSE_RACE

@@ -15,6 +15,9 @@ The executable runs forward, backward, AdamW and Muon updates.
 Custom byte model: set MODEL_DEPTH, MODEL_DIM and
 CONTEXT_ROWS together. Depth must be even (4..32), width a multiple of 64
 (64..1024), context 1..2048. Large configurations also need sufficient GPU memory.
+DEVICE_BATCH_SIZE=1..64 selects simultaneous sequences. D24_GRAD_ACCUM_STEPS=1..64
+selects device batches per optimizer update. Their product with CONTEXT_ROWS is
+the tokens per update; device batch * context is limited to 65536 rows.
 
 Data: set D24_DATALOADER_SHARD or comma-separated D24_DATALOADER_SHARDS
 to flat little-endian int32 token files. IDs must fit the model vocabulary.
@@ -88,9 +91,12 @@ padded_vocab=$(field padded_vocab_size)
 }
 stage plan_tool bash build/build_plan_info.sh
 rows=$(./build/plan_info uniform "${schedule}_layer_forward_plan_i64.bin" 131 28)
+context=$(field seq_len)
+device_batch=$(field device_batch_size)
 forward_rows=$(./build/plan_info rows "${schedule}_forward_residency_plan_i64.bin" 29)
 train_rows=$(od -An -v -td8 -w96 "${schedule}_microbatch_plan_i64.bin" | awk '$1==0 {n++} END {print n+0}')
 (( rows > 0 && forward_rows > 1 && train_rows > 0 )) || { echo "invalid prepared training plan" >&2; exit 1; }
+(( rows == context * device_batch )) || { echo "device batch does not match prepared token rows" >&2; exit 1; }
 actual_tokens=$((rows * train_rows))
 if (( steps > $(field num_iterations) )); then echo "steps exceed the prepared optimizer schedule" >&2; exit 2; fi
 
@@ -157,7 +163,7 @@ data_mode=unconfigured
 if (( ${#shards[@]} > 0 )); then
   data_mode=token_shards
   ./build/manifest dataloader "${schedule}_dataloader_manifest.bin" "$vocab" \
-    "${D24_DATALOADER_WINDOW:-$rows}" "${D24_DATALOADER_STRIDE:-$actual_tokens}" \
+    "${D24_DATALOADER_WINDOW:-$context}" "${D24_DATALOADER_STRIDE:-$actual_tokens}" \
     "${D24_DATALOADER_INIT_CURSOR:-0}" "${shards[@]}"
   if [[ ${D24_DATALOADER_RESET:-0} == 1 ]]; then rm -f "${schedule}_dataloader_cursor_i64.bin"; fi
 else
@@ -177,7 +183,9 @@ fi
   echo "padded_vocab_size=$padded_vocab"
   echo "total_params=$(field total_params)"
   echo "configured_seq_len=$(field seq_len)"
-  echo "actual_context_rows=$rows"
+  echo "actual_context_rows=$context"
+  echo "actual_token_rows=$rows"
+  echo "gradient_accumulation_steps=$train_rows"
   echo "configured_device_batch_size=$(field device_batch_size)"
   echo "configured_world_size=$(field world_size)"
   echo "runtime_gpu_processes=1"
@@ -202,7 +210,7 @@ fi
   echo "working_directory=$PWD"
 } >"$output.meta"
 
-echo "Built $output: depth=$depth dim=$dim vocab=$vocab context_rows=$rows actual_tokens/step=$actual_tokens data=$data_mode"
+echo "Built $output: depth=$depth dim=$dim vocab=$vocab context=$context device_batch=$device_batch accumulation=$train_rows actual_tokens/step=$actual_tokens data=$data_mode"
 echo "Metadata: $output.meta"
 if [[ $(realpath "$output") == "$PWD/build/train_${BENCHMARK_PREFIX}" ]]; then
   printf 'Launch from %q: bash build/train.sh %q TOKEN_SHARD...\n' "$PWD" "$BENCHMARK_PREFIX"

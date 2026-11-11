@@ -3,7 +3,7 @@
 ; numbers below are schema indices, launch widths and IEEE-754 constants.
 ;
 ; Shared aliases are bound to the schedule compiler's layout tables:
-; SF_DEPTH, SF_DIM, SF_CONTEXT, SF_HEADS: memory operands (qword integers).
+; SF_DEPTH, SF_DIM, SF_ROWS, SF_HEADS: memory operands (qword integers).
 ; SF_TOPOLOGY, SF_CHECKPOINT, SF_DEVICE, SF_LAYER, SF_ACTIVATION, SF_STAGE:
 ; addresses of inline arrays. SF_ACTIVATION_COUNT/SF_STAGE_COUNT are row counts.
 ; SF_WRITE: (rdi=suffix C string,rsi=buffer,rdx=byte length), preserves SysV.
@@ -13,6 +13,7 @@
 
 %define SF_DEPTH [cfg_depth]
 %define SF_DIM [cfg_dim]
+%define SF_ROWS [cfg_rows]
 %define SF_CONTEXT [cfg_context]
 %define SF_HEADS [cfg_heads]
 %define SF_TOPOLOGY topology_rows
@@ -178,19 +179,19 @@ schedule_forward_generate:
     mov rax, SF_DIM
     imul rax, rax
     mov [sf_dim_squared], rax
-    mov rax, SF_CONTEXT
+    mov rax, SF_ROWS
     imul rax, SF_DIM
     mov [sf_model_values], rax
     shl rax, 2
     mov [sf_mlp_values], rax
-    mov rax, SF_CONTEXT
-    imul rax, rax
+    mov rax, SF_ROWS
+    imul rax, SF_CONTEXT
     imul rax, SF_HEADS
     mov [sf_score_values], rax
     mov rax, SF_HEADS
     imul rax, 12
     mov [sf_stream_values], rax
-    imul rax, SF_CONTEXT
+    imul rax, SF_ROWS
     mov [sf_stream_accum_values], rax
     ; Build explicit workspace maps; no assumptions about activation-row order.
     mov rsi, SF_ACTIVATION
@@ -326,14 +327,14 @@ sf_make_input:
     SF_SET 18, [sf_saved_slots+r15*8]
     SF_SET 19, [sf_workspace_rows+6*8]
     SF_SET 20, [sf_workspace_slots+6*8]
-    SF_SET 21, SF_CONTEXT
+    SF_SET 21, SF_ROWS
     SF_SET 22, SF_DIM
     SF_SET 23, [sf_model_values]
     mov rax, [sf_model_values]
     shl rax, 2
     mov [rdi+24*8], rax
     SF_SET 27, 256
-    SF_SET 28, SF_CONTEXT
+    SF_SET 28, SF_ROWS
     SF_SET 29, 0x3c000000
     test r15, r15
     jz .done
@@ -381,7 +382,7 @@ sf_make_projection:
     mov r8, [sf_cur_input]
     SF_SET 2, [r8+19*8]
     SF_SET 3, [r8+20*8]
-    SF_SET 4, SF_CONTEXT
+    SF_SET 4, SF_ROWS
     SF_SET 5, SF_DIM
     SF_SET 6, SF_DIM
     SF_SET 7, [sf_dim_squared]
@@ -445,7 +446,7 @@ sf_make_value_residual:
     SF_SET 17, [r8+31*8]
     SF_SET 18, [sf_workspace_rows+5*8]
     SF_SET 19, [sf_workspace_slots+5*8]
-    SF_SET 20, SF_CONTEXT
+    SF_SET 20, SF_ROWS
     SF_SET 21, SF_HEADS
     SF_SET 22, 64
     SF_SET 23, 12
@@ -461,23 +462,23 @@ sf_make_value_residual:
 sf_make_rotary:
     mov rdi, [sf_cur_rotary]
     SF_SET 0, r15
-    SF_SET 1, SF_CONTEXT
+    SF_SET 1, SF_ROWS
     SF_SET 2, SF_HEADS
     SF_SET 3, 64
     SF_SET 4, 32
-    SF_SET 5, SF_CONTEXT
+    SF_SET 5, SF_ROWS
     SF_SET 6, 0x47c35000
     SF_SET 7, [sf_workspace_rows+8*8]
     SF_SET 8, [sf_workspace_slots+8*8]
     SF_SET 9, [sf_workspace_rows+9*8]
     SF_SET 10, [sf_workspace_slots+9*8]
-    mov rax, SF_CONTEXT
+    mov rax, SF_ROWS
     shl rax, 5
     mov [rdi+11*8], rax
     shl rax, 2
     mov [rdi+12*8], rax
     SF_SET 13, 64
-    mov rax, SF_CONTEXT
+    mov rax, SF_ROWS
     imul rax, SF_HEADS
     mov [rdi+14*8], rax
     SF_SET 15, 0x3c000000
@@ -490,7 +491,7 @@ sf_make_score:
     SF_SET 0, r15
     SF_SET 1, r15
     SF_SET 2, [r12+8]
-    SF_SET 3, SF_CONTEXT
+    SF_SET 3, SF_ROWS
     SF_SET 4, SF_HEADS
     SF_SET 5, 64
     SF_SET 6, [sf_workspace_rows+8*8]
@@ -522,7 +523,7 @@ sf_make_score:
 sf_make_value:
     mov rdi, [sf_cur_value]
     SF_SET 0, r15
-    SF_SET 1, SF_CONTEXT
+    SF_SET 1, SF_ROWS
     SF_SET 2, SF_HEADS
     SF_SET 3, 64
     SF_SET 4, [sf_score_values]
@@ -553,7 +554,7 @@ sf_make_value:
     mov rax, [sf_model_values]
     shl rax, 2
     mov [rdi+19*8], rax
-    mov rax, SF_CONTEXT
+    mov rax, SF_ROWS
     imul rax, SF_HEADS
     mov [rdi+20*8], rax
     mov [rdi+23*8], rax
@@ -586,7 +587,7 @@ sf_make_output:
     SF_SET 13, [sf_saved_slots+r15*8]
     SF_SET 14, [sf_workspace_rows+17*8]
     SF_SET 15, [sf_workspace_slots+17*8]
-    SF_SET 16, SF_CONTEXT
+    SF_SET 16, SF_ROWS
     SF_SET 17, SF_DIM
     SF_SET 18, SF_DIM
     SF_SET 19, 16
@@ -604,7 +605,7 @@ sf_make_mlp:
     SF_SET 3, [sf_workspace_slots+17*8]
     SF_SET 4, [sf_workspace_rows+18*8]
     SF_SET 5, [sf_workspace_slots+18*8]
-    SF_SET 6, SF_CONTEXT
+    SF_SET 6, SF_ROWS
     SF_SET 7, SF_DIM
     SF_SET 8, [sf_model_values]
     mov rax, [sf_model_values]
@@ -612,7 +613,7 @@ sf_make_mlp:
     mov [rdi+9*8], rax
     SF_SET 10, 0x3c000000
     SF_SET 11, 256
-    SF_SET 12, SF_CONTEXT
+    SF_SET 12, SF_ROWS
     SF_TENSOR 8
     SF_SET 13, [r12+8*8]
     SF_SET 14, [r12+16*8]
@@ -1170,7 +1171,7 @@ sf_make_value_stream:
     SF_SET 24, [sf_workspace_slots+5*8]
     SF_SET 25, 32
     SF_GRID 26, [sf_stream_accum_values], 5
-    SF_SET 27, SF_CONTEXT
+    SF_SET 27, SF_ROWS
     SF_SET 28, SF_DIM
     SF_SET 29, [sf_workspace_rows+16*8]
     SF_SET 30, [sf_workspace_slots+16*8]
@@ -1183,7 +1184,7 @@ sf_make_value_stream:
     mov [rdi+35*8], rax
     SF_SET 36, 32
     SF_GRID 37, [sf_stream_accum_values], 5
-    SF_SET 38, SF_CONTEXT
+    SF_SET 38, SF_ROWS
     SF_SET 39, SF_DIM
     SF_SET 40, [sf_workspace_rows+17*8]
     SF_SET 41, [sf_workspace_slots+17*8]
@@ -1194,8 +1195,8 @@ sf_make_value_stream:
     shl rax, 2
     mov [rdi+45*8], rax
     SF_SET 46, 256
-    SF_SET 47, SF_CONTEXT
-    SF_SET 48, SF_CONTEXT
+    SF_SET 47, SF_ROWS
+    SF_SET 48, SF_ROWS
     SF_SET 49, SF_DIM
     SF_SET 50, 0x3c000000
     SF_TENSOR 8
@@ -1213,7 +1214,7 @@ sf_make_value_stream:
     SF_SET 60, [sf_workspace_slots+19*8]
     SF_SET 61, [sf_workspace_rows+20*8]
     SF_SET 62, [sf_workspace_slots+20*8]
-    SF_SET 63, SF_CONTEXT
+    SF_SET 63, SF_ROWS
     SF_SET 64, SF_DIM
     mov rax, SF_DIM
     shl rax, 2
@@ -1242,7 +1243,7 @@ sf_make_value_stream:
     SF_SET 81, [sf_workspace_slots+17*8]
     SF_SET 82, [sf_workspace_rows+22*8]
     SF_SET 83, [sf_workspace_slots+22*8]
-    SF_SET 84, SF_CONTEXT
+    SF_SET 84, SF_ROWS
     mov rax, SF_DIM
     shl rax, 2
     mov [rdi+85*8], rax

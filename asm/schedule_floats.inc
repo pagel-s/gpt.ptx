@@ -315,19 +315,19 @@ schedule_emit_floats:
     call sf_emit_hidden
 
     mov rdi,r12
-    mov rax,[cfg_context]
+    mov rax,[cfg_rows]
     imul rax,32*4
     lea rsi,[r12+rax]
     mov r13,rsi
     call sf_generate_rotary
     lea rdi,[sf_cos_suffix]
     mov rsi,r12
-    mov rdx,[cfg_context]
+    mov rdx,[cfg_rows]
     imul rdx,32*4
     call emit_file
     lea rdi,[sf_sin_suffix]
     mov rsi,r13
-    mov rdx,[cfg_context]
+    mov rdx,[cfg_rows]
     imul rdx,32*4
     call emit_file
 
@@ -348,7 +348,7 @@ schedule_emit_floats:
 
 sf_emit_hidden:
     mov rsi,[schedule_buffer]
-    mov rdx,[cfg_context]
+    mov rdx,[cfg_rows]
     imul rdx,[cfg_dim]
     shl rdx,2
     jmp emit_file
@@ -374,7 +374,7 @@ sf_fill_rows:
     cmp r9,[cfg_dim]
     jb .col
     inc r8
-    cmp r8,[cfg_context]
+    cmp r8,[cfg_rows]
     jb .row
     ret
 
@@ -398,7 +398,7 @@ sf_generate_x0:
     cmp r9,[cfg_dim]
     jb .col
     inc r8
-    cmp r8,[cfg_context]
+    cmp r8,[cfg_rows]
     jb .row
     ret
 
@@ -424,7 +424,7 @@ sf_generate_stream:
     cmp r9,[cfg_dim]
     jb .col
     inc r8
-    cmp r8,[cfg_context]
+    cmp r8,[cfg_rows]
     jb .row
     ret
 
@@ -601,7 +601,10 @@ sf_generate_rotary:
     xor r8d,r8d
     xor ebx,ebx
 .position:
-    cvtsi2ss xmm2,r8
+    mov rax,r8
+    xor edx,edx
+    div qword [cfg_context]
+    cvtsi2ss xmm2,rdx
     xor r15d,r15d
 .channel:
     movss xmm0,[r14+r15*4]
@@ -617,7 +620,7 @@ sf_generate_rotary:
     cmp r15,32
     jb .channel
     inc r8
-    cmp r8,[cfg_context]
+    cmp r8,[cfg_rows]
     jb .position
     pop r15
     pop r14

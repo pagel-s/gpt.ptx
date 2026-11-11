@@ -257,7 +257,7 @@ layout_generate:
     mov rax, [topology_meta + TOPOLOGY_META_SCALING_PARAMS * 8]
     shl rax, 1
     mov [schedule_i64 + SCHEDULE_I64_TARGET_TOKENS * 8], rax
-    mov rcx, [cfg_context]
+    mov rcx, [cfg_rows]
     imul rcx, [cfg_grad_accum]
     mov [schedule_i64 + SCHEDULE_I64_TOTAL_BATCH_SIZE * 8], rcx
     xor edx, edx
@@ -270,10 +270,10 @@ layout_generate:
     mov [schedule_i64 + SCHEDULE_I64_NUM_ITERATIONS * 8], rax
     imul rax, rcx
     mov [schedule_i64 + SCHEDULE_I64_TOTAL_TOKENS * 8], rax
-    mov qword [schedule_i64 + SCHEDULE_I64_DEVICE_BATCH_SIZE * 8], 1
+    LAYOUT_COPY schedule_i64, SCHEDULE_I64_DEVICE_BATCH_SIZE, cfg_batch
     mov qword [schedule_i64 + SCHEDULE_I64_WORLD_SIZE * 8], 1
     LAYOUT_COPY schedule_i64, SCHEDULE_I64_GRAD_ACCUM_STEPS, cfg_grad_accum
-    mov rax, [cfg_context]
+    mov rax, [cfg_rows]
     shl rax, 1
     mov [schedule_i64 + SCHEDULE_I64_EVAL_TOKENS * 8], rax
     mov qword [schedule_i64 + SCHEDULE_I64_EVAL_STEPS * 8], 2
@@ -471,8 +471,8 @@ layout_generate:
     mov rdi, rbx
     xor esi, esi
     mov rdx, -1
-    mov rcx, [cfg_context]
-    mov r8d, 1
+    mov rcx, [cfg_rows]
+    mov r8, [cfg_batch]
     mov r9, [cfg_context]
     mov r10d, 1
     mov r11d, DTYPE_I32
@@ -496,9 +496,9 @@ layout_generate:
     mov edi, ACTIVATION_KIND_SAVED_HIDDEN
     mov esi, ACTIVATION_SCOPE_SAVED
     mov rdx, rbx
-    mov rcx, [cfg_context]
+    mov rcx, [cfg_rows]
     imul rcx, [cfg_dim]
-    mov r8, [cfg_context]
+    mov r8, [cfg_rows]
     mov r9, [cfg_dim]
     mov r10d, 1
     mov r11d, DTYPE_F32
@@ -511,7 +511,7 @@ layout_generate:
     lea rdi, [rbx + ACTIVATION_KIND_X]
     mov esi, ACTIVATION_SCOPE_REUSABLE
     mov rdx, -1
-    mov r8, [cfg_context]
+    mov r8, [cfg_rows]
     mov r9, [cfg_dim]
     mov r10d, 1
     movzx eax, byte [layout_activation_shapes + rbx]
@@ -531,6 +531,7 @@ layout_generate:
     jmp .activation_shape_ready
 .activation_scores:
     mov r8, [cfg_heads]
+    imul r8, [cfg_batch]
     mov r9, [cfg_context]
     mov r10, r9
 .activation_shape_ready:

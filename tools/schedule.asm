@@ -8,7 +8,8 @@ section .data
 cfg_depth dq 0
 cfg_dim dq 0
 cfg_context dq 0
-cfg_rows equ cfg_context
+cfg_rows dq 0
+cfg_batch dq 1
 cfg_heads dq 0
 cfg_head_dim dq 64
 cfg_vocab dq 256
@@ -34,10 +35,12 @@ help_option db "--help", 0
 lock_name db ".gen_benchmark_schedule.lock", 0
 bf16_environment db "D24_BF16_ACT=", 0
 accum_environment db "D24_GRAD_ACCUM_STEPS=", 0
+batch_environment db "DEVICE_BATCH_SIZE=", 0
 usage db "usage: schedule PROFILE [DIRECTORY [DEPTH WIDTH CONTEXT]]", 10
       db "Defaults: small (4/128/32), medium (6/192/64).", 10
       db "Custom: even depth 4..32, width 64..1024 in multiples of 64, context 1..2048.", 10
       db "D24_GRAD_ACCUM_STEPS=1..64 selects independent context microsteps per update.", 10
+      db "DEVICE_BATCH_SIZE=1..64 selects simultaneous sequences; total rows must be <=65536.", 10
 usage_bytes equ $-usage
 error_message db "schedule generation failed: invalid configuration, memory, or output I/O", 10
 error_bytes equ $-error_message
@@ -153,6 +156,14 @@ _start:
     mov rax, [rsp]
     lea rdi, [rsp + rax*8 + 16]
     call read_accum_environment
+    mov rax, [rsp]
+    lea rdi, [rsp + rax*8 + 16]
+    call read_batch_environment
+    mov rax, [cfg_context]
+    imul rax, [cfg_batch]
+    cmp rax, SCHEDULE_MAX_TOKEN_ROWS
+    ja schedule_fail
+    mov [cfg_rows], rax
 
     call layout_generate
     cmp qword [cfg_iterations], 40
@@ -171,7 +182,7 @@ _start:
     cmp rdi, rax
     cmovb rdi, rax
     mov rax, [cfg_dim]
-    imul rax, [cfg_context]
+    imul rax, [cfg_rows]
     cmp rdi, rax
     cmovb rdi, rax
     mov rax, [cfg_dim]
@@ -362,7 +373,7 @@ read_bf16_environment:
 .done:
     ret
 
-; Device batch remains one: accumulation repeats complete independent contexts.
+; Accumulation repeats complete independent device batches.
 read_accum_environment:
     mov r8, rdi
 .environment:
@@ -385,6 +396,35 @@ read_accum_environment:
     cmp rax, SCHEDULE_MAX_GRAD_ACCUM
     ja schedule_fail
     mov [cfg_grad_accum], rax
+    ret
+.next:
+    add r8, 8
+    jmp .environment
+.done:
+    ret
+
+read_batch_environment:
+    mov r8, rdi
+.environment:
+    mov r9, [r8]
+    test r9, r9
+    jz .done
+    lea rsi, [batch_environment]
+    xor ecx, ecx
+.prefix:
+    mov al, [rsi + rcx]
+    test al, al
+    jz .value
+    cmp al, [r9 + rcx]
+    jne .next
+    inc rcx
+    jmp .prefix
+.value:
+    lea rdi, [r9 + rcx]
+    call parse_positive
+    cmp rax, SCHEDULE_MAX_DEVICE_BATCH
+    ja schedule_fail
+    mov [cfg_batch], rax
     ret
 .next:
     add r8, 8

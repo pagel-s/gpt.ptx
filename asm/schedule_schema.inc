@@ -6,6 +6,8 @@
 %define SCHEDULE_MAX_CONTEXT 2048
 %define SCHEDULE_MAX_ITERATIONS 2000000
 %define SCHEDULE_MAX_GRAD_ACCUM 64
+%define SCHEDULE_MAX_DEVICE_BATCH 64
+%define SCHEDULE_MAX_TOKEN_ROWS 65536
 %define SCHEDULE_MAX_TOPOLOGY (7*SCHEDULE_MAX_DEPTH+7)
 %define SCHEDULE_MAX_ACTIVATIONS (SCHEDULE_MAX_DEPTH+43)
 %define SCHEDULE_MAX_FRONTIER (7*SCHEDULE_MAX_DEPTH)
@@ -1095,7 +1097,7 @@
 %define ADAMW_SOURCE_BACKWARD_LM_HEAD 3
 
 ; Globals supplied by tools/schedule.asm:
-; cfg_depth, cfg_dim, cfg_context (cfg_rows alias), cfg_heads, cfg_head_dim,
+; cfg_depth, cfg_dim, cfg_context (sequence length), cfg_rows (batch * context), cfg_batch, cfg_heads, cfg_head_dim,
 ; cfg_vocab, cfg_aspect_ratio, cfg_iterations, cfg_warmup, cfg_warmdown.
 ; cfg_* are qwords. layout_generate sets iterations/warmup/warmdown and counts.
 ; All table labels are inline arrays, with <table>_count qwords for row counts.
