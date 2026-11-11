@@ -2007,6 +2007,14 @@ section .bss
     adamw_x0_grad_accum resq 1   ; mmap'd (rows-scaled, .bss 2GB diet for larger token_rows)
     adamw_transition_scalar_accum resd BACKWARD_TRANSITION_SCALAR_VALUES
     adamw_value_stream_accum_ptr resq 1   ; mmap'd (rows-scaled, .bss 2GB diet)
+%ifdef FUSE_KLOOP
+    ; Published immutable device means remain live through the fused AdamW call.
+    ; Zero pointers retain the complete host handoff for unsupported/DP paths.
+    global runtime_wte_mean_device, runtime_ve_mean_device, runtime_lm_mean_device
+    runtime_wte_mean_device resq 1
+    runtime_ve_mean_device resq 1
+    runtime_lm_mean_device resq 1
+%endif
     adamw_lm_head_grad_accum_ptr resq 1   ; mmap'd (201MB fixed)
     gen_top_k resq 1
     gen_temperature resd 1
@@ -17668,6 +17676,34 @@ backward_block_complete:
     movss [reduce_scale_bits], xmm0
 %endif
 %ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+%if D24_DP_WORLD = 1
+    cmp qword [d_token_accum], 0
+    je .token_means_host
+    mov rax, [d_token_accum]
+    mov [runtime_wte_mean_device], rax
+    add rax, ADAMW_X0_ACCUM_BYTES
+    mov [runtime_ve_mean_device], rax
+    lea rax, [d_token_accum]
+    mov [kernel_args], rax
+    mov [kernel_args + 8], rax
+    lea rax, [reduce_scale_bits]
+    mov [kernel_args + 16], rax
+    mov qword [reduce_value_count], TOKEN_ACCUM_BYTES / 4
+    lea rax, [reduce_value_count]
+    mov [kernel_args + 24], rax
+    REDUCE_LAUNCH_1D cu_func_scalar_mul
+    cmp qword [kloop_step], FUSE_KLOOP_STEPS
+    jl .token_x0_mean_done
+    mov rdi, [adamw_x0_grad_accum]
+    mov rsi, [d_token_accum]
+    mov rdx, ADAMW_X0_ACCUM_BYTES
+    call cuda_memcpy_dtoh
+    mov rdi, [adamw_value_stream_accum_ptr]
+    mov rsi, [runtime_ve_mean_device]
+    mov rdx, ADAMW_VE_ACCUM_BYTES
+    call cuda_memcpy_dtoh
+    jmp .token_x0_mean_done
+%else
     cmp qword [d_token_accum], 0
     je .token_means_host
     mov rdi, [adamw_x0_grad_accum]
@@ -17679,6 +17715,7 @@ backward_block_complete:
     add rsi, ADAMW_X0_ACCUM_BYTES
     mov rdx, ADAMW_VE_ACCUM_BYTES
     call cuda_memcpy_dtoh
+%endif
     movss xmm0, [reduce_scale_bits]
 .token_means_host:
 %endif
@@ -17686,6 +17723,9 @@ backward_block_complete:
     mov rdi, [adamw_x0_grad_accum]
     mov rcx, ADAMW_X0_ACCUM_VALUES
     call adamw_grad_scale
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+.token_x0_mean_done:
+%endif
 %ifndef FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM
     lea rdi, [adamw_transition_scalar_accum]
     mov rcx, BACKWARD_TRANSITION_SCALAR_VALUES
@@ -17715,9 +17755,18 @@ backward_block_complete:
     ; after device scalar accumulation before scaling dense VE gradients.
     movss xmm1, [reduce_scale_bits]
 %endif
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+%if D24_DP_WORLD = 1
+    cmp qword [runtime_ve_mean_device], 0
+    jne .token_ve_mean_done
+%endif
+%endif
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rcx, ADAMW_VE_ACCUM_VALUES
     call adamw_grad_scale
+%ifdef FUSE_RACE_DEVICE_TOKEN_ACCUM
+.token_ve_mean_done:
+%endif
 %endif
 %ifdef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
     ; Scale the device sum in place, then transfer the final rows-scaled mean
@@ -17754,10 +17803,21 @@ backward_block_complete:
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
     REDUCE_LAUNCH_1D cu_func_scalar_mul
+%ifdef FUSE_KLOOP
+%if D24_DP_WORLD = 1
+    mov rax, [d_lm_head_grad_accum]
+    mov [runtime_lm_mean_device], rax
+    cmp qword [kloop_step], FUSE_KLOOP_STEPS
+    jl .resident_lm_mean_done
+%endif
+%endif
     mov rdi, [adamw_lm_head_grad_accum_ptr]
     mov rsi, [d_lm_head_grad_accum]
     mov rdx, LM_HEAD_SAMPLE_BYTES
     call cuda_memcpy_dtoh
+%ifdef FUSE_KLOOP
+.resident_lm_mean_done:
+%endif
 %else
 %if D24_INRUNTIME_REDUCE
     movss xmm1, [reduce_scale_bits]
