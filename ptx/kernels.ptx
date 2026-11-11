@@ -2276,6 +2276,7 @@ $L_kv_cache_append_ret:
     .reg .b32 %r<48>;
     .reg .b64 %rd<32>;
     .reg .f32 %f<32>;
+    .shared .align 16 .f32 decode_scores[8192];
 
     ld.param.u64 %rd1, [Q];
     ld.param.u64 %rd2, [KCache];
@@ -2287,6 +2288,124 @@ $L_kv_cache_append_ret:
     ld.param.f32 %f1, [Scale];
     ld.param.u32 %r4, [N];
 
+    // Production heads divide a 256-thread block. Each head computes each
+    // score once, then shares it across output channels. Dot products and
+    // softmax/value reductions retain the original increasing-index order.
+    mov.u32 %r6, %ntid.x;
+    setp.ne.u32 %p1, %r6, 256;
+    @%p1 bra $L_kv_cache_decode_scalar;
+    mov.u32 %r7, %ntid.y;
+    setp.ne.u32 %p1, %r7, 1;
+    @%p1 bra $L_kv_cache_decode_scalar;
+    setp.gt.u32 %p1, %r1, 2048;
+    @%p1 bra $L_kv_cache_decode_scalar;
+    setp.eq.u32 %p1, %r3, 64;
+    setp.eq.u32 %p2, %r3, 128;
+    setp.eq.u32 %p3, %r3, 256;
+    or.pred %p1, %p1, %p2;
+    or.pred %p1, %p1, %p3;
+    @!%p1 bra $L_kv_cache_decode_scalar;
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.u32 %r8, %r5, 256, %r7;
+    setp.lt.u32 %p15, %r8, %r4;
+    rem.u32 %r9, %r7, %r3;
+    div.u32 %r10, %r8, %r3;
+    mul.lo.u32 %r11, %r10, %r3;
+    div.u32 %r42, %r7, %r3;
+    mul.lo.u32 %r40, %r42, %r1;
+    shl.b32 %r40, %r40, 2;
+    mov.u32 %r41, decode_scores;
+    add.u32 %r40, %r40, %r41;
+    @!%p15 bra $L_kv_cache_decode_scores_ready;
+    mov.u32 %r12, %r9;
+$L_kv_cache_decode_stage_token:
+    setp.ge.u32 %p1, %r12, %r1;
+    @%p1 bra $L_kv_cache_decode_scores_ready;
+    mov.f32 %f3, 0f00000000;
+    mov.u32 %r13, 0;
+$L_kv_cache_decode_stage_dot:
+    setp.ge.u32 %p1, %r13, %r3;
+    @%p1 bra $L_kv_cache_decode_stage_score;
+    add.u32 %r14, %r11, %r13;
+    mad.lo.u32 %r15, %r12, %r2, %r10;
+    mad.lo.u32 %r15, %r15, %r3, %r13;
+    mul.wide.u32 %rd5, %r14, 4;
+    mul.wide.u32 %rd6, %r15, 4;
+    add.s64 %rd7, %rd1, %rd5;
+    add.s64 %rd8, %rd2, %rd6;
+    ld.global.f32 %f4, [%rd7];
+    ld.global.f32 %f5, [%rd8];
+    fma.rn.f32 %f3, %f4, %f5, %f3;
+    add.u32 %r13, %r13, 1;
+    bra $L_kv_cache_decode_stage_dot;
+$L_kv_cache_decode_stage_score:
+    mul.f32 %f3, %f3, %f1;
+    mad.lo.u32 %r41, %r12, 4, %r40;
+    st.shared.f32 [%r41], %f3;
+    add.u32 %r12, %r12, %r3;
+    bra $L_kv_cache_decode_stage_token;
+$L_kv_cache_decode_scores_ready:
+    bar.sync 0;
+    @!%p15 bra $L_kv_cache_decode_exp_start;
+    mov.f32 %f2, 0fff800000;
+    mov.u32 %r12, 0;
+$L_kv_cache_decode_shared_max:
+    setp.ge.u32 %p1, %r12, %r1;
+    @%p1 bra $L_kv_cache_decode_exp_start;
+    mad.lo.u32 %r41, %r12, 4, %r40;
+    ld.shared.f32 %f3, [%r41];
+    max.f32 %f2, %f2, %f3;
+    add.u32 %r12, %r12, 1;
+    bra $L_kv_cache_decode_shared_max;
+$L_kv_cache_decode_exp_start:
+    bar.sync 0;
+    @!%p15 bra $L_kv_cache_decode_exp_ready;
+    mov.u32 %r12, %r9;
+$L_kv_cache_decode_shared_exp:
+    setp.ge.u32 %p1, %r12, %r1;
+    @%p1 bra $L_kv_cache_decode_exp_ready;
+    mad.lo.u32 %r41, %r12, 4, %r40;
+    ld.shared.f32 %f3, [%r41];
+    sub.f32 %f3, %f3, %f2;
+    mul.f32 %f3, %f3, 0f3fb8aa3b;
+    ex2.approx.f32 %f3, %f3;
+    st.shared.f32 [%r41], %f3;
+    add.u32 %r12, %r12, %r3;
+    bra $L_kv_cache_decode_shared_exp;
+$L_kv_cache_decode_exp_ready:
+    bar.sync 0;
+    @!%p15 bra $L_kv_cache_decode_ret;
+    mov.f32 %f6, 0f00000000;
+    mov.u32 %r12, 0;
+$L_kv_cache_decode_shared_sum:
+    setp.ge.u32 %p1, %r12, %r1;
+    @%p1 bra $L_kv_cache_decode_shared_value_start;
+    mad.lo.u32 %r41, %r12, 4, %r40;
+    ld.shared.f32 %f3, [%r41];
+    add.f32 %f6, %f6, %f3;
+    add.u32 %r12, %r12, 1;
+    bra $L_kv_cache_decode_shared_sum;
+$L_kv_cache_decode_shared_value_start:
+    rcp.rn.f32 %f7, %f6;
+    mov.f32 %f8, 0f00000000;
+    mov.u32 %r12, 0;
+$L_kv_cache_decode_shared_value:
+    setp.ge.u32 %p1, %r12, %r1;
+    @%p1 bra $L_kv_cache_decode_store;
+    mad.lo.u32 %r41, %r12, 4, %r40;
+    ld.shared.f32 %f3, [%r41];
+    mul.f32 %f3, %f3, %f7;
+    mad.lo.u32 %r16, %r12, %r2, %r10;
+    mad.lo.u32 %r16, %r16, %r3, %r9;
+    mul.wide.u32 %rd9, %r16, 4;
+    add.s64 %rd10, %rd3, %rd9;
+    ld.global.f32 %f9, [%rd10];
+    fma.rn.f32 %f8, %f3, %f9, %f8;
+    add.u32 %r12, %r12, 1;
+    bra $L_kv_cache_decode_shared_value;
+
+$L_kv_cache_decode_scalar:
     mov.u32 %r5, %ctaid.x;
     mov.u32 %r6, %ntid.x;
     mov.u32 %r7, %tid.x;
