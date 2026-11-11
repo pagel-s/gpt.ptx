@@ -1018,6 +1018,17 @@ extern print_uint
 ; 156-row merge stages each row back through this same 36MB scratch. Caller sets
 ; reduce_grad_ptr, reduce_dst_offset, reduce_value_count, reduce_scale_bits, reduce_divisor.
 %macro ANCHOR_STAGE_TO_HOST 0
+    ; With one microstep there are no earlier contributions to order before
+    ; the anchor. Accumulate directly into the zeroed final gradient, avoiding
+    ; a full matrix-gradient round trip through host memory. Keep the deferred
+    ; host path for multiple contributions, whose addition order is observable.
+    cmp qword [train_microstep_count], 1
+    jne %%defer_anchor
+    mov rax, [d_reduced]
+    mov [reduce_dst_base], rax
+    REDUCE_ACCUMULATE_SLICE
+    jmp %%done
+%%defer_anchor:
     mov rdi, [d_reduce_scratch]
     xor rsi, rsi
     mov rdx, [reduce_value_count]
@@ -1040,6 +1051,7 @@ extern print_uint
     mov rdx, [reduce_value_count]
     shl rdx, 2
     call cuda_memcpy_dtoh
+%%done:
 %endmacro
 %endif
 
@@ -3061,6 +3073,20 @@ extern adamw_packed_parameter_offset
     cmp qword [%1], 0
     je fail
 %%done:
+%endmacro
+
+%macro ADVANCE_BACKWARD_TRANSITION 0
+%ifdef FUSE_RACE
+    mov rax, [d_backward_res2]
+    mov rbx, [d_backward_transition_res2]
+    mov [d_backward_res2], rbx
+    mov [d_backward_transition_res2], rax
+%else
+    FREE_DEVICE_PTR d_backward_res2
+    mov rax, [d_backward_transition_res2]
+    mov [d_backward_res2], rax
+    mov qword [d_backward_transition_res2], 0
+%endif
 %endmacro
 
 %ifdef FUSE_KLOOP
@@ -14138,21 +14164,9 @@ replay_backward_prefix:
 
 run_backward_transition:
     sub rsp, 8
-    lea rdi, [d_backward_transition_res2]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_res2], 0
-    je fail
-    lea rdi, [d_backward_transition_x0]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_x0], 0
-    je fail
-    lea rdi, [d_backward_transition_scalars]
-    mov rsi, 8
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_scalars], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
 
     mov r13, [backward_transition_predecessor]
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -16662,21 +16676,9 @@ run_backward_block:
 
 backward_block_complete:
     ; Reverse the layer-22 to layer-23 residual/x0 transition.
-    lea rdi, [d_backward_transition_res2]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_res2], 0
-    je fail
-    lea rdi, [d_backward_transition_x0]
-    mov rsi, RMS_PROBE_BYTES
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_x0], 0
-    je fail
-    lea rdi, [d_backward_transition_scalars]
-    mov rsi, 8
-    call cuda_mem_alloc
-    cmp qword [d_backward_transition_scalars], 0
-    je fail
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_res2, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_x0, RMS_PROBE_BYTES
+    ALLOC_ONCE_DEVICE_PTR d_backward_transition_scalars, 8
 
     mov r13, (FORWARD_RESIDENCY_ROWS - 2) * LAYER_FORWARD_PLAN_ROW_BYTES
     lea rax, [d_backward_ln1]
@@ -16846,12 +16848,8 @@ backward_block_complete:
     SET_BACKWARD_ROW FORWARD_RESIDENCY_ROWS - 2
     call recompute_backward_row
 
-    mov rdi, [d_backward_transition_scalars]
-    call cuda_mem_free
-    mov qword [d_backward_transition_scalars], 0
-    mov rdi, [d_backward_transition_x0]
-    call cuda_mem_free
-    mov qword [d_backward_transition_x0], 0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_scalars
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_x0
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln1
 
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_projection_weight
@@ -16871,16 +16869,13 @@ backward_block_complete:
 %ifndef FUSE_RACE
     inc qword [summary_buf + 1080 * 8]
 %endif
-    mov rdi, [d_backward_res2]
-    call cuda_mem_free
-    mov qword [d_backward_res2], 0
+    ; The next transition can overwrite the old incoming gradient after this
+    ; block's kernels. Null-stream ordering makes the two buffers reusable.
+    ADVANCE_BACKWARD_TRANSITION
     inc qword [summary_buf + 1080 * 8]
 
     ; Consume the transition gradient as row 22's dRes2 and execute the same
     ; complete-block implementation with diagnostics suppressed.
-    mov rax, [d_backward_transition_res2]
-    mov [d_backward_res2], rax
-    mov qword [d_backward_transition_res2], 0
     cld
     lea rsi, [summary_buf]
     lea rdi, [backward_summary_backup]
@@ -16944,13 +16939,9 @@ backward_block_complete:
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_ln2
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_weight
     FREE_DEVICE_PTR_UNLESS_RACE d_backward_mlp_activation
-    FREE_DEVICE_PTR d_backward_res2
-
-    mov rax, [d_backward_transition_res2]
-    mov [d_backward_res2], rax
-    mov qword [d_backward_transition_res2], 0
-    FREE_DEVICE_PTR d_backward_transition_x0
-    FREE_DEVICE_PTR d_backward_transition_scalars
+    ADVANCE_BACKWARD_TRANSITION
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_x0
+    FREE_DEVICE_PTR_UNLESS_RACE d_backward_transition_scalars
 
     mov r12, [backward_transition_predecessor]
     SET_BACKWARD_ROW r12
@@ -17131,6 +17122,9 @@ backward_block_complete:
     ; RACE builds keep row-local backward scratch resident across the step's
     ; microsteps to avoid thousands of alloc/free calls, but release it before
     ; reduce/optimizer handoff so peak optimizer memory stays unchanged.
+    FREE_DEVICE_PTR_IF_RACE d_backward_transition_res2
+    FREE_DEVICE_PTR_IF_RACE d_backward_transition_x0
+    FREE_DEVICE_PTR_IF_RACE d_backward_transition_scalars
     FREE_DEVICE_PTR_IF_RACE d_backward_value_stream
     FREE_DEVICE_PTR_IF_RACE d_backward_gate_weight
     FREE_DEVICE_PTR_IF_RACE d_backward_gate_ln1
@@ -17383,6 +17377,13 @@ backward_block_complete:
     mov [reduce_dst_offset], rax
     mov rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_VALUES * 8]
     mov [reduce_value_count], rax
+    mov rax, [d_reduced]
+    add rax, [reduce_dst_offset]
+    mov [reduce_dst_ptr], rax
+    ; The single contribution is already in d_reduced. Multiple microsteps
+    ; still fold their deferred anchor in last, preserving reduction order.
+    cmp qword [train_microstep_count], 1
+    je .reduce_anchor_merged
     ; d_reduced[off..] += h_reduced_anchor[off..] / 1. The anchor lives on the HOST;
     ; stage this row back through the 36MB scratch, then the same accum folds it in
     ; LAST (/1.0 is exact -> single add). Byte-identical to the old device anchor.
@@ -17407,6 +17408,7 @@ backward_block_complete:
     lea rax, [reduce_value_count]
     mov [kernel_args + 3 * 8], rax
     REDUCE_LAUNCH_1D cu_func_accum
+.reduce_anchor_merged:
 %ifdef FUSE_KLOOP
     cmp byte [kloop_skip_emit], 0
     jne .kloop_row_no_emit
@@ -19805,6 +19807,20 @@ kloop_reenter:
 %define KLOOP_ADAMW_DIM0 10
 %define KLOOP_ADAMW_DIM1 11
 kloop_gather_value_embedding_rows:
+    ; Every layer gathers the same immutable window. Upload its indices once
+    ; so later gathers can queue without an intervening host transfer.
+    cmp qword [d_gather_idx], 0
+    jne .indices_ready
+    lea rdi, [d_gather_idx]
+    mov rsi, D24_BOUNDED_TOKEN_ROWS * 4
+    call cuda_mem_alloc
+    cmp qword [d_gather_idx], 0
+    je fail
+.indices_ready:
+    mov rdi, [d_gather_idx]
+    lea rsi, [gen_window_buf]
+    mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
+    call cuda_memcpy_htod
     mov qword [kloop_ve_row], 0
 .row:
     mov rax, [kloop_ve_row]
@@ -19880,19 +19896,6 @@ kloop_gather_value_embedding_rows:
     mov rax, [d_gather_scratch]
     mov [kloop_gather_dst], rax
 .gather_dst_ready:
-    cmp qword [d_gather_idx], 0
-    jne .gather_bufs_ready
-    lea rdi, [d_gather_idx]
-    mov rsi, D24_BOUNDED_TOKEN_ROWS * 4
-    call cuda_mem_alloc
-    cmp qword [d_gather_idx], 0
-    je fail
-.gather_bufs_ready:
-    mov rdi, [d_gather_idx]
-    lea rsi, [gen_window_buf]
-    mov rdx, D24_BOUNDED_TOKEN_ROWS * 4
-    call cuda_memcpy_htod
-
     mov rax, [kloop_ve_row]
     imul rax, KLOOP_ADAMW_ROW_BYTES
     lea r10, [kloop_adamw_plan_in + rax]
@@ -19935,6 +19938,15 @@ kloop_gather_value_embedding_rows:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE
+%ifndef FUSE_KLOOP_DUMP
+    ; Race forwards and backward recomputation consume the resident seed
+    ; table directly. Host mirrors are needed only by diagnostic dumps or the
+    ; scratch fallback; checkpoint generation reloads the optimizer image.
+    cmp qword [d_value_stream_seed_table], 0
+    jne .next
+%endif
+%endif
     ; one contiguous dtoh: token_rows x dim floats == layer3_value_stream_seed_in_size
     mov rax, [kloop_ve_row]
     imul rax, KLOOP_ADAMW_ROW_BYTES
