@@ -172,10 +172,9 @@ Optimizer output paths are shared across profiles: promote the result before
 training another profile. Snapshot names are protected against replacement.
 Cross-process optimizer-state recovery remains future work.
 
-Training uses one GPU, device batch size one and configurable accumulation.
-Held-out evaluation,
-periodic recovery checkpoints and long-run language-quality measurements remain
-areas for development.
+Training uses one GPU with configurable device batches and accumulation.
+Held-out evaluation, periodic recovery checkpoints and long-run language-quality
+measurements remain areas for development.
 
 ## Verification
 
