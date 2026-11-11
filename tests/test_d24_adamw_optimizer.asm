@@ -1400,6 +1400,8 @@ _start:
     jne fail
     mov rdi, [checkpoint_fd]
     call sys_close
+    test rax, rax
+    js fail
     mov rdi, [parameter_fd]
     call sys_close
     mov rdi, [gradient_fd]

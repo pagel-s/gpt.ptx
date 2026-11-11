@@ -238,6 +238,7 @@ extern fuse_grad_devptr
 extern d_frontier_source
 extern kloop_step
 extern kloop_reenter
+extern kloop_training_complete
 %ifdef FUSE_PROFILE
 extern kloop_prof_mark
 %endif
@@ -1439,6 +1440,11 @@ _start:
     call sys_close
     mov rdi, [checkpoint_fd]
     call sys_close
+    test rax, rax
+    js fail
+%ifdef FUSE_KLOOP
+    call kloop_training_complete
+%endif
 
     mov rdi, [d_ptrs + 8]
     call cuda_mem_free
