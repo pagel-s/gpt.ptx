@@ -1540,6 +1540,7 @@ section .data
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
     matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64", 0
     matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32", 0
+    matmul_transb_backward_a_reg8_kernel_name db "matmul_transb_backward_a_reg8_f32", 0
     matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16", 0
     matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
@@ -2210,6 +2211,7 @@ section .bss
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a_tile64 resq 1
     cu_func_matmul_transb_backward_a_reg32 resq 1
+    cu_func_matmul_transb_backward_a_reg8 resq 1
     cu_func_matmul_transb_backward_a_tile16 resq 1
     cu_func_matmul_transb_backward_a_tile32 resq 1
     cu_func_matmul_transb_backward_a resq 1
@@ -4336,6 +4338,22 @@ extern adamw_packed_parameter_offset
 %%reg64_selected:
     mov r9, 8
 %%reg64_ready:
+%endif
+; Medium input-gradient tiles reuse four rows per thread on aligned matrices.
+%ifidni %1, a
+    cmp rdi, [cu_func_matmul_transb_backward_a_tile32]
+    jne %%reg8_ready
+    mov rax, [kernel_args + 4 * 8]
+    test dword [rax], 31
+    jnz %%reg8_ready
+    mov rax, [kernel_args + 5 * 8]
+    cmp dword [rax], 0
+    je %%reg8_ready
+    test dword [rax], 31
+    jnz %%reg8_ready
+    mov rdi, [cu_func_matmul_transb_backward_a_reg8]
+    mov r9, 8
+%%reg8_ready:
 %endif
 ; Larger input-gradient outputs reuse eight rows per thread on aligned matrices.
 ; A separate entry leaves the original partial-dimension and short kernels intact.
@@ -7840,6 +7858,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_backward_a_reg32]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_a_reg32_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_backward_a_reg8]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_reg8_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_backward_a_tile16]
     mov rsi, [cu_module]
