@@ -16,6 +16,7 @@ ld build/sys.o build/cuda.o build/test_attention_scores_mma.o -lcuda \
   -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_attention_scores_mma
 
 echo "Running..."
+rm -f tests/golden/attn_mma_{ref,out}.bin
 ./build/test_attention_scores_mma
 ./.venv/bin/python tools/verify_attention_mma.py check
 

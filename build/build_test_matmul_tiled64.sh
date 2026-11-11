@@ -15,6 +15,7 @@ ld build/sys.o build/cuda.o build/test_matmul_tiled64.o -lcuda \
   -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o build/test_matmul_tiled64
 
 echo "Running..."
+rm -f tests/golden/mtb64_{naive,tiled}.bin
 ./build/test_matmul_tiled64
 ./.venv/bin/python tools/verify_matmul.py check
 
