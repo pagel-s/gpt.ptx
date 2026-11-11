@@ -141,6 +141,8 @@ section .bss
     vr_fwd_stream_values resq 1
     train_state_buf resq 6
     train_state_suffix resb MANIFEST_SUFFIX_BYTES
+    train_state_temp_path resb MANIFEST_ENTRY_BYTES + 4
+    train_state_temp_created resb 1
     dl_cursor_buf resq 5
 
     cs_src_fd resq 1
@@ -166,6 +168,14 @@ create_out:
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
     call sys_open
+    test rax, rax
+    js fail
+    ret
+
+; Linux close consumes the fd even on EINTR; never retry or publish an output
+; whose delayed write error was reported only when the descriptor closed.
+close_checked:
+    call sys_close
     test rax, rax
     js fail
     ret
@@ -322,7 +332,7 @@ write_adamw_seed:
     shl r8, 2
     call copy_file_slice
     mov rdi, [seed_out_fd]
-    call sys_close
+    call close_checked
     pop r14
     pop r13
     pop r12
@@ -355,7 +365,7 @@ _start:
     jne fail
 .manifest_loaded:
     mov rdi, r12
-    call sys_close
+    call close_checked
     mov rax, [manifest_buf]
     cmp rax, [manifest_magic_ref]
     jne fail
@@ -572,7 +582,7 @@ _start:
     jmp .muon_copy_loop
 .muon_copy_done:
     mov rdi, [out_source_fd]
-    call sys_close
+    call close_checked
 
     ; ---- write the next frontier stream manifest ----
     mov rdi, MANIFEST_ENTRY(5)
@@ -608,7 +618,7 @@ _start:
     jmp .stream_write_loop
 .stream_write_done:
     mov rdi, [out_stream_fd]
-    call sys_close
+    call close_checked
 
     ; ---- AdamW-carried runtime seeds ----
     cmp byte [MANIFEST_ENTRY(6)], 0
@@ -746,11 +756,20 @@ done:
     mov rdi, MANIFEST_ENTRY(16)
     mov rsi, O_RDONLY
     xor rdx, rdx
+.cursor_open:
     call sys_open
+    cmp rax, -4
+    je .cursor_open
+    cmp rax, -2
+    je .cursor_folded ; optional only when no dataloader cursor exists
     test rax, rax
-    js .cursor_folded ; optional: no dataloader cursor committed yet
+    js fail
     mov r12, rax
     mov rdi, rax
+    call file_size
+    cmp rax, 40
+    jne fail
+    mov rdi, r12
     lea rsi, [dl_cursor_buf]
     mov rdx, 40
     xor rcx, rcx
@@ -758,21 +777,54 @@ done:
     cmp rax, 40
     jne fail
     mov rdi, r12
-    call sys_close
+    call close_checked
     mov rax, [dl_cursor_buf]
     cmp rax, [dl_cursor_magic_ref]
     jne fail
+    mov rdx, [dl_cursor_buf + 32]
+    test rdx, rdx
+    jle fail
+    cmp qword [dl_cursor_buf + 24], 0
+    jle fail
+    mov rax, [dl_cursor_buf + 16]
+    cmp rax, rdx
+    jae fail                ; unsigned comparison also rejects negative cursors
     mov rax, [dl_cursor_buf + 8]
+    cmp rax, rdx
+    jae fail
     mov [train_state_buf + 32], rax
-    mov rax, [dl_cursor_buf + 32]
-    mov [train_state_buf + 40], rax
+    mov [train_state_buf + 40], rdx
 .cursor_folded:
     lea rsi, [manifest_buf + MANIFEST_SUFFIX_OFFSET]
     lea rdi, [train_state_suffix]
     mov rcx, MANIFEST_SUFFIX_BYTES / 8
     rep movsq
-    mov rdi, MANIFEST_ENTRY(15)
-    call create_out
+    ; Preserve the previous successful marker until the replacement is complete
+    ; and closed. O_EXCL also refuses a preexisting temporary symlink or file.
+    mov rsi, MANIFEST_ENTRY(15)
+    lea rdi, [train_state_temp_path]
+    xor ecx, ecx
+.state_path:
+    mov al, [rsi + rcx]
+    test al, al
+    jz .state_path_ready
+    cmp ecx, MANIFEST_ENTRY_BYTES - 1
+    jae fail
+    mov [rdi + rcx], al
+    inc ecx
+    jmp .state_path
+.state_path_ready:
+    mov dword [rdi + rcx], '.tmp'
+    mov byte [rdi + rcx + 4], 0
+    mov rsi, O_WRONLY | O_CREAT | 128 ; O_EXCL
+    mov edx, 420
+.state_open:
+    call sys_open
+    cmp rax, -4
+    je .state_open
+    test rax, rax
+    js fail
+    mov byte [train_state_temp_created], 1
     mov r12, rax
     mov rdi, rax
     lea rsi, [train_state_buf]
@@ -781,7 +833,17 @@ done:
     cmp rax, TRAIN_STATE_BYTES
     jne fail
     mov rdi, r12
-    call sys_close
+    call close_checked
+.state_publish:
+    lea rdi, [train_state_temp_path]
+    mov rsi, MANIFEST_ENTRY(15)
+    mov eax, 82              ; rename publishes only the complete closed record
+    syscall
+    cmp rax, -4
+    je .state_publish
+    test rax, rax
+    js fail
+    mov byte [train_state_temp_created], 0
 .state_done:
     mov rdi, msg_ok
     mov rsi, msg_ok_len
@@ -790,6 +852,15 @@ done:
     call sys_exit
 
 fail:
+    cmp byte [train_state_temp_created], 0
+    je .report
+.remove_temp:
+    lea rdi, [train_state_temp_path]
+    mov eax, 87              ; remove only the temporary file this process made
+    syscall
+    cmp rax, -4
+    je .remove_temp
+.report:
     mov rdi, msg_fail
     mov rsi, msg_fail_len
     call sys_print
