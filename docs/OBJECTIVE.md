@@ -59,6 +59,13 @@ The complete workflows passed on Linux/RTX 4080 on 2026-11-11. All three
 configurations completed preparation, three real optimizer steps, checkpoint
 promotion, decode/replay and independent inference checks.
 
+Latest performance source `37387ef` passes 32 CPU tests, all three production
+workflows at accumulation eight, five independent one-update comparisons and
+eight independent three-update trajectories. Fresh model-size, sequence and
+effective-batch comparisons retain ninety samples per implementation and point.
+The [scaling report](scaling.md) identifies measured wins, remaining batching
+costs and strict numerical limits.
+
 F32 backward checks passed 96 probes for small, 138 for medium and 180 for custom
 at 0.2% relative tolerance. Each used tensor receives two full-array directional
 derivatives and one sampled coordinate. Whole-model BF16 verification and

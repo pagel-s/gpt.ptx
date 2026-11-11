@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | After five agents ms | After twenty-four agents ms | After twenty-nine agents ms | Latest speedup |
-|---|---:|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 2.52 | 2.49 | 4.41× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 4.61 | 4.47 | 5.11× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.05 | 8.18 | 5.65× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 22.41 | 21.88 | 6.25× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 42.67 | 41.87 | 8.02× |
+| Layers × width | Parameters | Original ms | 5 agents ms | 24 agents ms | 29 agents ms | 39 agents ms | Latest speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 2.52 | 2.49 | 2.10 | 5.23× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 4.61 | 4.47 | 3.99 | 5.73× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 8.05 | 8.18 | 7.32 | 6.32× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 22.41 | 21.88 | 19.75 | 6.92× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 42.67 | 41.87 | 37.46 | 8.96× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -148,6 +148,43 @@ diagnostics remain retained; published curves keep all ninety W10/N30/R3 samples
 The eight-layer context-128 point increased slightly in this sweep. Tiny changes
 in historical short-model points should therefore be interpreted with their
 timing variability.
+
+The thirty-nine-context milestone is `37387ef`. Ten fresh contexts used
+4, 5, 4, 4, 3, 3, 4, 2, 4 and 4 candidates respectively; nine contributed
+selected changes. Five intervening hardening contexts are separate from this
+optimization count. Selected work retains forward intermediates and attention
+probabilities, reads backward inputs through owned-cache views, replays resident
+forward submissions, compacts attention grids and output stores, parallelizes
+scalar reconstruction and fuses ordered gradient and Gram reductions.
+
+The combined source passes all five model-size and thirteen scaling comparisons
+against eager and full-graph compiled PyTorch, with ninety samples per mode and
+point. It also passes 32 CPU tests, three A8/K3 production workflows and thirteen
+fully independent K1/K3 checks. Three fresh paired K41 comparisons preserve all
+four final gradient/optimizer images byte for byte. Those pairs confirm about
+58% more throughput at context 2,048 and 18% at context 512/effective batch eight
+against the merged hardening baseline.
+
+A source audit identified a sparse-output dispatch mismatch with optional BF16
+MMA consumers. Explicit F32 guards fix it; 32 dispatch configurations preserve
+all F32 expansions, and actual poison-consumer controls demonstrate finite
+full-output MMA and exact sparse F32 behavior. The cache-view ownership review
+found no additional concrete issue. Temporary-storage failures were retried on
+unchanged sources after retiring completed generated assets; their raw failure
+logs and partial samples remain recorded.
+
+New strict K3 failures at `6/192/S65/A3`, `4/128/S129/A3` and
+`8/256/S1024/A1` reproduce byte-identically on immutable controls. They join the
+previous long-trajectory, A64 and wide-head limits, with no tolerance changes.
+The [current validation record](training-validation.json) preserves earlier
+reports, all ten ledgers and 233 raw reports. Model-quality comparisons still
+require held-out evaluation.
+
+Fresh compiled PyTorch has higher latency on every tested batch-one model size
+and sequence length. It leads most measured effective batches above one;
+the [current scaling report](scaling.md) gives each setting and physical batch
+configuration. Historical small-model timing variability remains a limitation
+when attributing tiny changes to code.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and
