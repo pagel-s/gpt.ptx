@@ -1856,11 +1856,13 @@ section .data
     backward_zero_seed times RMS_PROBE_VALUES dd 0
 
     softmax_long_register_kernel_name db "attention_softmax_long_register_f32", 0
+    softmax_window_stores_kernel_name db "attention_softmax_window_stores_f32", 0
     softmax_window_register_kernel_name db "attention_softmax_window_register_f32", 0
 
     softmax_backward_long_register_kernel_name db "softmax_backward_long_register_f32", 0
 
     softmax_backward_mask_long_register_kernel_name db "softmax_backward_mask_long_register_f32", 0
+    softmax_backward_window_stores_kernel_name db "softmax_backward_window_stores_f32", 0
     softmax_backward_window_register_kernel_name db "softmax_backward_window_register_f32", 0
 
 section .bss
@@ -2378,11 +2380,13 @@ section .bss
     summary_buf resq SUMMARY_VALUES
 
     cu_func_softmax_long_register resq 1
+    cu_func_softmax_window_stores resq 1
     cu_func_softmax_window_register resq 1
 
     cu_func_softmax_backward_long_register resq 1
 
     cu_func_softmax_backward_mask_long_register resq 1
+    cu_func_softmax_backward_window_stores resq 1
     cu_func_softmax_backward_window_register resq 1
 
 section .text
@@ -4855,6 +4859,26 @@ extern adamw_packed_parameter_offset
 %endif
 %endmacro
 
+; Only frontier attention and its backward use windowed tiled consumers.
+; Startup scalar attention/probes retain their complete probability matrices.
+%macro SELECT_WINDOW_SOFTMAX_STORES 0
+%ifdef FUSE_RACE
+%ifndef D24_BF16_ACT
+%ifndef D24_BLOCK_DIAG
+    cmp rdi, [cu_func_softmax_long_register]
+    jne %%backward
+    mov rdi, [cu_func_softmax_window_stores]
+    jmp %%done
+%%backward:
+    cmp rdi, [cu_func_softmax_backward_mask_long_register]
+    jne %%done
+    mov rdi, [cu_func_softmax_backward_window_stores]
+%%done:
+%endif
+%endif
+%endif
+%endmacro
+
 %macro RUN_FORWARD_ATTENTION_VALUE 2
     ; Generation-only padding is excluded before every real forward/replay
     ; softmax. Training sees the original scores without an extra launch.
@@ -4880,6 +4904,7 @@ extern adamw_packed_parameter_offset
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
     SELECT_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
+    SELECT_WINDOW_SOFTMAX_STORES
     push 0
     lea rax, [kernel_args]
     push rax
@@ -7626,6 +7651,10 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [softmax_window_register_kernel_name]
     call cuda_module_get_function
+    lea rdi, [cu_func_softmax_window_stores]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_window_stores_kernel_name]
+    call cuda_module_get_function
     lea rdi, [cu_func_softmax_long_register]
     mov rsi, [cu_module]
     lea rdx, [softmax_long_register_kernel_name]
@@ -7637,6 +7666,10 @@ _start:
     lea rdi, [cu_func_softmax_backward_window_register]
     mov rsi, [cu_module]
     lea rdx, [softmax_backward_window_register_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_softmax_backward_window_stores]
+    mov rsi, [cu_module]
+    lea rdx, [softmax_backward_window_stores_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_softmax_backward_mask_long_register]
     mov rsi, [cu_module]
@@ -16356,6 +16389,7 @@ run_backward_block:
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_THREAD_COUNT * 8]
     mov r9, 1
     SELECT_REGISTER_SOFTMAX_ROWS layer_forward_plan_in + r13 + FORWARD_PLAN_SOFTMAX_COLS * 8
+    SELECT_WINDOW_SOFTMAX_STORES
     push 0
     lea rax, [kernel_args]
     push rax
