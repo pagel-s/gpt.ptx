@@ -75,6 +75,14 @@ extern sys_print
 %ifndef FUSE_KLOOP_STEPS
 %define FUSE_KLOOP_STEPS 1
 %endif
+%ifdef FUSE_KLOOP
+%ifdef FUSE_MUON
+%define MUON_POLAR_GRAPHS 1
+extern cuda_graph_region_begin
+extern cuda_graph_region_end
+extern cuda_graph_region_destroy
+%endif
+%endif
 
 %ifndef MUON_GATE_PLAN_BIN
 %define MUON_GATE_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_muon_gate_plan_i64.bin"
@@ -106,6 +114,11 @@ extern sys_print
 section .data
     msg_ok db "D24 Muon gate optimizer pass completed", 10
     msg_ok_len equ $ - msg_ok
+%ifdef MUON_POLAR_GRAPHS
+    ; Four shapes share persistent scratch, but have different kernel dimensions.
+    ; These handles are invocation-local and destroyed before scratch is freed.
+    muon_polar_graphs times 4 dq 0
+%endif
     ptx_src incbin "ptx/kernels.ptx"
     db 0
 
@@ -1446,6 +1459,16 @@ _start:
     jmp .res_step_loop
 %endif
 .res_steps_done:
+%ifdef MUON_POLAR_GRAPHS
+    lea rdi, [muon_polar_graphs + 0 * 8]
+    call cuda_graph_region_destroy
+    lea rdi, [muon_polar_graphs + 1 * 8]
+    call cuda_graph_region_destroy
+    lea rdi, [muon_polar_graphs + 2 * 8]
+    call cuda_graph_region_destroy
+    lea rdi, [muon_polar_graphs + 3 * 8]
+    call cuda_graph_region_destroy
+%endif
 
     ; ---- write the resident state to the checkpoint once ----
     mov qword [current_row], 0
