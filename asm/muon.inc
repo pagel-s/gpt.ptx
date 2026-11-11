@@ -39,13 +39,15 @@
 %endmacro
 
 %macro MUON_POLAR_ITER 8
-%if (%8 * %7 + (1 - %8) * %6) >= 64 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0 && ((%8 * %6 + (1 - %8) * %7) % 128) = 0
+%if (%8 * %7 + (1 - %8) * %6) >= 64 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0 && ((%8 * %6 + (1 - %8) * %7) % 32) = 0 && (%8 * %6 + (1 - %8) * %7) >= 128
     SET_PTR_ARG 0, %1
     SET_PTR_ARG 8, 88
     PUSH_ARG 32, %8
     PUSH_ARG 24, %7
     PUSH_ARG 16, %6
-%if (%8 * %7 + (1 - %8) * %6) <= 128
+%if ((%8 * %6 + (1 - %8) * %7) % 128) != 0
+    LAUNCH f_gram_split4_tail, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
+%elif (%8 * %7 + (1 - %8) * %6) <= 128
     LAUNCH f_gram_split4_small, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
 %else
     LAUNCH f_gram_split4, (((%8 * %7 + (1 - %8) * %6) + 63) / 64), ((((%8 * %7 + (1 - %8) * %6) + 63) / 64) * 4), 16, 8, 24
@@ -124,7 +126,7 @@
     SET_PTR_ARG 8, 56
     SET_PTR_ARG 16, 32
     PUSH_ARG 24, (%1 * %2)
-    LAUNCH f_normalize, ((%1 * %2 + 63) / 64), 1, 64, 1, 8
+    LAUNCH f_normalize, ((%1 * %2 + 255) / 256), 1, 256, 1, 8
 
     MUON_POLAR_ITER 32, 40, 0x4102813f, 0xc1b3ddc9, 0x417e0f71, %1, %2, %3
     MUON_POLAR_ITER 40, 32, 0x40815faf, 0xc033c54e, 0x3f00012b, %1, %2, %3
@@ -139,6 +141,8 @@
     PUSH_ARG 16, %1
 %if %4 = 1
     LAUNCH f_variance_row, ((%1 + 3) / 4), 1, 128, 1, 24
+%elif %1 >= 128 && %2 >= 32
+    LAUNCH f_variance_columns, ((%2 + 31) / 32), 1, 32, 8, 24
 %else
     ; Each lane owns a column: accesses across lanes are contiguous.
     LAUNCH f_variance, ((%2 + 63) / 64), 1, 64, 1, 24

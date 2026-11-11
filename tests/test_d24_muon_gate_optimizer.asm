@@ -132,6 +132,7 @@ section .data
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
     gram_name db "muon_gram_symmetric32_f32", 0
+    gram_split4_tail_name db "muon_gram_split4_symmetric32_async_f32", 0
     gram_split4_name db "muon_gram_split4_symmetric64_async_f32", 0
     gram_split4_small_name db "muon_gram_split4_symmetric32_f32", 0
     gram_reduce4_name db "muon_gram_reduce4_f32", 0
@@ -145,6 +146,7 @@ section .data
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
+    variance_columns_name db "muon_factored_variance_columns_f32", 0
     variance_row_name db "muon_factored_variance_row_f32", 0
     variance_update_name db "muon_variance_update_f32", 0
     apply_variance_name db "muon_apply_variance_f32", 0
@@ -189,6 +191,7 @@ section .bss
     f_reduce resq 1
     f_normalize resq 1
     f_gram resq 1
+    f_gram_split4_tail resq 1
     f_gram_split4 resq 1
     f_gram_split4_small resq 1
     f_gram_reduce4 resq 1
@@ -202,6 +205,7 @@ section .bss
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
+    f_variance_columns resq 1
     f_variance_row resq 1
     f_variance_update resq 1
     f_apply_variance resq 1
@@ -509,6 +513,7 @@ _start:
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
+    GET_FUNC f_gram_split4_tail, gram_split4_tail_name
     GET_FUNC f_gram_split4, gram_split4_name
     GET_FUNC f_gram_split4_small, gram_split4_small_name
     GET_FUNC f_gram_reduce4, gram_reduce4_name
@@ -522,6 +527,7 @@ _start:
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name
+    GET_FUNC f_variance_columns, variance_columns_name
     GET_FUNC f_variance_row, variance_row_name
     GET_FUNC f_variance_update, variance_update_name
     GET_FUNC f_apply_variance, apply_variance_name
