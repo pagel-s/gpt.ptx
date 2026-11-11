@@ -233,6 +233,10 @@ section .data
     dbg_m_label_len equ $ - dbg_m_label - 1
 %endif
     scalar_mul_name db "scalar_mul", 0
+%ifdef FUSE_ADAMW
+    scale_store_name db "scale_store_f32", 0
+    scale_accum_name db "scale_accum_f32", 0
+%endif
     accum_name db "accum_add_div_f32", 0
     adamw_plan_in incbin ADAMW_PLAN_BIN
     adamw_chunk_plan_in incbin ADAMW_CHUNK_PLAN_BIN
@@ -271,9 +275,8 @@ section .data
     lm_head_grad_in incbin ADAMW_LM_HEAD_GRAD_BIN
     lm_head_grad_in_size equ $ - lm_head_grad_in
 %ifdef FUSE_ADAMW_CHAIN
-    ; fused into the runtime: re-read the runtime's FRESH per-step grad means over
-    ; the (compile-time, stale) incbin'd buffers at entry, so AdamW trains on this
-    ; step's gradients — the incbin content is only a size placeholder then.
+    ; The fused runtime supplies live mean-gradient buffers directly; these
+    ; compile-time file images remain the standalone optimizer's inputs.
     fresh_x0_grad_path db "tests/benchmark_schedule/d24_frontier_backward_x0_mean_f32.bin", 0
     fresh_transition_grad_path db "tests/benchmark_schedule/d24_frontier_backward_all_transition_scalars_mean_f32.bin", 0
     fresh_value_stream_grad_path db "tests/benchmark_schedule/d24_frontier_backward_all_value_stream_samples_mean_f32.bin", 0
@@ -304,6 +307,11 @@ section .bss
     f_adamw resq 1
     f_scalar_mul resq 1
     f_accum resq 1
+%ifdef FUSE_ADAMW
+    f_scale_store resq 1
+    f_scale_accum resq 1
+    d_chunk_grad resq 1
+%endif
     kernel_args resq 16
     d_ptrs resq 4
     d_resident_grad resq 1
@@ -545,27 +553,8 @@ _start:
     mov [cu_ctx], rax
     mov rax, [fuse_module]
     mov [cu_module], rax
-    ; pull this step's fresh grad means over the stale incbin'd buffers. The runtime is in THIS
-    ; process and already holds them in host memory, so copy in-process instead of round-tripping
-    ; them through disk (~503MB written by the runtime + ~503MB read back here, EVERY step, with
-    ; the GPU idle). Byte-identical by construction: these are the exact buffers the runtime's
-    ; WRITE_OUTPUT_KEEP_PTR serialises.
-    mov rdi, [adamw_x0_grad_accum]          ; mmap'd -> deref the pointer
-    lea rsi, [x0_grad_in]
-    mov rdx, x0_grad_in_size
-    call copy_fresh_grad
-    lea rdi, [adamw_transition_scalar_accum] ; a buffer, not a pointer
-    lea rsi, [transition_scalar_grad_in]
-    mov rdx, transition_scalar_grad_in_size
-    call copy_fresh_grad
-    mov rdi, [adamw_value_stream_accum_ptr]
-    lea rsi, [value_stream_grad_in]
-    mov rdx, value_stream_grad_in_size
-    call copy_fresh_grad
-    mov rdi, [adamw_lm_head_grad_accum_ptr]
-    lea rsi, [lm_head_grad_in]
-    mov rdx, lm_head_grad_in_size
-    call copy_fresh_grad
+    ; Chunk assembly reads the runtime's immutable mean-gradient buffers
+    ; directly. They remain live until both optimizers finish this step.
 %ifdef FUSE_PROFILE
 %ifdef FUSE_KLOOP
     ; DIAGNOSTIC: chunk 0 of the AdamW plan is sourced from the x0 mean
@@ -579,7 +568,8 @@ _start:
     lea rdi, [dbg_bits_label]
     mov rsi, dbg_bits_label_len
     call sys_print
-    mov edi, dword [x0_grad_in]
+    mov rax, [adamw_x0_grad_accum]
+    mov edi, dword [rax]
     call print_uint
 %endif
     mov dil, 'R'                        ; fresh mean-gradient reload from disk
@@ -611,6 +601,17 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [accum_name]
     call cuda_module_get_function
+
+%ifdef FUSE_ADAMW
+    lea rdi, [f_scale_store]
+    mov rsi, [cu_module]
+    lea rdx, [scale_store_name]
+    call cuda_module_get_function
+    lea rdi, [f_scale_accum]
+    mov rsi, [cu_module]
+    lea rdx, [scale_accum_name]
+    call cuda_module_get_function
+%endif
 
     ALLOC_EMPTY 0, SAMPLE_BYTES
     ALLOC_EMPTY 8, SAMPLE_BYTES
@@ -868,6 +869,10 @@ _start:
     add rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
     cmp rax, [current_sample_count]
     jg fail
+    ; Complete source coverage can be uploaded without a seeded host scratch.
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [current_sample_count]
+    je .chunk_x0_embedding_direct
     cld
     cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8], 0
     jne .chunk_x0_embedding_seed_fixture
@@ -879,20 +884,34 @@ _start:
     lea rdi, [h_grad]
     mov rcx, [current_sample_count]
     rep movsd
-    xor r14, r14
-.chunk_x0_embedding_gradient_loop:
-    cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
-    jge .chunk_x0_embedding_gradient_done
+    ; The covered source interval is contiguous; copy its exact F32 bits.
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
     imul rdx, D24_MODEL_DIM
     add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
-    add rdx, r14
-    mov eax, [x0_grad_in + rdx * 4]
-    mov rdx, r11
-    add rdx, r14
-    mov [h_grad + rdx * 4], eax
-    inc r14
-    jmp .chunk_x0_embedding_gradient_loop
+%ifdef FUSE_ADAMW_CHAIN
+    mov rsi, [adamw_x0_grad_accum]
+    lea rsi, [rsi + rdx * 4]
+%else
+    lea rsi, [x0_grad_in + rdx * 4]
+%endif
+    lea rdi, [h_grad + r11 * 4]
+    mov rcx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    rep movsd
+    jmp .chunk_x0_embedding_gradient_done
+.chunk_x0_embedding_direct:
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
+    imul rdx, D24_MODEL_DIM
+    add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_ADAMW_CHAIN
+    mov rsi, [adamw_x0_grad_accum]
+    lea rsi, [rsi + rdx * 4]
+%else
+    lea rsi, [x0_grad_in + rdx * 4]
+%endif
+    mov rdi, [d_ptrs + 0]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
 .chunk_x0_embedding_gradient_done:
     mov rdi, [d_ptrs + 0]
     lea rsi, [h_grad]
@@ -926,6 +945,10 @@ _start:
     add rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
     cmp rax, [current_sample_count]
     jg fail
+    ; Complete source coverage can be uploaded without a seeded host scratch.
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [current_sample_count]
+    je .chunk_value_stream_direct
     cld
     cmp qword [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_FIXTURE_COUNT * 8], 0
     jne .chunk_value_stream_seed_fixture
@@ -937,20 +960,34 @@ _start:
     lea rdi, [h_grad]
     mov rcx, [current_sample_count]
     rep movsd
-    xor r14, r14
-.chunk_value_stream_gradient_loop:
-    cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
-    jge .chunk_value_stream_gradient_done
+    ; The covered source interval is contiguous; copy its exact F32 bits.
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
     imul rdx, D24_VALUE_STREAM_ROW_VALUES
     add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
-    add rdx, r14
-    mov eax, [value_stream_grad_in + rdx * 4]
-    mov rdx, r11
-    add rdx, r14
-    mov [h_grad + rdx * 4], eax
-    inc r14
-    jmp .chunk_value_stream_gradient_loop
+%ifdef FUSE_ADAMW_CHAIN
+    mov rsi, [adamw_value_stream_accum_ptr]
+    lea rsi, [rsi + rdx * 4]
+%else
+    lea rsi, [value_stream_grad_in + rdx * 4]
+%endif
+    lea rdi, [h_grad + r11 * 4]
+    mov rcx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    rep movsd
+    jmp .chunk_value_stream_gradient_done
+.chunk_value_stream_direct:
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
+    imul rdx, D24_VALUE_STREAM_ROW_VALUES
+    add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_ADAMW_CHAIN
+    mov rsi, [adamw_value_stream_accum_ptr]
+    lea rsi, [rsi + rdx * 4]
+%else
+    lea rsi, [value_stream_grad_in + rdx * 4]
+%endif
+    mov rdi, [d_ptrs + 0]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
 .chunk_value_stream_gradient_done:
     mov rdi, [d_ptrs + 0]
     lea rsi, [h_grad]
@@ -971,23 +1008,39 @@ _start:
     add rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
     cmp rax, [current_sample_count]
     jg fail
+    ; Complete source coverage can be uploaded without a seeded host scratch.
+    mov rax, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    cmp rax, [current_sample_count]
+    je .chunk_lm_head_direct
     cld
     lea rsi, [seed_grad_in]
     lea rdi, [h_grad]
     mov rcx, [current_sample_count]
     rep movsd
-    xor r14, r14
-.chunk_lm_head_gradient_loop:
-    cmp r14, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
-    jge .chunk_lm_head_gradient_done
+    ; The covered source interval is contiguous; copy its exact F32 bits.
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
-    add rdx, r14
-    mov eax, [lm_head_grad_in + rdx * 4]
-    mov rdx, r11
-    add rdx, r14
-    mov [h_grad + rdx * 4], eax
-    inc r14
-    jmp .chunk_lm_head_gradient_loop
+%ifdef FUSE_ADAMW_CHAIN
+    mov rsi, [adamw_lm_head_grad_accum_ptr]
+    lea rsi, [rsi + rdx * 4]
+%else
+    lea rsi, [lm_head_grad_in + rdx * 4]
+%endif
+    lea rdi, [h_grad + r11 * 4]
+    mov rcx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    rep movsd
+    jmp .chunk_lm_head_gradient_done
+.chunk_lm_head_direct:
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_ADAMW_CHAIN
+    mov rsi, [adamw_lm_head_grad_accum_ptr]
+    lea rsi, [rsi + rdx * 4]
+%else
+    lea rsi, [lm_head_grad_in + rdx * 4]
+%endif
+    mov rdi, [d_ptrs + 0]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    jmp .chunk_gradient_source_ready
 .chunk_lm_head_gradient_done:
     mov rdi, [d_ptrs + 0]
     lea rsi, [h_grad]
@@ -1023,7 +1076,13 @@ _start:
     jge .chunk_scalar_gradient_done
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
     shl rdx, 2
+%ifdef FUSE_ADAMW_CHAIN
+    lea rax, [adamw_transition_scalar_accum]
+    add rax, rdx
+    mov eax, [rax + r14 * 8]
+%else
     mov eax, [transition_scalar_grad_in + rdx + r14 * 8]
+%endif
     mov rdx, r11
     add rdx, r14
     mov [h_grad + rdx * 4], eax
@@ -1035,6 +1094,37 @@ _start:
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
 .chunk_gradient_source_ready:
+%ifdef FUSE_ADAMW
+    ; Reduce directly into the persistent gradient slice. The first contribution
+    ; adds to positive zero in its kernel, so neither a zero upload nor the
+    ; per-contribution scalar scratch or final device copy is needed.
+    mov rax, [d_adamw_grad]
+    add rax, [adamw_chunk_plan_in + r15 + CHUNK_GRAD_OFFSET * 8]
+    mov [d_chunk_grad], rax
+    mov qword [contribution_idx], 0
+.chunk_resident_contribution_loop:
+    mov r14, [contribution_idx]
+    cmp r14, CONTRIBUTIONS
+    jge .chunk_gradient_contributions_done
+    lea rax, [d_chunk_grad]
+    mov [kernel_args + 0], rax
+    SET_PTR_ARG 8, 0
+    mov eax, [contribution_scales_in + r14 * 4]
+    PUSH_ARG 16, rax
+    mov rax, CONTRIBUTIONS
+    PUSH_ARG 24, rax
+    mov rax, [current_sample_count]
+    PUSH_ARG 32, rax
+    test r14, r14
+    jnz .chunk_resident_accumulate
+    LAUNCH_1D f_scale_store, 24
+    jmp .chunk_resident_contribution_next
+.chunk_resident_accumulate:
+    LAUNCH_1D f_scale_accum, 24
+.chunk_resident_contribution_next:
+    inc qword [contribution_idx]
+    jmp .chunk_resident_contribution_loop
+%else
     mov rdi, [d_ptrs + 8]
     lea rsi, [seed_zero_in]
     mov rdx, [current_sample_bytes]
@@ -1060,6 +1150,7 @@ _start:
     LAUNCH_1D f_accum, 16
     inc qword [contribution_idx]
     jmp .chunk_gradient_contribution_loop
+%endif
 .chunk_gradient_contributions_done:
     mov qword [fail_code], 12
 %ifdef FUSE_ADAMW
@@ -1074,7 +1165,11 @@ _start:
 %endif
 %endif
     lea rdi, [h_grad]
+%ifdef FUSE_ADAMW
+    mov rsi, [d_chunk_grad]
+%else
     mov rsi, [d_ptrs + 8]
+%endif
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_dtoh
     mov rdi, [gradient_fd]
@@ -1085,14 +1180,7 @@ _start:
     cmp rax, [current_sample_bytes]
     jne fail
 .chunk_gradient_emit_done:
-%ifdef FUSE_ADAMW
-    ; keep this chunk's assembled reduced grad resident (slot 8 still holds it)
-    mov rdi, [d_adamw_grad]
-    add rdi, [adamw_chunk_plan_in + r15 + CHUNK_GRAD_OFFSET * 8]
-    mov rsi, [d_ptrs + 8]
-    mov rdx, [current_sample_bytes]
-    call cuda_memcpy_dtod
-%endif
+
     inc r12
     jmp .chunk_source_loop
 .chunk_source_done:

@@ -56,6 +56,21 @@
 %endif
 %endmacro
 
+
+; Even tile counts fold a rectangle into the symmetric triangle using integers.
+; Odd tile counts retain the compact general triangular enumeration.
+%macro MUON_GRAM_COMPACT 2
+%ifidni %1, f_gram_split4_tail
+%if (%2 % 2) = 0
+    LAUNCH %1, (%2 + 1), (%2 * 2), 16, 8, 24
+%else
+    LAUNCH %1, (%2 * (%2 + 1) / 2), 4, 16, 8, 24
+%endif
+%else
+    LAUNCH %1, (%2 * (%2 + 1) / 2), 4, 16, 8, 24
+%endif
+%endmacro
+
 %macro MUON_POLAR_ITER 8
 %if (%8 * %7 + (1 - %8) * %6) >= 64 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0 && ((%8 * %6 + (1 - %8) * %7) % 32) = 0 && (%8 * %6 + (1 - %8) * %7) >= 128
     SET_PTR_ARG 0, %1
@@ -63,10 +78,10 @@
     PUSH_ARG 32, %8
     PUSH_ARG 24, %7
     PUSH_ARG 16, %6
-%if ((%8 * %6 + (1 - %8) * %7) % 128) != 0 || (%8 * %7 + (1 - %8) * %6) <= 128 || ((%8 * %7 + (1 - %8) * %6) = 384 && %8 = 0)
-    LAUNCH f_gram_split4_tail, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), ((((%8 * %7 + (1 - %8) * %6) + 31) / 32) * 4), 16, 8, 24
+%if ((%8 * %6 + (1 - %8) * %7) % 128) != 0 || (%8 * %7 + (1 - %8) * %6) <= 128 || ((%8 * %7 + (1 - %8) * %6) <= 384 && %8 = 0)
+    MUON_GRAM_COMPACT f_gram_split4_tail, (((%8 * %7 + (1 - %8) * %6) + 31) / 32)
 %else
-    LAUNCH f_gram_split4, (((%8 * %7 + (1 - %8) * %6) + 63) / 64), ((((%8 * %7 + (1 - %8) * %6) + 63) / 64) * 4), 16, 8, 24
+    MUON_GRAM_COMPACT f_gram_split4, (((%8 * %7 + (1 - %8) * %6) + 63) / 64)
 %endif
     SET_PTR_ARG 0, 88
     SET_PTR_ARG 8, 64
@@ -90,9 +105,9 @@
     PUSH_ARG 24, (%8 * %7 + (1 - %8) * %6)
     PUSH_ARG 16, (%8 * %7 + (1 - %8) * %6)
 %if ((%8 * %7 + (1 - %8) * %6) % 128) != 0 || (%8 * %7 + (1 - %8) * %6) <= 384
-    LAUNCH f_gram_split4_tail, ((%8 * %7 + (1 - %8) * %6) / 32), (((%8 * %7 + (1 - %8) * %6) / 32) * 4), 16, 8, 24
+    MUON_GRAM_COMPACT f_gram_split4_tail, ((%8 * %7 + (1 - %8) * %6) / 32)
 %else
-    LAUNCH f_gram_split4, ((%8 * %7 + (1 - %8) * %6) / 64), (((%8 * %7 + (1 - %8) * %6) / 64) * 4), 16, 8, 24
+    MUON_GRAM_COMPACT f_gram_split4, ((%8 * %7 + (1 - %8) * %6) / 64)
 %endif
     SET_PTR_ARG 0, 88
     SET_PTR_ARG 8, 80
