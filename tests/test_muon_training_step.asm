@@ -26,7 +26,10 @@ section .data
     reduce_name db "muon_reduce_sum_warp_f32", 0
     normalize_name db "muon_normalize_f32", 0
     gram_name db "muon_gram32_f32", 0
-    matmul_name db "muon_matmul32_f32", 0
+    gram64_name db "matmul_transb_tiled64", 0
+    gram_tall64_name db "matmul_transb_backward_b_tiled64", 0
+    matmul_name db "muon_product32_f32", 0
+    matmul64_name db "muon_product64_f32", 0
     combine_name db "muon_polar_combine_f32", 0
     polar_update_name db "muon_polar_update_f32", 0
     variance_name db "muon_factored_variance_f32", 0
@@ -70,7 +73,10 @@ section .bss
     f_reduce resq 1
     f_normalize resq 1
     f_gram resq 1
+    f_gram64 resq 1
+    f_gram_tall64 resq 1
     f_matmul resq 1
+    f_matmul64 resq 1
     f_combine resq 1
     f_polar_update resq 1
     f_variance resq 1
@@ -219,7 +225,10 @@ _start:
     GET_FUNC f_reduce, reduce_name
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
+    GET_FUNC f_gram64, gram64_name
+    GET_FUNC f_gram_tall64, gram_tall64_name
     GET_FUNC f_matmul, matmul_name
+    GET_FUNC f_matmul64, matmul64_name
     GET_FUNC f_combine, combine_name
     GET_FUNC f_polar_update, polar_update_name
     GET_FUNC f_variance, variance_name

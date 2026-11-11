@@ -17106,20 +17106,24 @@ $L_mg32_store:
 }
 // Muon nn with 32x32 output tiles, 32-wide stages and eight F32 accumulators.
 // Grid ceil(columns/32), ceil(rows/32); block 16x8. Accumulation visits K in order.
-.visible .entry muon_matmul32_f32(
-    .param .u64 A, .param .u64 B, .param .u64 C,
-    .param .u32 M, .param .u32 K, .param .u32 N
+.visible .entry muon_product32_f32(
+    .param .u64 A, .param .u64 B, .param .u64 C, .param .u64 Base,
+    .param .u32 M, .param .u32 K, .param .u32 N,
+    .param .f32 alpha, .param .f32 beta
 )
 {
     .reg .pred %p<8>;
     .reg .b32 %r<40>;
     .reg .b64 %rd<12>;
-    .reg .f32 %f<20>;
+    .reg .f32 %f<24>;
     .shared .align 16 .b8 mm32_a[4224];
     .shared .align 16 .b8 mm32_b[4224];
     ld.param.u64 %rd1, [A];
     ld.param.u64 %rd2, [B];
     ld.param.u64 %rd3, [C];
+    ld.param.u64 %rd7, [Base];
+    ld.param.f32 %f20, [alpha];
+    ld.param.f32 %f21, [beta];
     ld.param.u32 %r1, [M];
     ld.param.u32 %r2, [K];
     ld.param.u32 %r3, [N];
@@ -17904,6 +17908,10 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f1;
+    fma.rn.f32 %f1, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f1;
     add.u32 %r26, %r24, 0;
     add.u32 %r27, %r25, 16;
@@ -17913,6 +17921,10 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f2;
+    fma.rn.f32 %f2, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f2;
     add.u32 %r26, %r24, 8;
     add.u32 %r27, %r25, 0;
@@ -17922,6 +17934,10 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f3;
+    fma.rn.f32 %f3, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f3;
     add.u32 %r26, %r24, 8;
     add.u32 %r27, %r25, 16;
@@ -17931,6 +17947,10 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f4;
+    fma.rn.f32 %f4, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f4;
     add.u32 %r26, %r24, 16;
     add.u32 %r27, %r25, 0;
@@ -17940,6 +17960,10 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f5;
+    fma.rn.f32 %f5, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f5;
     add.u32 %r26, %r24, 16;
     add.u32 %r27, %r25, 16;
@@ -17949,6 +17973,10 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f6;
+    fma.rn.f32 %f6, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f6;
     add.u32 %r26, %r24, 24;
     add.u32 %r27, %r25, 0;
@@ -17958,6 +17986,10 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f7;
+    fma.rn.f32 %f7, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f7;
     add.u32 %r26, %r24, 24;
     add.u32 %r27, %r25, 16;
@@ -17967,6 +17999,380 @@ $L_mm32_store:
     mad.lo.u32 %r22, %r26, %r3, %r27;
     mul.wide.u32 %rd4, %r22, 4;
     add.s64 %rd5, %rd3, %rd4;
+    add.s64 %rd6, %rd7, %rd4;
+    @%p3 ld.global.f32 %f22, [%rd6];
+    mul.f32 %f23, %f21, %f8;
+    fma.rn.f32 %f8, %f20, %f22, %f23;
     @%p3 st.global.f32 [%rd5], %f8;
+    ret;
+}
+// Fused Muon product epilogue: alpha*Base + beta*(A@B), with the original
+// separately-rounded beta multiplication followed by the original F32 FMA.
+.visible .entry muon_product64_f32(
+    .param .u64 dC, .param .u64 B, .param .u64 dA, .param .u64 Base,
+    .param .u32 M, .param .u32 K, .param .u32 N_mat,
+    .param .f32 alpha, .param .f32 beta
+)
+{
+    .reg .pred %p<16>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<32>;
+    .shared .align 4 .b8 mmp64_c[4352];   // [64 m][17 n] (pad -> no bank conflicts)
+    .shared .align 4 .b8 mmp64_b[4096];   // [16 n][64 k]
+
+    ld.param.u64 %rd1, [dC];
+    ld.param.u64 %rd2, [B];
+    ld.param.u64 %rd3, [dA];
+    ld.param.u64 %rd9, [Base];
+    ld.param.f32 %f27, [alpha];
+    ld.param.f32 %f28, [beta];
+    ld.param.u32 %r1, [M];
+    ld.param.u32 %r2, [N_mat];
+    ld.param.u32 %r3, [K];
+
+    mov.u32 %r4, %ctaid.x;
+    shl.b32 %r4, %r4, 6;            // k0
+    mov.u32 %r5, %ctaid.y;
+    shl.b32 %r5, %r5, 6;            // m0
+    mov.u32 %r6, %tid.x;            // tx 0..15
+    mov.u32 %r7, %tid.y;            // ty 0..15
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mov.f32 %f4, 0f00000000;
+    mov.f32 %f5, 0f00000000;
+    mov.f32 %f6, 0f00000000;
+    mov.f32 %f7, 0f00000000;
+    mov.f32 %f8, 0f00000000;
+    mov.f32 %f9, 0f00000000;
+    mov.f32 %f10, 0f00000000;
+    mov.f32 %f11, 0f00000000;
+    mov.f32 %f12, 0f00000000;
+    mov.f32 %f13, 0f00000000;
+    mov.f32 %f14, 0f00000000;
+    mov.f32 %f15, 0f00000000;
+    mov.f32 %f16, 0f00000000;
+
+    mov.u32 %r8, mmp64_c;
+    mov.u32 %r9, mmp64_b;
+    shl.b32 %r20, %r6, 2;           // tx*4
+    mad.lo.u32 %r11, %r7, 68, %r20;
+    add.u32 %r11, %r11, %r8;        // &Cs[ty][tx]
+    mad.lo.u32 %r12, %r7, 256, %r20;
+    add.u32 %r12, %r12, %r9;        // &Bs[ty][tx]
+    mul.lo.u32 %r13, %r7, 68;
+    add.u32 %r13, %r13, %r8;        // &Cs[ty][0]
+    add.u32 %r14, %r9, %r20;        // &Bs[0][tx]
+    add.u32 %r15, %r5, %r7;         // m0 + ty
+
+    mov.u32 %r17, 0;                // nc
+$L_mmp64_n0:
+    setp.ge.u32 %p1, %r17, %r3;
+    @%p1 bra $L_mmp64_end;
+    sub.u32 %r18, %r3, %r17;
+    min.u32 %r18, %r18, 16;         // nmax
+
+    add.u32 %r19, %r17, %r6;        // n = nc + tx
+    setp.ge.u32 %p2, %r19, %r3;
+    mov.u32 %r21, 0;
+    mov.u32 %r22, %r15;
+    mov.u32 %r24, %r11;
+$L_mmp64_stage_c:
+    setp.ge.u32 %p3, %r21, 4;
+    @%p3 bra $L_mmp64_stage_c_done;
+    mov.f32 %f17, 0f00000000;
+    setp.ge.u32 %p4, %r22, %r1;
+    or.pred %p5, %p4, %p2;
+    @%p5 bra $L_mmp64_skip_c;
+    mad.lo.u32 %r26, %r22, %r3, %r19;
+    mul.wide.u32 %rd4, %r26, 4;
+    add.s64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f17, [%rd5];
+$L_mmp64_skip_c:
+    st.shared.f32 [%r24], %f17;
+    add.u32 %r22, %r22, 16;
+    add.u32 %r24, %r24, 1088;
+    add.u32 %r21, %r21, 1;
+    bra $L_mmp64_stage_c;
+$L_mmp64_stage_c_done:
+
+    add.u32 %r23, %r17, %r7;        // n = nc + ty
+    setp.ge.u32 %p2, %r23, %r3;
+    mov.u32 %r21, 0;
+    mov.u32 %r25, %r12;
+    add.u32 %r27, %r4, %r6;         // k = k0 + tx
+$L_mmp64_stage_b:
+    setp.ge.u32 %p3, %r21, 4;
+    @%p3 bra $L_mmp64_stage_b_done;
+    mov.f32 %f18, 0f00000000;
+    setp.ge.u32 %p4, %r27, %r2;
+    or.pred %p5, %p4, %p2;
+    @%p5 bra $L_mmp64_skip_b;
+    mad.lo.u32 %r26, %r23, %r2, %r27;
+    mul.wide.u32 %rd4, %r26, 4;
+    add.s64 %rd5, %rd2, %rd4;
+    ld.global.f32 %f18, [%rd5];
+$L_mmp64_skip_b:
+    st.shared.f32 [%r25], %f18;
+    add.u32 %r27, %r27, 16;
+    add.u32 %r25, %r25, 64;
+    add.u32 %r21, %r21, 1;
+    bra $L_mmp64_stage_b;
+$L_mmp64_stage_b_done:
+    bar.sync 0;
+
+    mov.u32 %r28, 0;                // nn
+$L_mmp64_nn:
+    setp.ge.u32 %p6, %r28, %r18;
+    @%p6 bra $L_mmp64_nn_done;
+    shl.b32 %r29, %r28, 2;
+    add.u32 %r30, %r13, %r29;
+    ld.shared.f32 %f17, [%r30];
+    ld.shared.f32 %f18, [%r30 + 1088];
+    ld.shared.f32 %f19, [%r30 + 2176];
+    ld.shared.f32 %f20, [%r30 + 3264];
+    mul.lo.u32 %r31, %r28, 256;
+    add.u32 %r31, %r31, %r14;
+    ld.shared.f32 %f21, [%r31];
+    ld.shared.f32 %f22, [%r31 + 64];
+    ld.shared.f32 %f23, [%r31 + 128];
+    ld.shared.f32 %f24, [%r31 + 192];
+    fma.rn.f32 %f1, %f17, %f21, %f1;
+    fma.rn.f32 %f2, %f17, %f22, %f2;
+    fma.rn.f32 %f3, %f17, %f23, %f3;
+    fma.rn.f32 %f4, %f17, %f24, %f4;
+    fma.rn.f32 %f5, %f18, %f21, %f5;
+    fma.rn.f32 %f6, %f18, %f22, %f6;
+    fma.rn.f32 %f7, %f18, %f23, %f7;
+    fma.rn.f32 %f8, %f18, %f24, %f8;
+    fma.rn.f32 %f9, %f19, %f21, %f9;
+    fma.rn.f32 %f10, %f19, %f22, %f10;
+    fma.rn.f32 %f11, %f19, %f23, %f11;
+    fma.rn.f32 %f12, %f19, %f24, %f12;
+    fma.rn.f32 %f13, %f20, %f21, %f13;
+    fma.rn.f32 %f14, %f20, %f22, %f14;
+    fma.rn.f32 %f15, %f20, %f23, %f15;
+    fma.rn.f32 %f16, %f20, %f24, %f16;
+    add.u32 %r28, %r28, 1;
+    bra $L_mmp64_nn;
+$L_mmp64_nn_done:
+    bar.sync 0;
+    add.u32 %r17, %r17, 16;
+    bra $L_mmp64_n0;
+
+$L_mmp64_end:
+    add.u32 %r35, %r5, %r7;         // m = m0 + ty
+    add.u32 %r36, %r4, %r6;         // k = k0 + tx
+    add.u32 %r33, %r36, 0;
+    setp.ge.u32 %p7, %r33, %r2;
+    @%p7 bra $L_mmp64_col1;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c0r0;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f1;
+    fma.rn.f32 %f1, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f1;
+$L_mmp64_c0r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c0r1;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f5;
+    fma.rn.f32 %f5, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f5;
+$L_mmp64_c0r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c0r2;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f9;
+    fma.rn.f32 %f9, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f9;
+$L_mmp64_c0r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c0r3;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f13;
+    fma.rn.f32 %f13, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f13;
+$L_mmp64_c0r3:
+$L_mmp64_col1:
+    add.u32 %r33, %r36, 16;
+    setp.ge.u32 %p7, %r33, %r2;
+    @%p7 bra $L_mmp64_col2;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c1r0;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f2;
+    fma.rn.f32 %f2, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f2;
+$L_mmp64_c1r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c1r1;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f6;
+    fma.rn.f32 %f6, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f6;
+$L_mmp64_c1r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c1r2;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f10;
+    fma.rn.f32 %f10, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f10;
+$L_mmp64_c1r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c1r3;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f14;
+    fma.rn.f32 %f14, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f14;
+$L_mmp64_c1r3:
+$L_mmp64_col2:
+    add.u32 %r33, %r36, 32;
+    setp.ge.u32 %p7, %r33, %r2;
+    @%p7 bra $L_mmp64_col3;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c2r0;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f3;
+    fma.rn.f32 %f3, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f3;
+$L_mmp64_c2r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c2r1;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f7;
+    fma.rn.f32 %f7, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f7;
+$L_mmp64_c2r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c2r2;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f11;
+    fma.rn.f32 %f11, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f11;
+$L_mmp64_c2r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c2r3;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f15;
+    fma.rn.f32 %f15, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f15;
+$L_mmp64_c2r3:
+$L_mmp64_col3:
+    add.u32 %r33, %r36, 48;
+    setp.ge.u32 %p7, %r33, %r2;
+    @%p7 bra $L_mmp64_col4;
+    add.u32 %r32, %r35, 0;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c3r0;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f4;
+    fma.rn.f32 %f4, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f4;
+$L_mmp64_c3r0:
+    add.u32 %r32, %r35, 16;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c3r1;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f8;
+    fma.rn.f32 %f8, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f8;
+$L_mmp64_c3r1:
+    add.u32 %r32, %r35, 32;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c3r2;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f12;
+    fma.rn.f32 %f12, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f12;
+$L_mmp64_c3r2:
+    add.u32 %r32, %r35, 48;
+    setp.ge.u32 %p8, %r32, %r1;
+    @%p8 bra $L_mmp64_c3r3;
+    mad.lo.u32 %r34, %r32, %r2, %r33;
+    mul.wide.u32 %rd6, %r34, 4;
+    add.s64 %rd7, %rd3, %rd6;
+    add.s64 %rd8, %rd9, %rd6;
+    ld.global.f32 %f25, [%rd8];
+    mul.f32 %f26, %f28, %f16;
+    fma.rn.f32 %f16, %f27, %f25, %f26;
+    st.global.f32 [%rd7], %f16;
+$L_mmp64_c3r3:
+$L_mmp64_col4:
+$L_mmp64_ret:
     ret;
 }

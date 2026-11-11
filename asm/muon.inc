@@ -6,57 +6,58 @@
 ; The including translation unit provides SET_PTR_ARG, PUSH_ARG, LAUNCH,
 ; f_* function handles, and scalar bit cells named muon_*_bits.
 
+; A slot, B slot, output slot, base slot, M, K, N, alpha bits, beta bits.
+; The product epilogue preserves mul(beta, product) then fma(alpha, base, product).
+%macro MUON_PRODUCT 9
+    SET_PTR_ARG 0, %1
+    SET_PTR_ARG 8, %2
+    SET_PTR_ARG 16, %3
+    SET_PTR_ARG 24, %4
+    mov eax, %9
+    PUSH_ARG 64, rax
+    mov eax, %8
+    PUSH_ARG 56, rax
+    PUSH_ARG 48, %7
+    PUSH_ARG 40, %6
+    PUSH_ARG 32, %5
+%if %5 >= 512 && %7 >= 512
+    LAUNCH f_matmul64, ((%7 + 63) / 64), ((%5 + 63) / 64), 16, 16, 40
+%else
+    LAUNCH f_matmul, ((%7 + 31) / 32), ((%5 + 31) / 32), 16, 8, 40
+%endif
+%endmacro
+
 %macro MUON_POLAR_ITER 8
+%if (%8 * %7 + (1 - %8) * %6) >= 512
+    SET_PTR_ARG 0, %1
+    SET_PTR_ARG 8, %1
+    SET_PTR_ARG 16, 64
+%if %8 = 1
+    PUSH_ARG 40, %7
+    PUSH_ARG 32, %7
+    PUSH_ARG 24, %6
+    LAUNCH f_gram_tall64, ((%7 + 63) / 64), ((%7 + 63) / 64), 16, 16, 24
+%else
+    PUSH_ARG 40, %6
+    PUSH_ARG 32, %7
+    PUSH_ARG 24, %6
+    LAUNCH f_gram64, ((%6 + 63) / 64), ((%6 + 63) / 64), 16, 16, 24
+%endif
+%else
     SET_PTR_ARG 0, %1
     SET_PTR_ARG 8, 64
     PUSH_ARG 32, %8
     PUSH_ARG 24, %7
     PUSH_ARG 16, %6
     LAUNCH f_gram, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), (((%8 * %7 + (1 - %8) * %6) + 31) / 32), 16, 8, 24
-
-    SET_PTR_ARG 0, 64
-    SET_PTR_ARG 8, 64
-    SET_PTR_ARG 16, 72
-    PUSH_ARG 40, (%8 * %7 + (1 - %8) * %6)
-    PUSH_ARG 32, (%8 * %7 + (1 - %8) * %6)
-    PUSH_ARG 24, (%8 * %7 + (1 - %8) * %6)
-    LAUNCH f_matmul, (((%8 * %7 + (1 - %8) * %6) + 31) / 32), (((%8 * %7 + (1 - %8) * %6) + 31) / 32), 16, 8, 24
-
-    SET_PTR_ARG 0, 64
-    SET_PTR_ARG 8, 72
-    SET_PTR_ARG 16, 80
-    mov eax, %5
-    PUSH_ARG 40, rax
-    mov eax, %4
-    PUSH_ARG 32, rax
-    PUSH_ARG 24, ((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6))
-    LAUNCH f_combine, (((%8 * %7 + (1 - %8) * %6) * (%8 * %7 + (1 - %8) * %6) + 63) / 64), 1, 64, 1, 24
-
-%if %8 = 1
-    SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, 80
-    SET_PTR_ARG 16, 88
-    PUSH_ARG 40, %7
-    PUSH_ARG 32, %7
-    PUSH_ARG 24, %6
-    LAUNCH f_matmul, ((%7 + 31) / 32), ((%6 + 31) / 32), 16, 8, 24
-%else
-    SET_PTR_ARG 0, 80
-    SET_PTR_ARG 8, %1
-    SET_PTR_ARG 16, 88
-    PUSH_ARG 40, %7
-    PUSH_ARG 32, %6
-    PUSH_ARG 24, %6
-    LAUNCH f_matmul, ((%7 + 31) / 32), ((%6 + 31) / 32), 16, 8, 24
 %endif
 
-    SET_PTR_ARG 0, %1
-    SET_PTR_ARG 8, 88
-    SET_PTR_ARG 16, %2
-    mov eax, %3
-    PUSH_ARG 32, rax
-    PUSH_ARG 24, (%6 * %7)
-    LAUNCH f_polar_update, ((%6 * %7 + 63) / 64), 1, 64, 1, 16
+    MUON_PRODUCT 64, 64, 80, 64, (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), (%8 * %7 + (1 - %8) * %6), %4, %5
+%if %8 = 1
+    MUON_PRODUCT %1, 80, %2, %1, %6, %7, %7, %3, 0x3f800000
+%else
+    MUON_PRODUCT 80, %1, %2, %1, %6, %6, %7, %3, 0x3f800000
+%endif
 %endmacro
 
 ; M, N, polar_tall, variance_tall
