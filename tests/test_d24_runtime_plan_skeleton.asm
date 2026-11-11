@@ -1121,6 +1121,17 @@ extern print_uint
 %define ADAMW_VE_ACCUM_VALUES (FORWARD_RESIDENCY_ROWS * ADAMW_X0_ACCUM_VALUES)
 %define ADAMW_VE_ACCUM_BYTES (ADAMW_VE_ACCUM_VALUES * 4)
 %define RMS_PROBE_BYTES (RMS_PROBE_VALUES * 4)
+; Small resident F32 training shapes can retain each layer's input hidden state.
+; Bound the optional cache at 8 MiB; larger workloads keep frontier replay.
+%ifdef FUSE_KLOOP
+%ifdef FUSE_RACE
+%ifndef D24_BF16_ACT
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (8 * 1024 * 1024))
+%define FUSE_RACE_HIDDEN_CACHE 1
+%endif
+%endif
+%endif
+%endif
 ; weight-gradient samples are the first probe-sized slice of the gradient
 ; tensor, so they cap at the tensor itself once token rows exceed the
 ; matching weight dimension (square matrices bind at model_dim rows, the
@@ -2148,6 +2159,9 @@ section .bss
     d_kv_q_token resq 1
     d_kv_decode_out resq 1
     d_frontier_norm resq 1
+%ifdef FUSE_RACE_HIDDEN_CACHE
+    d_forward_hidden_cache resq 1
+%endif
     d_transition_resid resq 1
     d_transition_x0 resq 1
     d_backward_res2 resq 1
@@ -12990,6 +13004,12 @@ generation_reforward:
     ALLOC_ONCE_DEVICE_PTR d_race_act3, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_race_act4, RMS_PROBE_BYTES
     ALLOC_ONCE_DEVICE_PTR d_race_act5, RMS_PROBE_BYTES
+%ifdef FUSE_RACE_HIDDEN_CACHE
+    cmp byte [gen_active], 0
+    jne .hidden_cache_allocation_ready
+    ALLOC_ONCE_DEVICE_PTR d_forward_hidden_cache, (FORWARD_RESIDENCY_ROWS * RMS_PROBE_BYTES)
+.hidden_cache_allocation_ready:
+%endif
 %endif
     lea rdi, [d_frontier_norm]
     mov rsi, [forward_residency_plan_in + FRONTIER_HIDDEN_BUFFER_BYTES * 8]
@@ -13135,6 +13155,25 @@ generation_reforward:
     WRITE_OUTPUT frontier_norm_output_file, probe_out, RMS_PROBE_BYTES
 %endif
 .frontier_chained_input_ready:
+%ifdef FUSE_RACE_HIDDEN_CACHE
+    ; Capture before the ping-pong frontier overwrites this layer's input.
+    ; Every training pass refreshes all slots, including accumulation replays.
+    cmp qword [d_forward_hidden_cache], 0
+    je .hidden_cache_snapshot_ready
+    cmp byte [val_active], 0
+    jne .hidden_cache_snapshot_ready
+    mov r12, [summary_buf + 1001 * 8]
+    mov rax, r12
+    imul rax, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + rax + FORWARD_PLAN_SAVED_HIDDEN_SLOT * 8]
+    mov rsi, [d_ptrs + rax]
+    mov rdi, r12
+    imul rdi, RMS_PROBE_BYTES
+    add rdi, [d_forward_hidden_cache]
+    mov rdx, RMS_PROBE_BYTES
+    call cuda_memcpy_dtod
+.hidden_cache_snapshot_ready:
+%endif
     mov r12, [summary_buf + 1001 * 8]
     mov [forward_loop_index], r12
     mov r14, r12
@@ -14277,6 +14316,30 @@ replay_backward_prefix:
     mov rdi, [frontier_ptrs + 7 * 8]
     mov rdx, RMS_PROBE_BYTES
     COPY_INTERLAYER_X0_SEED_TO_RDI
+%ifdef FUSE_RACE_HIDDEN_CACHE
+    cmp qword [d_forward_hidden_cache], 0
+    je .replay_prefix_uncached
+    ; Prefix replay leaves the target input and its immediate predecessor in
+    ; the two frontier buffers. Restore exactly that pair from this pass.
+    mov r12, [backward_replay_target]
+    dec r12
+.replay_cached_pair:
+    mov rax, r12
+    imul rax, FORWARD_RESIDENCY_ROW_BYTES
+    mov rbx, [forward_residency_plan_in + rax + FRONTIER_CURRENT_HIDDEN_PHYSICAL_ID * 8]
+    add rbx, 7
+    mov rdi, [frontier_ptrs + rbx * 8]
+    mov rsi, r12
+    imul rsi, RMS_PROBE_BYTES
+    add rsi, [d_forward_hidden_cache]
+    mov rdx, RMS_PROBE_BYTES
+    call cuda_memcpy_dtod
+    inc r12
+    cmp r12, [backward_replay_target]
+    jbe .replay_cached_pair
+    jmp .replay_row_done
+.replay_prefix_uncached:
+%endif
     mov qword [backward_replay_index], 0
     mov qword [backward_replay_mode], 1
 .replay_row_loop:
@@ -17652,6 +17715,9 @@ backward_block_complete:
 %endif
 
 generation_cleanup:
+%ifdef FUSE_RACE_HIDDEN_CACHE
+    FREE_DEVICE_PTR_IF_ALLOCATED d_forward_hidden_cache
+%endif
 %ifdef FUSE_RACE
     ; free the owned allocations, not bound d_frontier_source slices
     cld
@@ -19440,6 +19506,38 @@ generation_step:
 adamw_grad_accumulate:
     test rcx, rcx
     jz .done
+    ; A destination overlapping a later source element needs scalar ordering.
+    cmp rdi, rsi
+    jbe .vector
+    lea rax, [rsi + rcx * 4]
+    cmp rdi, rax
+    jb .loop
+.vector:
+    cmp rcx, 16
+    jb .tail
+    movups xmm0, [rdi]
+    movups xmm1, [rdi + 16]
+    movups xmm2, [rdi + 32]
+    movups xmm3, [rdi + 48]
+    movups xmm4, [rsi]
+    movups xmm5, [rsi + 16]
+    movups xmm6, [rsi + 32]
+    movups xmm7, [rsi + 48]
+    addps xmm0, xmm4
+    addps xmm1, xmm5
+    addps xmm2, xmm6
+    addps xmm3, xmm7
+    movups [rdi], xmm0
+    movups [rdi + 16], xmm1
+    movups [rdi + 32], xmm2
+    movups [rdi + 48], xmm3
+    add rdi, 64
+    add rsi, 64
+    sub rcx, 16
+    jmp .vector
+.tail:
+    test rcx, rcx
+    jz .done
 .loop:
     movss xmm0, [rdi]
     addss xmm0, [rsi]
@@ -19453,6 +19551,29 @@ adamw_grad_accumulate:
 
 ; rdi = f32 buffer, rcx = value count, xmm1 = scale factor
 adamw_grad_scale:
+    test rcx, rcx
+    jz .done
+    movaps xmm4, xmm1
+    shufps xmm4, xmm4, 0
+.vector:
+    cmp rcx, 16
+    jb .tail
+    movups xmm0, [rdi]
+    movups xmm2, [rdi + 16]
+    movups xmm3, [rdi + 32]
+    movups xmm5, [rdi + 48]
+    mulps xmm0, xmm4
+    mulps xmm2, xmm4
+    mulps xmm3, xmm4
+    mulps xmm5, xmm4
+    movups [rdi], xmm0
+    movups [rdi + 16], xmm2
+    movups [rdi + 32], xmm3
+    movups [rdi + 48], xmm5
+    add rdi, 64
+    sub rcx, 16
+    jmp .vector
+.tail:
     test rcx, rcx
     jz .done
 .loop:

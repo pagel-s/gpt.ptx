@@ -35,19 +35,60 @@ token_embedding_scatter:
     inc rcx
     cmp rcx, r15
     jb .validate
+    ; SSE2 is part of the x86-64 baseline. Preserve token order while adding
+    ; independent columns together, with the original scalar tail below.
+    mov r11, rbx
+    and r11, -16
+    ; Overlapping source/destination storage keeps sequential scalar behavior.
+    mov rax, rbp
+    imul rax, rbx
+    lea rax, [r12 + rax * 4]
+    cmp r13, rax
+    jae .vector_ready
+    mov rax, r15
+    imul rax, rbx
+    lea rax, [r13 + rax * 4]
+    cmp r12, rax
+    jae .vector_ready
+    xor r11d, r11d
+.vector_ready:
     xor r10d, r10d
 .row:
     mov eax, [r14 + r10 * 4]
     imul rax, rbx
     lea rdi, [r12 + rax * 4]
     xor ecx, ecx
+.vector:
+    cmp rcx, r11
+    jae .column
+    movups xmm0, [r13 + rcx * 4]
+    movups xmm1, [r13 + rcx * 4 + 16]
+    movups xmm2, [r13 + rcx * 4 + 32]
+    movups xmm3, [r13 + rcx * 4 + 48]
+    movups xmm4, [rdi + rcx * 4]
+    movups xmm5, [rdi + rcx * 4 + 16]
+    movups xmm6, [rdi + rcx * 4 + 32]
+    movups xmm7, [rdi + rcx * 4 + 48]
+    addps xmm0, xmm4
+    addps xmm1, xmm5
+    addps xmm2, xmm6
+    addps xmm3, xmm7
+    movups [rdi + rcx * 4], xmm0
+    movups [rdi + rcx * 4 + 16], xmm1
+    movups [rdi + rcx * 4 + 32], xmm2
+    movups [rdi + rcx * 4 + 48], xmm3
+    add rcx, 16
+    jmp .vector
 .column:
+    cmp rcx, rbx
+    jae .row_done
     movss xmm0, [r13 + rcx * 4]
     addss xmm0, [rdi + rcx * 4]
     movss [rdi + rcx * 4], xmm0
     inc rcx
     cmp rcx, rbx
     jb .column
+.row_done:
     lea r13, [r13 + rbx * 4]
     inc r10
     cmp r10, r15
