@@ -20,8 +20,9 @@ def check(profile: str, report: Path) -> None:
     assert len(receipt) == 312 and receipt[:8] == b"BMCNAT01", "receipt shape/magic"
     assert struct.unpack_from("<q", receipt, 8)[0] == 3, "receipt step count"
     assert receipt[16:272] == profile.encode().ljust(256, b"\0"), "receipt profile"
-    keys = ("depth", "model_dim", "head_dim", "vocab_size", "actual_context_rows")
-    assert struct.unpack_from("<5q", receipt, 272) == tuple(int(meta[key]) for key in keys), "receipt model dimensions"
+    dimensions = tuple(int(meta[key]) for key in ("depth", "model_dim", "head_dim", "vocab_size"))
+    token_rows = int(meta.get("actual_token_rows", meta["actual_context_rows"]))
+    assert struct.unpack_from("<5q", receipt, 272) == dimensions + (token_rows,), "receipt model dimensions"
     loader = (base / f"{profile}_dataloader_manifest.bin").read_bytes()
     initial = struct.unpack_from("<q", loader, 32)[0]
     stride = struct.unpack_from("<q", loader, 24)[0]
@@ -30,7 +31,7 @@ def check(profile: str, report: Path) -> None:
     consumed = set()
     for step in range(3):
         cursor = (initial + step * stride) % corpus.size
-        consumed.update(int(token) for token in corpus[(cursor + np.arange(context_rows)) % corpus.size])
+        consumed.update(int(token) for token in corpus[(cursor + np.arange(int(meta["actual_tokens_per_step"]))) % corpus.size])
     unseen = sorted(set(range(int(meta["vocab_size"]))) - consumed)
     high_ids = sorted(token for token in consumed if token >= context_rows)
     assert unseen and high_ids, "corpus must distinguish token-ID scatter from positional updates"

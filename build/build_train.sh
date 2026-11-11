@@ -48,7 +48,11 @@ output=${3:-build/train_${BENCHMARK_PREFIX}}
 if [[ -n ${NASM:-} ]]; then export PATH="$(dirname "$(command -v "$NASM")"):$PATH"; fi
 command -v nasm >/dev/null || { echo "nasm not found; set NASM to its executable path" >&2; exit 2; }
 mkdir -p build tests/benchmark_schedule "$(dirname "$output")"
-exec 8>tests/benchmark_schedule/.runtime.lock
+# A generation launcher may prepare its inference executable while holding
+# this same open-file-description lock. Reuse the inherited descriptor.
+if [[ ! /proc/self/fd/8 -ef tests/benchmark_schedule/.runtime.lock ]]; then
+  exec 8>tests/benchmark_schedule/.runtime.lock
+fi
 flock 8
 
 log_dir=build/train_${BENCHMARK_PREFIX}_logs
