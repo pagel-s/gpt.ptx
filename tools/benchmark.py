@@ -469,7 +469,7 @@ def run_plot(args):
     fig.subplots_adjust(top=0.80, bottom=0.27, left=0.09, right=0.98, wspace=0.30)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.output, metadata={"Description": "Measured complete training steps; see adjacent benchmark JSON for raw samples."})
-    fig.savefig(args.output.with_suffix("png"), dpi=170)
+    fig.savefig(args.output.with_suffix(".png"), dpi=170)
     plt.close(fig)
     result = {"format": "baremetalchat_training_benchmark_v1", "measurements": records}
     (args.directory / "results.json").write_text(json.dumps(result, indent=2) + "\n")

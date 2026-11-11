@@ -43,6 +43,7 @@ workspace=$(mktemp -d "${TMPDIR:-/tmp}/baremetalchat-benchmark.XXXXXX")
 git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$workspace"
 cd "$workspace"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export TORCHINDUCTOR_COMPILE_THREADS=${TORCHINDUCTOR_COMPILE_THREADS:-4}
 if [[ -n ${NASM:-} ]]; then export PATH="$(dirname "$(command -v "$NASM")"):$PATH"; fi
 unset FUSE_PROFILE MODEL_DEPTH MODEL_DIM CONTEXT_ROWS
 unset D24_DATALOADER_SHARD D24_DATALOADER_SHARDS D24_DATALOADER_WINDOW
