@@ -12143,9 +12143,13 @@ $L_asmq_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 ast_q[4096];       // [32 rows][32 k]
+     .shared .align 16 .b8 ast_q[4096];       // [32 rows][32 k]
     .shared .align 4 .b8 ast_k[4224];       // [32 k][33 cols] (pad kills bank conflicts)
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [Q];
     ld.param.u64 %rd2, [K];
     ld.param.u64 %rd3, [Scores];
@@ -12199,6 +12203,53 @@ $L_ast_kloop:
     sub.u32 %r18, %r3, %r17;
     min.u32 %r18, %r18, 32;         // kend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r18, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_ast_vector_fallback;
+    shr.u32 %vr2, %r8, 3;
+    and.b32 %vr3, %r8, 7;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r6, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    mad.lo.u32 %vr6, %vr2, 32, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, ast_q;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %r5, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    ld.global.v4.f32 {%vf1, %vf2, %vf3, %vf4}, [%vd2];
+    mad.lo.u32 %vr6, %vr3, 33, %vr2;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, ast_k;
+    add.u32 %vr6, %vr6, %vr7;
+    st.shared.f32 [%vr6 + 0], %vf1;
+    st.shared.f32 [%vr6 + 132], %vf2;
+    st.shared.f32 [%vr6 + 264], %vf3;
+    st.shared.f32 [%vr6 + 396], %vf4;
+$L_ast_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_ast_ldk_done;
+$L_ast_vector_fallback:
     mov.u32 %r19, %r8;
 $L_ast_ldq:
     setp.ge.u32 %p6, %r19, 1024;
@@ -14053,9 +14104,13 @@ $L_fl_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 avt_v[8192];       // [32 t][64 d]
-    .shared .align 4 .b8 avt_p[2048];       // [16 rows][32 t]
+     .shared .align 16 .b8 avt_v[8192];       // [32 t][64 d]
+    .shared .align 16 .b8 avt_p[2048];       // [16 rows][32 t]
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [Probs];
     ld.param.u64 %rd2, [V];
     ld.param.u64 %rd3, [Out];
@@ -14107,6 +14162,70 @@ $L_avt_chunk:
     sub.u32 %r19, %r1, %r18;
     min.u32 %r19, %r19, 32;         // ttend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r19, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 16;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 64;
+    setp.gt.u32 %vp2, %vr1, %r3;
+    or.pred %vp1, %vp1, %vp2;
+    and.b32 %vr1, %r1, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_avt_vector_fallback;
+    shr.u32 %vr2, %r8, 4;
+    and.b32 %vr3, %r8, 15;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %vr2, 0;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avt_v;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %vr2, 16;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avt_v;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    setp.ge.u32 %vp3, %r8, 128;
+    @%vp3 bra $L_avt_vector_staged;
+    shr.u32 %vr2, %r8, 3;
+    and.b32 %vr3, %r8, 7;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r6, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r1, %r17;
+    add.u32 %vr5, %vr5, %r18;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    mad.lo.u32 %vr6, %vr2, 32, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avt_p;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+$L_avt_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_avt_ldp_done;
+$L_avt_vector_fallback:
     mov.u32 %r20, %r8;
 $L_avt_ldv:
     setp.ge.u32 %p3, %r20, 2048;
@@ -16501,9 +16620,13 @@ $L_mtbbb_ret:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 avbt_o[4096];      // [32 rows][32 d]
+     .shared .align 16 .b8 avbt_o[4096];      // [32 rows][32 d]
     .shared .align 4 .b8 avbt_v[4224];      // [32 d][33 cols]
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [d_out];
     ld.param.u64 %rd2, [V];
     ld.param.u64 %rd3, [d_probs];
@@ -16556,6 +16679,53 @@ $L_avbt_dloop:
     sub.u32 %r18, %r3, %r17;
     min.u32 %r18, %r18, 32;         // dend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r18, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 32;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_avbt_vector_fallback;
+    shr.u32 %vr2, %r8, 3;
+    and.b32 %vr3, %r8, 7;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r6, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    mad.lo.u32 %vr6, %vr2, 32, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avbt_o;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %r5, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r15, %r16;
+    add.u32 %vr5, %vr5, %r17;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    ld.global.v4.f32 {%vf1, %vf2, %vf3, %vf4}, [%vd2];
+    mad.lo.u32 %vr6, %vr3, 33, %vr2;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, avbt_v;
+    add.u32 %vr6, %vr6, %vr7;
+    st.shared.f32 [%vr6 + 0], %vf1;
+    st.shared.f32 [%vr6 + 132], %vf2;
+    st.shared.f32 [%vr6 + 264], %vf3;
+    st.shared.f32 [%vr6 + 396], %vf4;
+$L_avbt_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_avbt_ldv_done;
+$L_avbt_vector_fallback:
     mov.u32 %r19, %r8;
 $L_avbt_ldo:
     setp.ge.u32 %p6, %r19, 1024;
@@ -17064,9 +17234,13 @@ $L_avbt_masked_tile:
     .reg .b32 %r<64>;
     .reg .b64 %rd<16>;
     .reg .f32 %f<16>;
-    .shared .align 4 .b8 acr_x[8192];       // [32 rows][64 d]
+     .shared .align 16 .b8 acr_x[8192];       // [32 rows][64 d]
     .shared .align 4 .b8 acr_w[2112];       // [16 cols][33 rows] (pad)
 
+    .reg .pred %vp<4>;
+    .reg .b32 %vr<24>;
+    .reg .b64 %vd<6>;
+    .reg .f32 %vf<8>;
     ld.param.u64 %rd1, [W];
     ld.param.u64 %rd2, [X];
     ld.param.u64 %rd3, [Out];
@@ -17115,6 +17289,74 @@ $L_acr_rloop:
     sub.u32 %r19, %r1, %r18;
     min.u32 %r19, %r19, 32;         // rrend
 
+    // Complete aligned tiles stage coalesced four-float vectors.
+    // The original scalar path remains responsible for every partial tile.
+    setp.ne.u32 %vp1, %r19, 32;
+    and.b32 %vr1, %r3, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r6, 16;
+    setp.gt.u32 %vp2, %vr1, %r1;
+    or.pred %vp1, %vp1, %vp2;
+    add.u32 %vr1, %r5, 64;
+    setp.gt.u32 %vp2, %vr1, %r3;
+    or.pred %vp1, %vp1, %vp2;
+    and.b32 %vr1, %r1, 3;
+    setp.ne.u32 %vp2, %vr1, 0;
+    or.pred %vp1, %vp1, %vp2;
+    @%vp1 bra $L_acr_vector_fallback;
+    shr.u32 %vr2, %r8, 4;
+    and.b32 %vr3, %r8, 15;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %vr2, 0;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, acr_x;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    add.u32 %vr4, %vr2, 16;
+    add.u32 %vr5, %r18, %vr4;
+    mad.lo.u32 %vr5, %vr5, %r15, %r16;
+    add.u32 %vr5, %vr5, %r5;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd2, %vd1;
+    mad.lo.u32 %vr6, %vr4, 64, %vr3;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, acr_x;
+    add.u32 %vr6, %vr6, %vr7;
+    cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    setp.ge.u32 %vp3, %r8, 128;
+    @%vp3 bra $L_acr_vector_staged;
+    shr.u32 %vr2, %r8, 2;
+    and.b32 %vr3, %r8, 3;
+    shl.b32 %vr3, %vr3, 2;
+    add.u32 %vr4, %r18, %vr2;
+    mad.lo.u32 %vr5, %vr4, %r1, %r17;
+    add.u32 %vr5, %vr5, %r6;
+    add.u32 %vr5, %vr5, %vr3;
+    mul.wide.u32 %vd1, %vr5, 4;
+    add.s64 %vd2, %rd1, %vd1;
+    ld.global.v4.f32 {%vf1, %vf2, %vf3, %vf4}, [%vd2];
+    mad.lo.u32 %vr6, %vr3, 33, %vr2;
+    shl.b32 %vr6, %vr6, 2;
+    mov.u32 %vr7, acr_w;
+    add.u32 %vr6, %vr6, %vr7;
+    st.shared.f32 [%vr6 + 0], %vf1;
+    st.shared.f32 [%vr6 + 132], %vf2;
+    st.shared.f32 [%vr6 + 264], %vf3;
+    st.shared.f32 [%vr6 + 396], %vf4;
+$L_acr_vector_staged:
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_acr_ldw_done;
+$L_acr_vector_fallback:
     mov.u32 %r20, %r8;
 $L_acr_ldx:
     setp.ge.u32 %p3, %r20, 2048;
