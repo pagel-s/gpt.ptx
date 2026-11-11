@@ -273,6 +273,7 @@ layout_generate:
     mov qword [schedule_i64 + SCHEDULE_I64_DEVICE_BATCH_SIZE * 8], 1
     mov qword [schedule_i64 + SCHEDULE_I64_WORLD_SIZE * 8], 1
     LAYOUT_COPY schedule_i64, SCHEDULE_I64_GRAD_ACCUM_STEPS, cfg_grad_accum
+    mov rax, [cfg_context]
     shl rax, 1
     mov [schedule_i64 + SCHEDULE_I64_EVAL_TOKENS * 8], rax
     mov qword [schedule_i64 + SCHEDULE_I64_EVAL_STEPS * 8], 2
