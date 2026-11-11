@@ -1,7 +1,7 @@
 ; Parameterized native layout generation. No generated plan or profile blobs.
 ; Requires schedule_schema.inc and the cfg_* / emit_file ABI documented there.
-%ifndef NATIVE_SCHEDULE_LAYOUT_INC
-%define NATIVE_SCHEDULE_LAYOUT_INC 1
+%ifndef SCHEDULE_LAYOUT_INC
+%define SCHEDULE_LAYOUT_INC 1
 
 section .rodata
     layout_warmdown_ratio dq 0.65

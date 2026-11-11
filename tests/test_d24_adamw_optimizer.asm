@@ -139,9 +139,9 @@ extern sys_print
 %ifndef D24_BOUNDED_TOKEN_ROWS
 %define D24_BOUNDED_TOKEN_ROWS 2
 %endif
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
 %ifndef D24_VOCAB_SIZE
-%error NATIVE_EMBEDDINGS requires D24_VOCAB_SIZE
+%error TOKEN_EMBEDDINGS requires D24_VOCAB_SIZE
 %endif
 %define D24_VALUE_STREAM_ROW_VALUES (D24_VOCAB_SIZE * D24_MODEL_DIM)
 extern ve_table_fd
@@ -1546,7 +1546,7 @@ _start:
     cmp rax, ADAMW_CHUNK_ROWS
     jge .resident_init_done
     call resident_extract
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
     ; The runtime manifest selects a full parameter image with the SAME file
     ; offsets as the AdamW plan. Use actual WTE/head/scalars/VE initial values
     ; for every chunk; fixture parameter_fd values are not native model state.
@@ -1568,7 +1568,7 @@ _start:
     add rdi, [current_packed_param_offset]
     lea rsi, [h_param]
 %ifdef FUSE_KLOOP_REAL_HEAD
-%ifndef NATIVE_EMBEDDINGS
+%ifndef TOKEN_EMBEDDINGS
     ; #2b: for a head chunk (param offset inside the wte or lm_head block), seed from
     ; the REAL init lm_head_seed_in[param_offset - block_base] instead of the fixture.
     mov rax, [current_param_offset]

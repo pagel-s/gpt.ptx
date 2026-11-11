@@ -1,7 +1,7 @@
 %include "sys.inc"
 %include "cuda.inc"
 %include "token_shards.inc"
-%include "native_finite.inc"
+%include "finite.inc"
 %include "token_embedding_scatter.inc"
 
 extern sys_exit
@@ -32,7 +32,7 @@ extern print_uint
 %endmacro
 
 ; Runtime manifest: frontier suffix state is selected at runtime from
-; {prefix}_runtime_manifest.bin (written by build/native_manifest)
+; {prefix}_runtime_manifest.bin (written by build/manifest)
 ; instead of rebuilding with rewritten incbin paths. Layout:
 ;   8 bytes magic "D24RTMF1", 8 bytes entry count,
 ;   then 256-byte NUL-padded path entries (empty entry = keep incbin default):
@@ -62,7 +62,7 @@ extern print_uint
 %define MANIFEST_ENTRY(n) (manifest_buf + MANIFEST_HEADER_BYTES + (n) * MANIFEST_ENTRY_BYTES)
 
 ; Dataloader manifest: when {prefix}_dataloader_manifest.bin exists (written by
-; build/native_manifest), the runtime owns train dataloading: it
+; build/manifest), the runtime owns train dataloading: it
 ; reads every token/target directly from persistent binary shards at cursor +
 ; microbatch offset, and commits the advanced cursor after successful training.
 ; The fused loop advances only in memory until BOTH final optimizer checkpoints
@@ -80,7 +80,7 @@ extern print_uint
 %define DL_WINDOW_MAX 65536
 
 ; Generation manifest: when {prefix}_generation_manifest.bin exists (written by
-; build/native_manifest), the runtime owns the autoregressive
+; build/manifest), the runtime owns the autoregressive
 ; loop: after the LM head logits it selects the next token by greedy argmax,
 ; slides the bounded prompt window, and replays microbatch -> embedding ->
 ; frontier forward -> LM head inside this one process until max_new_tokens are
@@ -943,7 +943,7 @@ extern print_uint
 %if D24_INRUNTIME_REDUCE
 %ifdef FUSE_RACE
 %define FUSE_RACE_DEVICE_LM_HEAD_ACCUM 1
-%ifndef NATIVE_EMBEDDINGS
+%ifndef TOKEN_EMBEDDINGS
 %define FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM 1
 %endif
 %define FUSE_RACE_DEVICE_TRANSITION_SCALAR_ACCUM 1
@@ -1096,9 +1096,9 @@ extern print_uint
 %define LAYER_TILE_VALUES 144
 %define LAYER_TILE_BYTES (LAYER_TILE_VALUES * 4)
 %define RMS_PROBE_VALUES (D24_BOUNDED_TOKEN_ROWS * D24_HIDDEN_DIM)
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
 %ifndef D24_VOCAB_SIZE
-%error NATIVE_EMBEDDINGS requires the actual D24_VOCAB_SIZE
+%error TOKEN_EMBEDDINGS requires the actual D24_VOCAB_SIZE
 %endif
 %define ADAMW_X0_ACCUM_VALUES (D24_VOCAB_SIZE * D24_HIDDEN_DIM)
 %else
@@ -1159,9 +1159,9 @@ extern print_uint
 %ifndef LM_HEAD_BOUND_VOCAB
 %define LM_HEAD_BOUND_VOCAB 32768
 %endif
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
 %if D24_VOCAB_SIZE != LM_HEAD_BOUND_VOCAB
-%error NATIVE_EMBEDDINGS currently requires actual vocabulary equal to padded vocabulary
+%error TOKEN_EMBEDDINGS currently requires actual vocabulary equal to padded vocabulary
 %endif
 %endif
 %define LM_HEAD_VOCAB_BLOCKS (LM_HEAD_BOUND_VOCAB / 16)
@@ -1731,17 +1731,17 @@ section .data
     dl_manifest_magic_ref dq 'D24DLMF2'
     dl_cursor_magic_ref dq 'D24DLCUR'
 %ifdef FUSE_KLOOP
-    native_checkpoint_receipt_file db "tests/benchmark_schedule/d24_native_checkpoint_receipt.bin", 0
-    native_checkpoint_receipt_temp db "tests/benchmark_schedule/d24_native_checkpoint_receipt.bin.tmp", 0
+    checkpoint_receipt_file db "tests/benchmark_schedule/d24_checkpoint_receipt.bin", 0
+    checkpoint_receipt_temp db "tests/benchmark_schedule/d24_checkpoint_receipt.bin.tmp", 0
     ; BMCNAT01 + completed outer steps + profile[256] + five model dimensions.
-    native_checkpoint_receipt db 'BMCNAT01'
+    checkpoint_receipt db 'BMCNAT01'
     dq FUSE_KLOOP_STEPS
-    native_checkpoint_profile db BENCHMARK_PREFIX_STR, 0
-    times (256 - ($ - native_checkpoint_profile)) db 0
+    checkpoint_profile db BENCHMARK_PREFIX_STR, 0
+    times (256 - ($ - checkpoint_profile)) db 0
     dq D24_LAYER_COUNT, D24_HIDDEN_DIM, D24_HEAD_DIM
-    native_checkpoint_vocab dq 0       ; derived from the real embedding table
+    checkpoint_vocab dq 0       ; derived from the real embedding table
     dq D24_BOUNDED_TOKEN_ROWS
-    NATIVE_CHECKPOINT_RECEIPT_BYTES equ $ - native_checkpoint_receipt
+    CHECKPOINT_RECEIPT_BYTES equ $ - checkpoint_receipt
 %endif
 %strcat GEN_MANIFEST_PATH "tests/benchmark_schedule/", BENCHMARK_PREFIX_STR, "_generation_manifest.bin"
     generation_manifest_file db GEN_MANIFEST_PATH, 0
@@ -1947,7 +1947,7 @@ section .bss
     gen_window_buf resd D24_BOUNDED_TOKEN_ROWS + 1
     ve_table_fd resq 1
     ve_active resb 1
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
     global ve_table_fd
     global ve_active
 %endif
@@ -3365,7 +3365,7 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 %macro COPY_INTERLAYER_X0_SEED_TO_RDI 0
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
     ; Every residual blend and backward recomputation uses this window's
     ; original token embeddings, not the diagnostic positional x0 fixture.
     mov rsi, [microbatch_frontier_seed_host]
@@ -6324,7 +6324,7 @@ _start:
     mov byte [lean_mode], 1
 .lean_marker_absent:
     call load_runtime_manifest
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
     ; Native model state must include the initial/full checkpoint parameter
     ; image and a real value-table lookup plan, before any numerical work.
     cmp byte [ve_active], 1
@@ -6347,9 +6347,9 @@ _start:
     ; A new training invocation owns the shared checkpoint output paths. Any
     ; failure must leave no receipt permitting promotion of partial/stale data.
     cmp byte [gen_active], 0
-    jne .native_receipt_preserved
-    call invalidate_native_checkpoint_receipt
-.native_receipt_preserved:
+    jne .receipt_preserved
+    call invalidate_checkpoint_receipt
+.receipt_preserved:
 %endif
     xor rcx, rcx
     xor r8, r8 ; total pseudo-allocated bytes
@@ -13471,7 +13471,7 @@ generation_reforward:
     call compute_ce_loss
 %endif
     mov eax, [ce_loss_record + 24]
-    call native_f32_loss_bits
+    call f32_loss_bits
     test eax, eax
     jnz fail
     WRITE_OUTPUT_KEEP ce_loss_output_file, ce_loss_record, CE_LOSS_RECORD_BYTES
@@ -13490,7 +13490,7 @@ generation_reforward:
     WRITE_OUTPUT_PTR val_logits_win_path, lm_head_logit_out_ptr, LM_HEAD_LOGIT_BYTES
     call compute_ce_loss
     mov eax, [ce_loss_record + 24]
-    call native_f32_loss_bits
+    call f32_loss_bits
     test eax, eax
     jnz fail
     movss xmm0, [val_ce_sum]
@@ -13522,7 +13522,7 @@ generation_reforward:
     movss [ce_loss_record + 24], xmm0
     ; Validation means must remain finite too, including their accumulation.
     mov eax, [ce_loss_record + 24]
-    call native_f32_loss_bits
+    call f32_loss_bits
     test eax, eax
     jnz fail
     mov rax, [ce_loss_magic_ref]
@@ -17002,7 +17002,7 @@ backward_block_complete:
 %endif
     mov rdi, [adamw_x0_grad_accum]
     lea rsi, [probe_out]
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
     lea rdx, [gen_window_buf]
     mov rcx, D24_BOUNDED_TOKEN_ROWS
     mov r8, D24_HIDDEN_DIM
@@ -17021,8 +17021,8 @@ backward_block_complete:
     call adamw_grad_accumulate
 %endif
 %ifndef FUSE_RACE_DEVICE_VALUE_STREAM_ACCUM
-%ifdef NATIVE_EMBEDDINGS
-    call native_scatter_value_embedding_gradients
+%ifdef TOKEN_EMBEDDINGS
+    call scatter_value_embedding_gradients
 %else
     mov rdi, [adamw_value_stream_accum_ptr]
     mov rsi, [backward_all_value_stream_samples_ptr]
@@ -17159,7 +17159,7 @@ backward_block_complete:
     movss [ce_loss_record + 24], xmm0
     ; Numeric failure must not reach optimizers, cursor commit, or receipt.
     mov eax, [ce_loss_record + 24]
-    call native_f32_loss_bits
+    call f32_loss_bits
     test eax, eax
     jnz fail
     mov rax, [ce_loss_magic_ref]
@@ -17178,7 +17178,7 @@ backward_block_complete:
     movss xmm0, [ce_loss_record + 24]
     mulss xmm0, [kloop_loss_scale]
     movd eax, xmm0
-    call native_f32_trace_bits
+    call f32_trace_bits
     test eax, eax
     jnz fail
     cvttss2si rdi, xmm0
@@ -19141,7 +19141,7 @@ generation_step:
     mov rdi, [lm_head_logit_out_ptr]
     add rdi, (D24_BOUNDED_TOKEN_ROWS - 1) * LM_HEAD_BOUND_VOCAB * 4
     mov rsi, LM_HEAD_BOUND_VOCAB
-    call native_f32_logits
+    call f32_logits
     test eax, eax
     jnz fail
     mov rsi, [lm_head_logit_out_ptr]
@@ -19590,12 +19590,12 @@ kloop_training_complete:
     call token_shards_close
     test rax, rax
     js fail
-    call write_native_checkpoint_receipt
+    call write_checkpoint_receipt
     ret
 
-invalidate_native_checkpoint_receipt:
+invalidate_checkpoint_receipt:
 .unlink:
-    mov rdi, native_checkpoint_receipt_file
+    mov rdi, checkpoint_receipt_file
     mov eax, 87
     syscall
     cmp rax, -4
@@ -19607,15 +19607,15 @@ invalidate_native_checkpoint_receipt:
 .done:
     ret
 
-write_native_checkpoint_receipt:
+write_checkpoint_receipt:
     push r12
     mov rax, [value_stream_in + VALUE_STREAM_SOURCE_VALUES * 8]
     xor edx, edx
     div qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8]
     test rdx, rdx
     jnz fail
-    mov [native_checkpoint_vocab], rax
-    mov rdi, native_checkpoint_receipt_temp
+    mov [checkpoint_vocab], rax
+    mov rdi, checkpoint_receipt_temp
     mov rsi, O_WRONLY | O_CREAT | O_TRUNC
     mov rdx, 420
 .open:
@@ -19626,8 +19626,8 @@ write_native_checkpoint_receipt:
     js fail
     mov r12, rax
     mov rdi, rax
-    lea rsi, [native_checkpoint_receipt]
-    mov rdx, NATIVE_CHECKPOINT_RECEIPT_BYTES
+    lea rsi, [checkpoint_receipt]
+    mov rdx, CHECKPOINT_RECEIPT_BYTES
     call token_shards_write_all
     test rax, rax
     jnz fail
@@ -19636,8 +19636,8 @@ write_native_checkpoint_receipt:
     test rax, rax
     js fail
 .rename:
-    mov rdi, native_checkpoint_receipt_temp
-    mov rsi, native_checkpoint_receipt_file
+    mov rdi, checkpoint_receipt_temp
+    mov rsi, checkpoint_receipt_file
     mov eax, 82
     syscall
     cmp rax, -4
@@ -20178,12 +20178,12 @@ generation_mask_attention_prefix:
     pop rbx
 .done:
     ret
-NATIVE_FINITE_IMPLEMENTATION
+FINITE_IMPLEMENTATION
 
-%ifdef NATIVE_EMBEDDINGS
+%ifdef TOKEN_EMBEDDINGS
 ; Convert the real per-token VE gradients into dense tables. Only layers which
 ; own a value-embedding table contribute; the remaining dense layer slots stay0.
-native_scatter_value_embedding_gradients:
+scatter_value_embedding_gradients:
     push r12
     xor r12d, r12d
 .layer:

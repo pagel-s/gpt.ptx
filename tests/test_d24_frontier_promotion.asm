@@ -21,7 +21,7 @@ extern sys_print
 ; manifest. Independent verification runs outside production promotion.
 ;
 ; Promotion manifest (tests/benchmark_schedule/d24_frontier_promotion_manifest.bin,
-; written by build/native_manifest):
+; written by build/manifest):
 ;   8 bytes magic "D24PROM2", 8 bytes entry count = 17 + depth,
 ;   8 bytes completed step number, 64 bytes NUL-padded output suffix,
 ;   then 256-byte NUL-padded path entries:
