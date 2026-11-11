@@ -161,6 +161,43 @@ def bench_path(suffix):
     return ROOT / bench_file(suffix)
 
 
+def dataloader_expected_slice(offset, count):
+    """Independent oracle for the full shard stream, never a synthetic overlay."""
+    manifest = bench_path("dataloader_manifest.bin")
+    if not manifest.exists():
+        return None
+    blob = manifest.read_bytes()
+    if len(blob) != 48 + 16 * 256 or blob[:8] != b"D24DLMF2":
+        raise SystemExit(f"invalid dataloader manifest: {manifest}")
+    vocab, window, stride, _init_cursor, shard_count = struct.unpack("<5q", blob[8:48])
+    if not 1 <= shard_count <= 16 or vocab <= 0 or window <= 0 or stride <= 0:
+        raise SystemExit("invalid dataloader manifest fields")
+    shards = []
+    for i in range(shard_count):
+        entry = blob[48 + i * 256 : 48 + (i + 1) * 256]
+        if b"\0" not in entry or entry[0] == 0:
+            raise SystemExit("invalid dataloader shard path")
+        path = Path(entry.split(b"\0", 1)[0].decode("utf-8"))
+        payload = path.read_bytes()
+        if not payload or len(payload) % 4:
+            raise SystemExit(f"invalid dataloader shard size: {path}")
+        ids = np.frombuffer(payload, dtype="<i4")
+        if np.any(ids < 0) or np.any(ids >= vocab):
+            raise SystemExit(f"out-of-vocabulary dataloader ID: {path}")
+        shards.append(ids)
+    stream = np.concatenate(shards)
+    cursor_blob = bench_path("dataloader_cursor_i64.bin").read_bytes()
+    if len(cursor_blob) != 40 or cursor_blob[:8] != b"D24DLCUR":
+        raise SystemExit("invalid dataloader cursor file")
+    cursor_next, cursor_used, window_len, stream_len = struct.unpack("<4q", cursor_blob[8:])
+    if stream_len != stream.size or window_len != window:
+        raise SystemExit("dataloader cursor stream/window mismatch")
+    if not 0 <= cursor_used < stream_len or cursor_next != (cursor_used + stride) % stream_len:
+        raise SystemExit("dataloader cursor advance mismatch")
+    start = (cursor_used + int(offset)) % stream_len
+    return stream[(start + np.arange(count, dtype=np.int64)) % stream_len]
+
+
 def ve_lookup_state():
     """(table_path, lookup_rows, window_tokens) when the runtime performed the
     real value-embedding lookup for this run, else None."""
@@ -2502,9 +2539,12 @@ def check_chained_frontier(
         # verified with the full reference backward. In file-seeded mode the
         # forward activations are identical across microsteps, so each
         # microstep differs only through its real next-token targets.
-        corpus = np.fromfile(
-            ROOT / "d24_microbatch_train_corpus_i32.bin", dtype=np.int32
-        )
+        corpus_size = max(int(r[4] + r[7] + 1) for r in micro_plan if int(r[0]) == 0)
+        corpus = dataloader_expected_slice(0, corpus_size)
+        if corpus is None:
+            corpus = np.fromfile(
+                ROOT / "d24_microbatch_train_corpus_i32.bin", dtype=np.int32
+            )
 
         def microstep_stage_samples(step_targets):
             dlogits = lm_head_probs_ref.copy()
@@ -3197,58 +3237,8 @@ def main():
         )
     token_offset = int(microbatch_plan_row[4])
     token_count = int(microbatch_plan_row[7])
-    dataloader_manifest = ROOT / f"{BENCHMARK_PREFIX}_dataloader_manifest.bin"
-    if dataloader_manifest.exists():
-        # runtime-owned dataloading: recompute the slice the runtime
-        # materialized from the shard window at the committed cursor
-        blob = dataloader_manifest.read_bytes()
-        if blob[:8] != b"D24DLMF2":
-            raise SystemExit(f"invalid dataloader manifest: {dataloader_manifest}")
-        vocab_size, window_size, stride, _init_cursor, shard_count = struct.unpack(
-            "<qqqqq", blob[8:48]
-        )
-        # the runtime reads a fixed-size manifest padded to MAX_SHARDS slots
-        if len(blob) < 48 + shard_count * 256:
-            raise SystemExit(f"bad dataloader manifest size: {len(blob)}")
-        # the cursor is a global offset over the concatenation of all shards
-        shard = np.concatenate(
-            [
-                np.fromfile(
-                    blob[48 + i * 256 : 48 + (i + 1) * 256].split(b"\0", 1)[0].decode(
-                        "utf-8"
-                    ),
-                    dtype=np.int32,
-                )
-                for i in range(shard_count)
-            ]
-        )
-        cursor_path = ROOT / f"{BENCHMARK_PREFIX}_dataloader_cursor_i64.bin"
-        cursor_blob = cursor_path.read_bytes()
-        if len(cursor_blob) != 40 or cursor_blob[:8] != b"D24DLCUR":
-            raise SystemExit(f"invalid dataloader cursor file: {cursor_path}")
-        cursor_next, cursor_used, window_len, stream_len = struct.unpack(
-            "<qqqq", cursor_blob[8:40]
-        )
-        if stream_len != shard.size:
-            raise SystemExit(
-                f"dataloader stream length mismatch: {stream_len} != {shard.size}"
-            )
-        if window_len != window_size:
-            raise SystemExit(
-                f"dataloader window length mismatch: {window_len} != {window_size}"
-            )
-        if cursor_next != (cursor_used + stride) % stream_len:
-            raise SystemExit(
-                f"dataloader cursor advance mismatch: next={cursor_next} "
-                f"used={cursor_used} stride={stride} stream_len={stream_len}"
-            )
-        split_rows = microbatch_rows[microbatch_rows[:, 0] == 0]
-        split_base = int(split_rows[:, 5].min())
-        positions = token_offset + np.arange(token_count + 1, dtype=np.int64)
-        staged = (((split_base + positions) * 17 + 23) % vocab_size).astype(np.int32)
-        overlay = positions < window_len
-        staged[overlay] = shard[(cursor_used + positions[overlay]) % stream_len]
-    else:
+    staged = dataloader_expected_slice(token_offset, token_count + 1)
+    if staged is None:
         train_corpus = np.fromfile(
             ROOT / "d24_microbatch_train_corpus_i32.bin", dtype=np.int32
         )
@@ -3752,8 +3742,11 @@ def main():
         raise SystemExit(f"parameter probe byte count mismatch: {param_probe_bytes}")
     if param_launch_count != 1:
         raise SystemExit(f"parameter kernel launch count mismatch: {param_launch_count}")
-    if param_probe_xor != expected_probe_xor:
-        raise SystemExit(f"parameter probe xor mismatch: got={param_probe_xor} expected={expected_probe_xor}")
+    expected_param_probe_xor = int(np.bitwise_xor.reduce(
+        np.arange(1, int(param_probe[14]) + 1, dtype=np.float32).view(np.uint32)
+    ))
+    if param_probe_xor != expected_param_probe_xor:
+        raise SystemExit(f"parameter probe xor mismatch: got={param_probe_xor} expected={expected_param_probe_xor}")
     stage_rows, stage_bytes, stage_values, first_stage_row, last_stage_row, stage_xor = [
         int(x) for x in got[40:46]
     ]

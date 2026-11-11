@@ -139,7 +139,16 @@ extern sys_print
 %ifndef D24_BOUNDED_TOKEN_ROWS
 %define D24_BOUNDED_TOKEN_ROWS 2
 %endif
+%ifdef NATIVE_EMBEDDINGS
+%ifndef D24_VOCAB_SIZE
+%error NATIVE_EMBEDDINGS requires D24_VOCAB_SIZE
+%endif
+%define D24_VALUE_STREAM_ROW_VALUES (D24_VOCAB_SIZE * D24_MODEL_DIM)
+extern ve_table_fd
+extern ve_active
+%else
 %define D24_VALUE_STREAM_ROW_VALUES (D24_BOUNDED_TOKEN_ROWS * D24_MODEL_DIM)
+%endif
 
 %ifndef ADAMW_PLAN_BIN
 %define ADAMW_PLAN_BIN "tests/benchmark_schedule/nanochat_d24_speedrun_adamw_plan_i64.bin"
@@ -1400,6 +1409,8 @@ _start:
     jne fail
     mov rdi, [checkpoint_fd]
     call sys_close
+    test rax, rax
+    js fail
     mov rdi, [parameter_fd]
     call sys_close
     mov rdi, [gradient_fd]
@@ -1535,7 +1546,18 @@ _start:
     cmp rax, ADAMW_CHUNK_ROWS
     jge .resident_init_done
     call resident_extract
+%ifdef NATIVE_EMBEDDINGS
+    ; The runtime manifest selects a full parameter image with the SAME file
+    ; offsets as the AdamW plan. Use actual WTE/head/scalars/VE initial values
+    ; for every chunk; fixture parameter_fd values are not native model state.
+    cmp byte [ve_active], 1
+    jne fail
+    mov rdi, [ve_table_fd]
+    test rdi, rdi
+    js fail
+%else
     mov rdi, [parameter_fd]
+%endif
     lea rsi, [h_param]
     mov rdx, [current_sample_bytes]
     mov rcx, [current_param_offset]
@@ -1546,6 +1568,7 @@ _start:
     add rdi, [current_packed_param_offset]
     lea rsi, [h_param]
 %ifdef FUSE_KLOOP_REAL_HEAD
+%ifndef NATIVE_EMBEDDINGS
     ; #2b: for a head chunk (param offset inside the wte or lm_head block), seed from
     ; the REAL init lm_head_seed_in[param_offset - block_base] instead of the fixture.
     mov rax, [current_param_offset]
@@ -1578,6 +1601,7 @@ _start:
     lea rsi, [lm_head_seed_in]
     add rsi, rax
 .rh_src_ready:
+%endif
 %endif
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
@@ -1963,6 +1987,14 @@ fail:
     call sys_exit
 
 %ifdef FUSE_ADAMW_CHAIN
+%ifdef FUSE_KLOOP
+global adamw_packed_parameter_offset
+; Input/output rax: checkpoint-file offset -> resident d_state offset. Keeping
+; this translation here prevents runtime VE gathers from drifting from packing.
+adamw_packed_parameter_offset:
+    ADAMW_PACK_OFF
+    ret
+%endif
 ; copy_fresh_grad(src=rdi, dst=rsi, bytes=rdx): in-process copy of a grad-mean buffer from the
 ; runtime's host memory over our incbin'd .data buffer. Replaces the disk round-trip that
 ; reload_fresh_grad did (the runtime writes the file, we read it straight back). Same bytes,

@@ -55,7 +55,7 @@ from gen_benchmark_schedule import (
     RUNTIME_POLICY_FIELDS,
     RUNTIME_POLICY_TIERS,
     ROTARY_QK_FIELDS,
-    SCHEDULE_CASES,
+    selected_schedule_cases,
     TOPOLOGY_META_FIELDS,
     TOPOLOGY_ROW_FIELDS,
     VALUE_EMBED_STREAM_FIELDS,
@@ -124,7 +124,7 @@ from gen_benchmark_schedule import (
 ROOT = Path("tests/benchmark_schedule")
 
 
-CASES = SCHEDULE_CASES
+CASES = selected_schedule_cases()
 
 
 def read_i64(path):
@@ -185,7 +185,8 @@ def check_case(config):
         adamw_ref, i64_ref
     )
     adamw_gradient_coverage_ref = d24_adamw_gradient_coverage_plan(
-        adamw_ref, topology_meta_ref, config.bounded_token_rows
+        adamw_ref, topology_meta_ref, config.bounded_token_rows,
+        native_embeddings=config.native_embeddings,
     )
     adamw_chunk_ref = d24_adamw_chunk_plan(adamw_ref)
     adamw_chunk_coverage_ref = d24_adamw_chunk_coverage_plan(
@@ -630,6 +631,8 @@ def check_case(config):
     expected_bounded_sample_values = (
         int(config.bounded_token_rows) * int(i64_ref["model_dim"])
     )
+    if config.native_embeddings:
+        expected_bounded_sample_values = int(i64_ref["padded_vocab_size"]) * int(i64_ref["model_dim"])
     require(
         x0_sample_rows.shape[0] == 1
         and int(x0_sample_rows[0, kind_col]) == KIND["wte"]

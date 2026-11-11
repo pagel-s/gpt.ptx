@@ -10,6 +10,7 @@ COMBINED_OPTIMIZER_BUILD="${COMBINED_OPTIMIZER_BUILD:-0}"
 FUSE_ADAMW="${FUSE_ADAMW:-0}"
 RESIDENT_DEFINES=()
 COMBINED_DEFINES=()
+if [ "${NATIVE_EMBEDDINGS:-0}" = "1" ]; then COMBINED_DEFINES+=("-DNATIVE_EMBEDDINGS"); fi
 if [ "${COMBINED_OPTIMIZER_BUILD}" = "1" ]; then
   # produce the AdamW .o only (renamed entry, jmp to muon phase); the combined
   # harness links it with the Muon .o. No standalone link/run here.
@@ -80,57 +81,14 @@ else
   BENCHMARK_PREFIX="${BENCHMARK_PREFIX}" ./build/build_test_d24_runtime_plan_skeleton.sh
 fi
 
-eval "$(
-  ./.venv/bin/python - "${BENCHMARK_PREFIX}" <<'PY'
-from pathlib import Path
-import sys
-
-import numpy as np
-
-sys.path.insert(0, str(Path("tools").resolve()))
-from gen_benchmark_schedule import LAYER_FORWARD_PLAN_FIELDS
-
-prefix = sys.argv[1]
-root = Path("tests/benchmark_schedule")
-adamw = root / f"{prefix}_adamw_plan_i64.bin"
-chunks = root / f"{prefix}_adamw_chunk_plan_i64.bin"
-contrib = root / f"{prefix}_gradient_contribution_plan_i64.bin"
-topology = root / f"{prefix}_topology_meta_i64.bin"
-reduction = root / f"{prefix}_adamw_gradient_reduction_plan_i64.bin"
-layer_forward = root / f"{prefix}_layer_forward_plan_i64.bin"
-for path in (adamw, chunks, contrib, topology, reduction, layer_forward):
-    if not path.exists():
-        raise SystemExit(f"missing AdamW build input: {path}")
-adamw_rows = np.fromfile(adamw, dtype=np.int64).reshape(-1, 13)
-chunk_rows = np.fromfile(chunks, dtype=np.int64).reshape(-1, 13)
-contrib_rows = np.fromfile(contrib, dtype=np.int64).reshape(-1, 8)
-topology_meta = np.fromfile(topology, dtype=np.int64)
-reduction_rows = np.fromfile(reduction, dtype=np.int64).reshape(-1, 11)
-layer_forward_rows = np.fromfile(layer_forward, dtype=np.int64).reshape(
-    -1, len(LAYER_FORWARD_PLAN_FIELDS)
-)
-print(f"ADAMW_ROWS={adamw_rows.shape[0]}")
-print(f"ADAMW_CHUNK_ROWS={chunk_rows.shape[0]}")
-print(f"SAMPLE_VALUES={int(chunk_rows[:, 6].max())}")
-print(f"CONTRIBUTIONS={contrib_rows.shape[0]}")
-print(f"D24_MODEL_DIM={int(topology_meta[1])}")
-print(f"D24_BOUNDED_TOKEN_ROWS={int(layer_forward_rows[0, LAYER_FORWARD_PLAN_FIELDS.index('token_rows')])}")
-print(f"ADAMW_GRAD_ACCUM={int(reduction_rows[0, 7])}")
-print(f"ADAMW_WORLD_SIZE={int(reduction_rows[0, 8])}")
-PY
-)"
+NATIVE_BUILD_VALUES=$(bash tools/native_build_info.sh adamw "${BENCHMARK_PREFIX}")
+eval "${NATIVE_BUILD_VALUES}"
 
 # The runtime selects the schedule step from the full schedule table; the
 # step number is delivered through the step file, never by slicing data files.
-./.venv/bin/python - "${D24_ADAMW_STEP}" <<'PY'
-import struct
-import sys
-from pathlib import Path
-
-step = int(sys.argv[1])
-Path("tests/benchmark_schedule/d24_adamw_step_i64.bin").write_bytes(struct.pack("<q", step))
-print(f"adamw_schedule_step={step}")
-PY
+bash build/build_native_plan_info.sh
+./build/native_plan_info step "tests/benchmark_schedule/d24_adamw_step_i64.bin" "${D24_ADAMW_STEP}"
+echo "adamw_schedule_step=${D24_ADAMW_STEP}"
 
 ADAMW_GRAD_INPUT_DEFINES=()
 if [ "${ADAMW_GRAD_ACCUM}" -gt 1 ] 2>/dev/null; then
@@ -162,6 +120,7 @@ nasm -Iasm/ -f elf64 \
   -DSAMPLE_VALUES="${SAMPLE_VALUES}" \
   -DCONTRIBUTIONS="${CONTRIBUTIONS}" \
   -DD24_MODEL_DIM="${D24_MODEL_DIM}" \
+  -DD24_VOCAB_SIZE="${D24_VOCAB_SIZE}" \
   -DD24_BOUNDED_TOKEN_ROWS="${D24_BOUNDED_TOKEN_ROWS}" \
   -DADAMW_GRAD_ACCUM="${ADAMW_GRAD_ACCUM}" \
   "${ADAMW_GRAD_INPUT_DEFINES[@]}" \

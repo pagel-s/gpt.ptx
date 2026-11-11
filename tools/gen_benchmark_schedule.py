@@ -1189,9 +1189,46 @@ class ScheduleConfig:
     bounded_token_rows: int = 2
     real_gradient_contributions: bool = False
     eval_windows: int = 0  # 0 => world_size val rows (existing behaviour)
+    native_embeddings: bool = False
 
 
 SCHEDULE_CASES = [
+    # Complete byte-vocabulary models for native corpus / generation workflows.
+    # Every context row is trained; these are not the two-row diagnostic probes.
+    ScheduleConfig(
+        name="native_byte_small",
+        depth=4,
+        aspect_ratio=32,
+        head_dim=64,
+        seq_len=32,
+        vocab_size=256,
+        device_batch_size=1,
+        world_size=1,
+        total_batch_size=32,
+        eval_tokens=64,
+        target_param_data_ratio=2.0,
+        bounded_token_rows=32,
+        real_gradient_contributions=True,
+        eval_windows=2,
+        native_embeddings=True,
+    ),
+    ScheduleConfig(
+        name="native_byte_medium",
+        depth=6,
+        aspect_ratio=32,
+        head_dim=64,
+        seq_len=64,
+        vocab_size=256,
+        device_batch_size=1,
+        world_size=1,
+        total_batch_size=64,
+        eval_tokens=128,
+        target_param_data_ratio=2.0,
+        bounded_token_rows=64,
+        real_gradient_contributions=True,
+        eval_windows=2,
+        native_embeddings=True,
+    ),
     ScheduleConfig(
         name="tiny",
         depth=4,
@@ -1359,6 +1396,9 @@ def apply_env_overrides(config):
     if target and config.name != target:
         return config
     changes = {}
+    if os.environ.get("NATIVE_EMBEDDINGS") == "1":
+        changes["native_embeddings"] = True
+        changes["real_gradient_contributions"] = True
     override = os.environ.get("D24_BOUNDED_TOKEN_ROWS_OVERRIDE")
     if override:
         rows = int(override)
@@ -1382,6 +1422,14 @@ def schedule_config_by_name(name):
             return apply_env_overrides(config)
     known = ", ".join(config.name for config in SCHEDULE_CASES)
     raise KeyError(f"unknown schedule profile {name!r}; known profiles: {known}")
+
+
+def selected_schedule_cases():
+    """Build just the requested model, avoiding unrelated large fixture output."""
+    name = os.environ.get("BENCHMARK_PREFIX", "").strip()
+    if name:
+        return [schedule_config_by_name(name)]
+    return [apply_env_overrides(config) for config in SCHEDULE_CASES]
 
 
 def save(path, array):
@@ -1952,7 +2000,7 @@ def d24_adamw_gradient_reduction_plan(adamw_rows, schedule_i64):
     return np.asarray(rows, dtype=np.int64)
 
 
-def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_rows):
+def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_rows, *, native_embeddings=False):
     bounded_sample_values = int(bounded_token_rows) * int(topology_meta["model_dim"])
     rows = []
     for adamw_row in adamw_rows:
@@ -1968,7 +2016,7 @@ def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_ro
         source_offset = 0
         source_count = 0
         if kind_id == KIND["wte"]:
-            real_count = min(bounded_sample_values, value_count)
+            real_count = value_count if native_embeddings else min(bounded_sample_values, value_count)
             zero_count = value_count - real_count
             fixture_count = 0
             coverage_kind = ADAMW_COVERAGE_X0_EMBEDDING_SAMPLE
@@ -1985,7 +2033,7 @@ def d24_adamw_gradient_coverage_plan(adamw_rows, topology_meta, bounded_token_ro
             source_offset = 0
             source_count = real_count
         elif kind_id == KIND["value_embed"]:
-            real_count = min(bounded_sample_values, value_count)
+            real_count = value_count if native_embeddings else min(bounded_sample_values, value_count)
             zero_count = value_count - real_count
             fixture_count = 0
             coverage_kind = ADAMW_COVERAGE_VALUE_STREAM_SAMPLE
@@ -4370,7 +4418,8 @@ def write_case(config):
         adamw_rows, i64
     )
     adamw_gradient_coverage_rows = d24_adamw_gradient_coverage_plan(
-        adamw_rows, topology_meta, config.bounded_token_rows
+        adamw_rows, topology_meta, config.bounded_token_rows,
+        native_embeddings=config.native_embeddings,
     )
     adamw_chunk_rows = d24_adamw_chunk_plan(adamw_rows)
     adamw_chunk_coverage_rows = d24_adamw_chunk_coverage_plan(
@@ -5256,8 +5305,7 @@ def main():
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         (OUT_DIR / "runtime_policy_checked_i64.bin").unlink(missing_ok=True)
         (OUT_DIR / "optimizer_schedule_checked_i64.bin").unlink(missing_ok=True)
-        for config in SCHEDULE_CASES:
-            config = apply_env_overrides(config)
+        for config in selected_schedule_cases():
             i64, f64 = write_case(config)
             print(
                 f"{config.name}: depth={i64['depth']} dim={i64['model_dim']} "

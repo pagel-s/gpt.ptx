@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 import numpy as np
 
 if len(sys.argv) not in (3, 4):
@@ -8,8 +9,14 @@ if len(sys.argv) not in (3, 4):
 golden_file = sys.argv[1]
 actual_file = sys.argv[2]
 threshold = float(sys.argv[3]) if len(sys.argv) == 4 else 1e-4
+if not np.isfinite(threshold) or threshold < 0:
+    raise SystemExit("threshold must be finite and nonnegative")
 
 try:
+    for filename in (golden_file, actual_file):
+        size = Path(filename).stat().st_size
+        if size == 0 or size % 4:
+            raise ValueError(f"expected nonempty complete float32 data: {filename}")
     golden = np.fromfile(golden_file, dtype=np.float32)
     actual = np.fromfile(actual_file, dtype=np.float32)
 except Exception as e:
@@ -19,6 +26,10 @@ except Exception as e:
 if golden.shape != actual.shape:
     print(f"Shape mismatch: golden {golden.shape} vs actual {actual.shape}")
     sys.exit(1)
+
+# A NaN is never verification evidence, including when both files contain NaN.
+if np.isnan(golden).any() or np.isnan(actual).any():
+    raise SystemExit("FAIL: NaN in reference or actual tensor")
 
 abs_err = np.zeros_like(golden)
 rel_err = np.zeros_like(golden)
