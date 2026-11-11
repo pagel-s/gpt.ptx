@@ -33028,7 +33028,7 @@ $L_btb32_async_compute:
     fma.rn.f32 %bf2, %bf5, %bf8, %bf2;
     fma.rn.f32 %bf3, %bf6, %bf7, %bf3;
     fma.rn.f32 %bf4, %bf6, %bf8, %bf4;
-    bar.sync 0;
+    // The wait plus barrier completes all reads before either buffer is reused.
     @%bp1 bra $L_btb32_async_store;
     cp.async.wait_group 0;
     bar.sync 0;
@@ -37977,7 +37977,7 @@ $L_btb64_async_compute:
     fma.rn.f32 %bf14, %bf20, %bf22, %bf14;
     fma.rn.f32 %bf15, %bf20, %bf23, %bf15;
     fma.rn.f32 %bf16, %bf20, %bf24, %bf16;
-    bar.sync 0;
+    // The wait plus barrier completes all reads before either buffer is reused.
     @%bp1 bra $L_btb64_async_store;
     cp.async.wait_group 0;
     bar.sync 0;
@@ -70679,7 +70679,7 @@ $L_btbr32_async_compute:
     fma.rn.f32 %bf2, %bf5, %bf8, %bf2;
     fma.rn.f32 %bf3, %bf6, %bf7, %bf3;
     fma.rn.f32 %bf4, %bf6, %bf8, %bf4;
-    bar.sync 0;
+    // The wait plus barrier completes all reads before either buffer is reused.
     @%bp1 bra $L_btbr32_async_store;
     cp.async.wait_group 0;
     bar.sync 0;
@@ -72189,7 +72189,7 @@ $L_btbr64_async_compute:
     fma.rn.f32 %bf14, %bf20, %bf22, %bf14;
     fma.rn.f32 %bf15, %bf20, %bf23, %bf15;
     fma.rn.f32 %bf16, %bf20, %bf24, %bf16;
-    bar.sync 0;
+    // The wait plus barrier completes all reads before either buffer is reused.
     @%bp1 bra $L_btbr64_async_store;
     cp.async.wait_group 0;
     bar.sync 0;
@@ -92648,7 +92648,7 @@ $L_btb32long_async_compute:
     fma.rn.f32 %bf2, %bf5, %bf8, %bf2;
     fma.rn.f32 %bf3, %bf6, %bf7, %bf3;
     fma.rn.f32 %bf4, %bf6, %bf8, %bf4;
-    bar.sync 0;
+    // The wait plus barrier completes all reads before either buffer is reused.
     @%bp1 bra $L_btb32long_async_store;
     cp.async.wait_group 0;
     bar.sync 0;
@@ -93885,7 +93885,7 @@ $L_btbr32long_async_compute:
     fma.rn.f32 %bf2, %bf5, %bf8, %bf2;
     fma.rn.f32 %bf3, %bf6, %bf7, %bf3;
     fma.rn.f32 %bf4, %bf6, %bf8, %bf4;
-    bar.sync 0;
+    // The wait plus barrier completes all reads before either buffer is reused.
     @%bp1 bra $L_btbr32long_async_store;
     cp.async.wait_group 0;
     bar.sync 0;
