@@ -14563,9 +14563,6 @@ $L_avt_chunk:
     add.u32 %vr1, %r5, 64;
     setp.gt.u32 %vp2, %vr1, %r3;
     or.pred %vp1, %vp1, %vp2;
-    and.b32 %vr1, %r1, 3;
-    setp.ne.u32 %vp2, %vr1, 0;
-    or.pred %vp1, %vp1, %vp2;
     @%vp1 bra $L_avt_vector_fallback;
     shr.u32 %vr2, %r8, 4;
     and.b32 %vr3, %r8, 15;
@@ -14594,6 +14591,15 @@ $L_avt_chunk:
     mov.u32 %vr7, avt_v;
     add.u32 %vr6, %vr6, %vr7;
     cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    // Token-major X/V remains aligned even for an odd score-row stride.
+    // Finish its asynchronous loads, then reuse scalar W/P staging only.
+    and.b32 %vr1, %r1, 3;
+    setp.eq.u32 %vp2, %vr1, 0;
+    @%vp2 bra $L_avt_vector_weights;
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_avt_ldv_done;
+$L_avt_vector_weights:
     setp.ge.u32 %vp3, %r8, 128;
     @%vp3 bra $L_avt_vector_staged;
     shr.u32 %vr2, %r8, 3;
@@ -17690,9 +17696,6 @@ $L_acr_rloop:
     add.u32 %vr1, %r5, 64;
     setp.gt.u32 %vp2, %vr1, %r3;
     or.pred %vp1, %vp1, %vp2;
-    and.b32 %vr1, %r1, 3;
-    setp.ne.u32 %vp2, %vr1, 0;
-    or.pred %vp1, %vp1, %vp2;
     @%vp1 bra $L_acr_vector_fallback;
     shr.u32 %vr2, %r8, 4;
     and.b32 %vr3, %r8, 15;
@@ -17721,6 +17724,15 @@ $L_acr_rloop:
     mov.u32 %vr7, acr_x;
     add.u32 %vr6, %vr6, %vr7;
     cp.async.cg.shared.global [%vr6], [%vd2], 16;
+    // Token-major X/V remains aligned even for an odd score-row stride.
+    // Finish its asynchronous loads, then reuse scalar W/P staging only.
+    and.b32 %vr1, %r1, 3;
+    setp.eq.u32 %vp2, %vr1, 0;
+    @%vp2 bra $L_acr_vector_weights;
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bra $L_acr_ldx_done;
+$L_acr_vector_weights:
     setp.ge.u32 %vp3, %r8, 128;
     @%vp3 bra $L_acr_vector_staged;
     shr.u32 %vr2, %r8, 2;
