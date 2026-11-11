@@ -8,13 +8,13 @@ are medians over ninety samples.
 
 ![Training performance milestones](training-progress.svg)
 
-| Layers × width | Parameters | Original ms | After five agents ms | After eight agents ms | Latest speedup |
+| Layers × width | Parameters | Original ms | After five agents ms | After eleven agents ms | Latest speedup |
 |---|---:|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.97 | 5.50 | 4.14 | 2.65× |
-| 6 × 192 | 2.90M | 22.84 | 10.67 | 8.26 | 2.76× |
-| 8 × 256 | 6.68M | 46.24 | 18.67 | 13.00 | 3.56× |
-| 12 × 384 | 22.02M | 136.75 | 56.04 | 32.78 | 4.17× |
-| 16 × 512 | 51.64M | 335.63 | 120.23 | 69.92 | 4.80× |
+| 4 × 128 | 0.92M | 10.97 | 5.50 | 3.63 | 3.02× |
+| 6 × 192 | 2.90M | 22.84 | 10.67 | 6.58 | 3.47× |
+| 8 × 256 | 6.68M | 46.24 | 18.67 | 11.70 | 3.95× |
+| 12 × 384 | 22.02M | 136.75 | 56.04 | 31.77 | 4.30× |
+| 16 × 512 | 51.64M | 335.63 | 120.23 | 67.88 | 4.94× |
 
 Measured on 2026-11-11. The original assembly control is revision `f3ec95c`;
 the first-five milestone is `0f98954`. The latter combines selected forward,
@@ -32,6 +32,23 @@ full-gradient, parameter and optimizer-state checks. The combined revision also
 passed all 32 CPU tests and all three production workflows, including independent
 decode/replay logit checks. Graph-capture failure and allocation-retry paths were
 separately fault-injected before integration.
+
+The eleven-agent milestone is `2bddb4e`. It adds asynchronous backward staging,
+small symmetric matrix products, balanced Gram partitions, parallel variance
+reduction and a complete Muon graph. Per-step device inputs refresh schedule
+values and the current gradient allocation before replay. All five numerical
+gates, all 32 CPU tests and all three production workflows passed on the combined
+revision. Separate 41-step checks verified exact state preservation for the
+backward/product and complete-graph changes; forced graph failure also passed.
+
+Inference gained shared attention scores and a dedicated single-row matrix
+kernel. At `1dd28b6`, an 8-layer, width-256 model generated 32 bytes from a
+64-byte prompt in a median **0.33 seconds**, versus **0.50 seconds** at `6e4a3be`.
+Five interleaved runs used context 128 and CPUs 0–15; complete CLI time includes
+setup and prompt prefill. Generated tokens matched, with maximum logit difference
+`2.62e-6`. Kernel checks also covered context lengths through 2,048 and partial
+matrix dimensions. These samples and their source revisions are in the raw
+history record.
 
 The gray PyTorch curve retains the compiled reference from the original
 `f81e78d` comparison. It uses the same model, optimizer, precision, batch and
