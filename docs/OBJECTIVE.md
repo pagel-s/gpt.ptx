@@ -1,98 +1,67 @@
-# Objective & Plan
+# Objective and acceptance
 
-## Objective
+## Current objective
 
-**Beat nanochat's d24 on its own benchmark — fixed data, fixed target quality,
-faster on the same 8×H100 hardware — with a 100% hand-written PTX + x86-64 assembly
-trainer. No CUDA C, no cuBLAS/cuDNN, no compilers, no libraries.**
+Finalize a reproducible LLM **training and inference loop whose model/data
+computation runs in hand-written x86-64 assembly and PTX**. It must train from
+real shards, save updated state, select a trained inference snapshot and generate
+multiple tokens without Python deciding per-step or per-token transitions.
 
-The landscape this sits in (researched, sources in `docs/` history / memory):
+NASM, the linker, Linux syscalls and the NVIDIA driver are part of this stack.
+Python/NumPy may prepare immutable schedules/test inputs before execution and
+independently check results afterward. Framework execution, CUDA C/C++ kernels
+and BLAS libraries are absent from the native model loop.
 
-- **Reference = nanochat's d24** (Karpathy). The *modern* architecture + recipe:
-  Muon + AdamW split, value embeddings, sliding-window (SSSL) attention, RoPE,
-  QK-norm, ReLU², per-layer residual scalars, logit softcap. We reproduce it
-  **byte-verifiably** so "same quality" is guaranteed, not argued.
-- **Method precedent = llm.c** (Karpathy). Hand-written raw C/CUDA GPT-2, no PyTorch;
-  it already proved a hand-written trainer beats PyTorch (~7%). We go a **layer
-  below** it: llm.c leans on cuBLAS/cuDNN for the heavy GEMMs and targets *old*
-  GPT-2; we hand-write **even the matmuls** in PTX, on the *modern* architecture.
-- **The bet = the systems layer nanochat hands to PyTorch.** nanochat is optimized
-  at the *algorithm/recipe* level and relies on FA3 + `torch.compile` + stock
-  kernels. The implementation/kernel layer is open ground. Our edge is whole-step
-  fusion + full on-device residency a framework can't express.
+## Supported scope
 
-## The speedrun rule (what "beat" legally means)
+The acceptance models are `native_byte_small` (4 layers, width 128, 32-byte
+context) and `native_byte_medium` (6 layers, width 192, 64-byte context). Both
+use a 256-token vocabulary, real token embeddings, an untied head and one GPU.
+Token IDs are raw bytes; GPT-2/BPE preprocessing remains an optional diagnostic.
 
-The modded-nanogpt speedrun (whose architecture nanochat adopts) fixes only:
-**data + target validation loss + hardware.** Everything else — architecture,
-optimizer, precision, systems — is a legal lever. So "beat nanochat" = reach the
-same quality on the same data, **faster on identical hardware**, by any method.
+The runtime retains parameters and optimizer state across K steps in one process.
+The native launcher does not implement exact cross-process optimizer/schedule
+resume. A saved data cursor records data progress only. Long-run convergence,
+larger models, distributed training and leaderboard results are separate work.
 
-## The two orthogonal wins (they multiply)
+## Acceptance criteria
 
-    total speedup = (faster per step) × (fewer steps to target loss)
-                     ── implementation ──   ── architecture / optimizer ──
-                     verifiable NOW,          needs real HW + convergence runs
-                     byte-exact               (Phase 4+)
+1. Prepare each model once; run at least three real steps in one native process
+   with finite cross-entropy and updated AdamW/Muon state.
+2. Read real windows/targets across shard boundaries and stream wraps. Publish
+   the saved cursor after the final successful optimizer/checkpoint completion.
+3. Scatter WTE/value-embedding gradients by token ID. Unconsumed rows retain
+   zero first moments; consumed IDs beyond the context-row range receive updates.
+4. Produce model-matched receipts and exact-size optimizer images, then promote
+   them into named inference snapshots without Python.
+5. Generate four or more tokens through incremental decoding and native replay,
+   with equivalent prompt semantics, finite logits and agreement within tolerance.
+6. Recompute inference logits independently from the selected weights outside
+   execution; inspect full small-model checkpoint state for finiteness.
+7. Trace training, promotion and generation execution and establish that Python
+   is not launched in those runtime stages.
 
-We do the implementation win first because it is the unique, provable, untouched
-part; architecture/optimizer changes are a legal amplifier bolted on later.
+`bash build/verify_native_workflow.sh` is the real-GPU verification command.
+It uses an isolated working copy and retains logs, traces and oracle results.
+A successful workflow run establishes these acceptance criteria.
 
-## Verification tiers (what proves each kind of change)
+The gate passed on 2026-11-11 on native Linux/RTX 4080 at runtime revision
+`025d589`, with both model sizes and the independent post-run inference oracle.
+This records workflow/inference evidence; whole-network derivative checking is
+tracked separately.
 
-| Change | Quality effect | Proof | When |
-|---|---|---|---|
-| Implementation (same math, faster) | none | byte-identity (base) / tolerance (bf16) | now |
-| Optimizer / hyperparameters | changes convergence | full train-to-target-loss run | Phase 4+ |
-| Architecture | changes the model | full train-to-target-loss run | Phase 4+ |
+## Python boundary
 
-## Plan
+Remaining offline Python: schedule/topology/fixture generation, microbatch
+preparation, optional GPT-2 tokenization and independent checkers. Native paths
+cover byte tokenization, shard reading, cursor updates, manifest writing, full
+parameter initialization, optimization, promotion, generation control and sampling.
+Shell launchers configure and invoke the native programs.
 
-**Phase 0 — Correctness (done).** Byte-identical d24 fwd/bwd/optimizer at seq512;
-bf16 path verified at tolerance (seq768 deep checker). The "same quality" proof and
-the gate every change passes.
+## Historical benchmark work
 
-**Phase 1 — Kill the launch-bound overhead (in progress; LOCAL while maddog is down).**
-The step is ~240k `cuLaunchKernel`/step with ~14.5s/step host-idle — we're *behind*
-PyTorch here because `torch.compile` fuses for free and we don't yet.
-- Resident bf16 weight mirror (done, fwd+bwd).
-- In-kernel activation conversion `_f32a` (forward done; extend to `attention_scores`
-  + backward grads).
-- Batch/fuse the elementwise kernels (rmsnorm, residual_add, rotary, accum, scalar_mul).
-- Target: cut launches ~2–3×, close the host-idle gap. Measured locally by the
-  `cuda_report_launches` counter (seq768).
-
-**Phase 2 — Memory + honest measurement (needs maddog).** Free the reduce anchor so
-K=5 fits → unbiased `(t5−t3)/2` tok/s; re-measure Phase-1 wins at seq2048.
-
-**Phase 3 — Win at the metal (the hard part).** The GPU-bound core is the GEMMs +
-attention. Finish bf16 attention (value + fused softmax); push the hand-written
-matmuls toward cuBLAS-level. This is where we must out-engineer cuBLAS/FA3 by hand —
-make-or-break.
-
-**Phase 4 — The verdict + architecture amplifier (needs 8×H100).** Run the full d24
-to target quality on nanochat's hardware class; compare wall-clock to its
-`speedrun.sh` on identical hardware. Only here do tok/s numbers become the verdict
-(everything before is a proxy). Once convergence is measurable, architecture /
-optimizer changes become legal levers to cut step count on top of the per-step win.
-
-## Current vehicle: the local RTX 4080 (16GB) — optimise it as hard as possible
-
-Right now the **only** available machine is the local WSL2 RTX 4080 (16GB). maddog
-(the A6000 proxy) is down, possibly for weeks; 8×H100 (the verdict hardware) we do
-not have. So **the active mode is: maximise what we can do on the 4080.**
-
-What the 4080 CAN do — the full Phase-1 launch-reduction campaign:
-- **seq768** (depth-12, `D24_FRONTIER_BF16=1`) — fits on 16GB, exercises the exact
-  bf16 fwd+bwd path; the deep checker verifies correctness at tolerance.
-- **bounded** (depth-24, 2 rows) — bit-exact base gate (`68.989494`).
-- **`cuda_report_launches`** — prints `LAUNCHES <n>`; measures every change's
-  launch-count effect locally, no nsys (unreliable on WSL2).
-
-What waits for other hardware: seq2048 memory/`(t5−t3)/2` tok/s (maddog), and the
-final wall-clock verdict vs nanochat (8×H100).
-
-**Rule while on the 4080: optimise PORTABLY.** Every win must be structural — fewer
-launches, less host stalling, less data movement, resident state, byte/tolerance
-verified — so it carries straight to the A6000 and H100. No device-tuning to the
-4080; it is a workbench, not the target.
+The d24/nanochat speedrun campaign and corrected throughput measurements remain
+in `training_roadmap.md`, `OPEN_TASKS.md` and `SCOREBOARD.md`. Those chronological
+research logs contain superseded plans. Beating nanochat on 8×H100 is not a
+completion requirement for this native workflow. Subsystem parity does not
+establish a benchmark victory or a full train-to-quality result.
