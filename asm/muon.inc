@@ -20,7 +20,10 @@
     PUSH_ARG 48, %7
     PUSH_ARG 40, %6
     PUSH_ARG 32, %5
-%if %5 = %7 && %5 >= 512 && (%5 % 64) = 0 && (%6 % 32) = 0
+%if %1 = 64 && %2 = 64 && %5 = %6 && %6 = %7 && (%5 % 32) = 0
+    ; Only the Gram-square polynomial input is guaranteed symmetric.
+    LAUNCH f_matmul_symmetric32, (%7 / 32), (%5 / 32), 16, 8, 40
+%elif %5 = %7 && %5 >= 512 && (%5 % 64) = 0 && (%6 % 32) = 0
     LAUNCH f_matmul_square64, (%7 / 64), (%5 / 64), 16, 8, 40
 %elif %5 != %7 && %5 >= 384 && %7 >= 384 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 128) = 0
     LAUNCH f_matmul128, (%7 / 128), (%5 / 32), 16, 8, 40
