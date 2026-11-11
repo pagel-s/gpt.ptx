@@ -1341,6 +1341,7 @@ section .data
     matmul_transb_small16_kernel_name db "matmul_transb_small16_f32", 0
     copy_block_activations_kernel_name db "copy_block_activations_f32", 0
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
+    matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
     weight_mirror_gen dq 1
     attention_scores_mma_kernel_name db "attention_scores_mma", 0
@@ -2182,6 +2183,7 @@ section .bss
     cu_func_matmul_transb_tiled64 resq 1
     cu_func_matmul_transb_tiled128 resq 1
     cu_func_matmul_transb_small resq 1
+    cu_func_matmul_transb_async64 resq 1
     cu_func_matmul_transb_small16 resq 1
     cu_func_matmul_transb_bf16 resq 1
     cu_func_matmul_transb_mma resq 1
@@ -3384,6 +3386,27 @@ extern adamw_packed_parameter_offset
     mov esi, [rax]
     mov rcx, 1
     mov r8, 16
+    ; A 64x64 tile improves reuse once at least 64 full output tiles exist.
+    ; Small grids keep the existing 32-column routes; the async K stage
+    ; requires a positive multiple of 32, while both output tails are bounded.
+    mov rax, [kernel_args + 4 * 8]
+    mov eax, [rax]
+    test eax, eax
+    jz %%small_grid
+    test eax, 31
+    jnz %%small_grid
+    mov eax, edx
+    imul rax, rsi
+    cmp rax, 262144
+    jb %%small_grid
+    mov rdi, [cu_func_matmul_transb_async64]
+    add esi, 63
+    shr esi, 6
+    add edx, 63
+    shr edx, 6
+    mov r9, 16
+    jmp %%ready
+%%small_grid:
     ; Moderate sequence rows still underfill 128x128 tiles. Keep the
     ; asynchronous 32-column products through 512 rows. Longer matrices
     ; also use them while their output grid remains too small for the large
@@ -7310,6 +7333,10 @@ _start:
     lea rdi, [cu_func_matmul_transb_small]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_small_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_matmul_transb_async64]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_async64_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [cu_module]
