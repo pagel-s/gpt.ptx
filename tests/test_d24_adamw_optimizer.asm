@@ -382,6 +382,7 @@ section .bss
     schedule_fd resq 1
     h_param resb SAMPLE_BYTES
     h_grad resb SAMPLE_BYTES
+    d_chunk_source resq 1
     h_summary resq (ADAMW_CHUNK_ROWS * SUMMARY_FIELDS)
 
 section .text
@@ -398,6 +399,7 @@ extern adamw_value_stream_accum_ptr
 extern adamw_lm_head_grad_accum_ptr
 extern muon_fused_entry
 %ifdef FUSE_KLOOP
+extern runtime_wte_mean_device, runtime_ve_mean_device, runtime_lm_mean_device
 extern kloop_step               ; shared outer-step counter (1..K)
 %ifdef FUSE_PROFILE
 extern kloop_prof_mark
@@ -756,6 +758,10 @@ _start:
 %endif
     xor r12, r12
 .chunk_source_loop:
+    ; The default source is owned staging. Full resident mean slices may bind
+    ; directly for this chunk without changing ownership or subsequent writes.
+    mov rax, [d_ptrs + 0]
+    mov [d_chunk_source], rax
     mov qword [fail_code], 31
     cmp r12, ADAMW_CHUNK_ROWS
     jge .chunk_source_done
@@ -888,6 +894,18 @@ _start:
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
     imul rdx, D24_MODEL_DIM
     add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_KLOOP
+    mov rsi, [runtime_wte_mean_device]
+    test rsi, rsi
+    jz .resident_wte_partial_host
+    lea rsi, [rsi + rdx * 4]
+    lea rdi, [h_grad + r11 * 4]
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    shl rdx, 2
+    call cuda_memcpy_dtoh
+    jmp .chunk_x0_embedding_gradient_done
+.resident_wte_partial_host:
+%endif
 %ifdef FUSE_ADAMW_CHAIN
     mov rsi, [adamw_x0_grad_accum]
     lea rsi, [rsi + rdx * 4]
@@ -902,6 +920,15 @@ _start:
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
     imul rdx, D24_MODEL_DIM
     add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_KLOOP
+    mov rsi, [runtime_wte_mean_device]
+    test rsi, rsi
+    jz .resident_wte_direct_host
+    lea rsi, [rsi + rdx * 4]
+    mov [d_chunk_source], rsi
+    jmp .chunk_gradient_source_ready
+.resident_wte_direct_host:
+%endif
 %ifdef FUSE_ADAMW_CHAIN
     mov rsi, [adamw_x0_grad_accum]
     lea rsi, [rsi + rdx * 4]
@@ -964,6 +991,18 @@ _start:
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
     imul rdx, D24_VALUE_STREAM_ROW_VALUES
     add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_KLOOP
+    mov rsi, [runtime_ve_mean_device]
+    test rsi, rsi
+    jz .resident_ve_partial_host
+    lea rsi, [rsi + rdx * 4]
+    lea rdi, [h_grad + r11 * 4]
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    shl rdx, 2
+    call cuda_memcpy_dtoh
+    jmp .chunk_value_stream_gradient_done
+.resident_ve_partial_host:
+%endif
 %ifdef FUSE_ADAMW_CHAIN
     mov rsi, [adamw_value_stream_accum_ptr]
     lea rsi, [rsi + rdx * 4]
@@ -978,6 +1017,15 @@ _start:
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_COLUMN * 8]
     imul rdx, D24_VALUE_STREAM_ROW_VALUES
     add rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_KLOOP
+    mov rsi, [runtime_ve_mean_device]
+    test rsi, rsi
+    jz .resident_ve_direct_host
+    lea rsi, [rsi + rdx * 4]
+    mov [d_chunk_source], rsi
+    jmp .chunk_gradient_source_ready
+.resident_ve_direct_host:
+%endif
 %ifdef FUSE_ADAMW_CHAIN
     mov rsi, [adamw_value_stream_accum_ptr]
     lea rsi, [rsi + rdx * 4]
@@ -1019,6 +1067,18 @@ _start:
     rep movsd
     ; The covered source interval is contiguous; copy its exact F32 bits.
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_KLOOP
+    mov rsi, [runtime_lm_mean_device]
+    test rsi, rsi
+    jz .resident_lm_partial_host
+    lea rsi, [rsi + rdx * 4]
+    lea rdi, [h_grad + r11 * 4]
+    mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_COUNT * 8]
+    shl rdx, 2
+    call cuda_memcpy_dtoh
+    jmp .chunk_lm_head_gradient_done
+.resident_lm_partial_host:
+%endif
 %ifdef FUSE_ADAMW_CHAIN
     mov rsi, [adamw_lm_head_grad_accum_ptr]
     lea rsi, [rsi + rdx * 4]
@@ -1031,6 +1091,15 @@ _start:
     jmp .chunk_lm_head_gradient_done
 .chunk_lm_head_direct:
     mov rdx, [adamw_chunk_coverage_in + r13 + CHUNK_COVERAGE_SOURCE_VALUE_OFFSET * 8]
+%ifdef FUSE_KLOOP
+    mov rsi, [runtime_lm_mean_device]
+    test rsi, rsi
+    jz .resident_lm_direct_host
+    lea rsi, [rsi + rdx * 4]
+    mov [d_chunk_source], rsi
+    jmp .chunk_gradient_source_ready
+.resident_lm_direct_host:
+%endif
 %ifdef FUSE_ADAMW_CHAIN
     mov rsi, [adamw_lm_head_grad_accum_ptr]
     lea rsi, [rsi + rdx * 4]
@@ -1108,7 +1177,8 @@ _start:
     jge .chunk_gradient_contributions_done
     lea rax, [d_chunk_grad]
     mov [kernel_args + 0], rax
-    SET_PTR_ARG 8, 0
+    lea rax, [d_chunk_source]
+    mov [kernel_args + 8], rax
     mov eax, [contribution_scales_in + r14 * 4]
     PUSH_ARG 16, rax
     mov rax, CONTRIBUTIONS
