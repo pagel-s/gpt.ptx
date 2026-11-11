@@ -45683,7 +45683,8 @@ $L_mgsa64_ret:
     .param .u64 row_sums,
     .param .u32 R,
     .param .u32 C,
-    .param .u64 group_schedule
+    .param .u64 group_schedule,
+    .param .u64 gradient_base
 )
 {
     .reg .pred %p<4>;
@@ -45696,6 +45697,9 @@ $L_mgsa64_ret:
     ld.param.u32 %r1, [R];
     ld.param.u32 %r2, [C];
     ld.param.u64 %rd9, [grad];
+    ld.param.u64 %schedule, [gradient_base];
+    ld.global.u64 %schedule, [%schedule];
+    add.u64 %rd9, %rd9, %schedule;
     ld.param.u64 %rd10, [momentum_buffer];
     ld.param.u64 %schedule, [group_schedule];
     ld.global.f32 %f3, [%schedule + 4];

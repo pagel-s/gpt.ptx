@@ -242,6 +242,7 @@ section .bss
 %ifdef MUON_STEP_GRAPH
     d_muon_step_schedule resq 1
     d_muon_group_schedule resq 1
+    muon_step_inputs resb (8 + SCHEDULE_STEP_BYTES)
 %endif
     h_param resb GATE_BYTES
     h_grad resb GATE_BYTES
@@ -322,7 +323,11 @@ global _start
 %macro SET_PTR_ARG 2
 %ifdef MUON_FUSED_POINTWISE
 %if %2 = 8
+%ifdef MUON_STEP_GRAPH
+    lea rax, [current_grad_off]
+%else
     lea rax, [d_resident_grad]
+%endif
 %else
     lea rax, [d_ptrs + %2]
 %endif
@@ -420,6 +425,7 @@ global _start
     imul rax, SCHEDULE_GROUP_BYTES
 %ifdef MUON_STEP_GRAPH
     mov rdx, [d_muon_step_schedule]
+    add rdx, 8
     add rdx, rax
     mov [d_muon_group_schedule], rdx
 %endif
@@ -1328,7 +1334,7 @@ _start:
     call cuda_mem_alloc
 %ifdef MUON_STEP_GRAPH
     lea rdi, [d_muon_step_schedule]
-    mov esi, SCHEDULE_STEP_BYTES
+    mov esi, (8 + SCHEDULE_STEP_BYTES)
     call cuda_mem_alloc
 %endif
     ALLOC_EMPTY 8, MAX_BYTES
@@ -1400,11 +1406,18 @@ _start:
     imul rax, SCHEDULE_STEP_BYTES
     mov [schedule_step_base], rax
 %ifdef MUON_STEP_GRAPH
-    ; Every captured matrix uses its own group slice of this stable buffer.
-    ; Refresh it before replay so changing schedule values remain current.
-    mov rdi, [d_muon_step_schedule]
+    ; The reduced-gradient allocation may move between steps. Capture offsets,
+    ; and refresh its base together with every optimizer group's scalar values.
+    mov rdx, [fuse_grad_devptr]
+    mov [muon_step_inputs], rdx
+    lea rdi, [muon_step_inputs + 8]
     lea rsi, [optimizer_schedule_in + rax]
-    mov edx, SCHEDULE_STEP_BYTES
+    mov ecx, (SCHEDULE_STEP_BYTES / 8)
+    cld
+    rep movsq
+    mov rdi, [d_muon_step_schedule]
+    lea rsi, [muon_step_inputs]
+    mov edx, (8 + SCHEDULE_STEP_BYTES)
     call cuda_memcpy_htod
     lea rdi, [muon_step_graph]
     call cuda_graph_region_begin

@@ -72,6 +72,8 @@
 %ifdef MUON_FUSED_POINTWISE
     SET_PTR_ARG 24, 48
 %ifdef MUON_STEP_GRAPH
+    lea rax, [d_muon_step_schedule]
+    mov [kernel_args + 56], rax
     mov rax, [d_muon_group_schedule]
 %else
     mov eax, [muon_momentum_bits]
