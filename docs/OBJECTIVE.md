@@ -23,10 +23,11 @@ parameters at contexts 128 and 1,024. Sequence sweeps cover lengths through 2,04
 byte tokens.
 
 Training keeps parameters and optimizer state across all steps in one process.
-Each new invocation starts fresh optimizer moments and a fresh schedule. The
-saved cursor records data progress; named promotions preserve inference weights.
-Cross-process optimizer-state recovery and long-run language-quality evaluation
-remain future work.
+Successful invocations publish an atomic, SHA-256-validated training bundle.
+`--resume` restores the complete optimizer, schedule position and data cursor in
+a fresh process. Named promotions preserve inference weights. Held-out evaluation
+scores finite token streams with the assembly/PTX forward runtime, including
+partial context windows.
 
 ## Acceptance criteria
 
@@ -46,6 +47,11 @@ remain future work.
 8. Compare completed training steps across model sizes, sequence lengths and
    effective batches against F32 PyTorch, with isolated measurements, explicit
    device-batch/accumulation labels and retained raw samples.
+9. Recover complete training state across processes with exact uninterrupted-run
+   equality, reject corrupt or incompatible bundles, and preserve the previous
+   complete bundle through interrupted publication.
+10. Score disjoint validation/test streams with exact target coverage, independent
+    loss checks and preserved training state; measure convergence on real text.
 
 `bash build/verify_workflow.sh` exercises all three configurations in isolated
 working copies. `build/verify_backward.sh` checks fresh one-step training runs.
@@ -62,7 +68,7 @@ The complete workflows passed on Linux/RTX 4080 on 2026-11-11. All three
 configurations completed preparation, three real optimizer steps, checkpoint
 promotion, decode/replay and independent inference checks.
 
-Current source `3285b90` completes the one-context follow-up to `c26e927`.
+Source `3285b90` completes the one-context follow-up to `c26e927`.
 One further Astra Ultra context evaluated 5 candidates and selected 4 assembly/PTX commits after the first 5 contexts selected 17 of 25 candidates.
 Source `3285b90` passes 34 CPU tests, 17 fully independent training cases and 3 B3/A2/K3 production workflows through promotion, decode/replay and independent logits. Seven K41 native pairs preserve complete states. Fresh training
 comparisons cover five core sizes and 19 scaling geometries; four

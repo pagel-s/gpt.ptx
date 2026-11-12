@@ -94,10 +94,25 @@ Gradients are averaged over all contributing tokens. The schedule and default
 data stride use `context × device batch × accumulation`. Generation prepares
 a single-sequence inference executable for the selected checkpoint automatically.
 
+Continue a completed training run with `bash build/train.sh "$profile" --resume`.
+Rebuild the same profile to change the number of additional steps. The training
+bundle preserves parameters, optimizer moments, schedule position and data cursor.
+Promotion uses the total completed update count.
+
+Score held-out text with the selected model or a named snapshot:
+
+```bash
+./build/byte_tokens encode data/validation.txt data/validation_i32.bin
+bash build/evaluate.sh "$profile" data/validation_i32.bin "$snapshot"
+```
+
+The [evaluation guide](docs/evaluation.md) describes context windows, partial
+tails and cross-entropy metrics.
+
 ## Training performance
 
 RTX 4080, F32, context 128 bytes, device batch one and accumulation one.
-Current source `3285b90` covers five model sizes from 0.92M to 51.64M parameters.
+Recorded source `3285b90` covers five model sizes from 0.92M to 51.64M parameters.
 Training timings include forward, backward and both optimizers, excluding data
 preparation, setup, compilation and final checkpoint writes. Each point retains ninety samples;
 builds, validation and timing share one exclusive lock and CPUs 0–15.
@@ -169,18 +184,27 @@ describe the matched model, optimizer and timing boundaries.
 ## State and checkpoints
 
 Each invocation retains parameters and optimizer moments across its steps.
-A subsequent invocation starts fresh optimizer moments and a fresh schedule
-from the currently selected weights. Building selects initial weights;
-promotion selects a named snapshot. The saved cursor tracks the data position.
-Named promotions preserve inference weights and frozen value-embedding tables.
+Each successful invocation publishes a profile-specific training bundle with
+complete parameters, moments, schedule position and next data cursor.
+`--resume` continues that state in a fresh process. SHA-256 validates model,
+schedule, corpus and checkpoint contents before recovery.
+
+An invocation without `--resume` starts fresh moments and a fresh schedule from
+the selected weights. Building selects initial weights; promotion selects a
+named snapshot. Named promotions preserve inference weights and frozen
+value-embedding tables.
 
 Optimizer output paths are shared across profiles: promote the result before
 training another profile. Snapshot names are protected against replacement.
-Cross-process optimizer-state recovery remains future work.
+The atomic training bundle preserves the last successful invocation when a later
+run is interrupted. Rebuild with a chosen step count to set the recovery interval.
 
 Training uses one GPU with configurable device batches and accumulation.
-Held-out evaluation, periodic recovery checkpoints and long-run language-quality
-measurements remain areas for development.
+Held-out evaluation uses the assembly/PTX forward runtime and preserves training
+state. [Recovery and evaluation validation](docs/recovery-evaluation-validation.json)
+records exact uninterrupted/resumed equality across three configurations,
+corruption and interruption recovery, thirteen independent float64 loss checks,
+and twenty-four evaluation rejection cases.
 
 ## Verification
 

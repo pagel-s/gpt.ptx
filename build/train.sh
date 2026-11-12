@@ -5,10 +5,11 @@ cd "$(dirname "$0")/.."
 
 if [[ ${1:-} == --help ]]; then
   cat <<'HELP'
-usage: build/train.sh PROFILE [TOKEN_SHARD...]
+usage: build/train.sh PROFILE [--resume] [TOKEN_SHARD...]
 
 Run the existing build/train_PROFILE executable for the step count
-recorded in its .meta file.
+recorded in its .meta file. Use --resume to continue the last complete
+training checkpoint, including optimizer state, schedule and data position.
 TOKEN_SHARD inputs are flat little-endian int32 token IDs within the model's
 vocabulary. Omit shards to use the current dataloader manifest.
 
@@ -31,7 +32,13 @@ die() { echo "$*" >&2; exit 2; }
 (( $# >= 1 )) || die "expected PROFILE [TOKEN_SHARD...]; see --help"
 profile=$1
 shift
-[[ $profile =~ ^[A-Za-z0-9_]+$ ]] || die "invalid profile name"
+export D24_TRAIN_RESUME=0
+if [[ ${1:-} == --resume ]]; then
+  export D24_TRAIN_RESUME=1
+  shift
+  [[ ${D24_DATALOADER_RESET:-0} == 0 ]] || die "--resume cannot be combined with D24_DATALOADER_RESET"
+fi
+[[ $profile =~ ^[A-Za-z0-9_]+$ && ${#profile} -le 95 ]] || die "profile name must contain 1..95 letters, digits, or underscores"
 (( $# <= 16 )) || die "at most 16 token shards are supported"
 binary=build/train_${profile}
 [[ -x $binary && -f $binary.meta ]] || die "model is not prepared; run: bash build/build_train.sh $profile 2"
@@ -45,6 +52,9 @@ field() {
 positive_integer() { [[ $1 =~ ^[1-9][0-9]*$ && ${#1} -le 18 ]]; }
 nonnegative_integer() { [[ $1 =~ ^[0-9]+$ && ${#1} -le 18 ]]; }
 [[ $(field format) == baremetalchat_train_v1 && $(field profile) == "$profile" ]] || die "model metadata does not match $profile"
+if [[ $D24_TRAIN_RESUME == 1 && $(field optimizer_resume || true) != 1 ]]; then
+  die "prepared model does not support --resume; rebuild it with: bash build/build_train.sh $profile STEPS"
+fi
 vocab=$(field vocab_size)
 rows=$(field actual_context_rows)
 tokens=$(field actual_tokens_per_step)
@@ -70,10 +80,14 @@ if (( $# > 0 )); then
   positive_integer "$window" && positive_integer "$stride" && nonnegative_integer "$initial_cursor" || die "invalid dataloader window, stride or initial cursor"
   temporary=$(mktemp tests/benchmark_schedule/.loader.XXXXXX)
   ./build/manifest dataloader "$temporary" "$vocab" "$window" "$stride" "$initial_cursor" "$@"
-  if [[ -f $cursor && $reset == 0 ]] && ! cmp -s -- "$temporary" "$loader"; then
+  if [[ ( -f $cursor || $D24_TRAIN_RESUME == 1 ) && $reset == 0 ]] && ! cmp -s -- "$temporary" "$loader"; then
     die "the shard paths/configuration changed while a saved cursor exists; set D24_DATALOADER_RESET=1 to start it explicitly"
   fi
-  mv -f -- "$temporary" "$loader"
+  if [[ $D24_TRAIN_RESUME == 1 ]]; then
+    rm -f -- "$temporary"
+  else
+    mv -f -- "$temporary" "$loader"
+  fi
   temporary=
 else
   [[ -f $loader ]] || die "no dataloader is configured; pass flat int32 TOKEN_SHARD files"
@@ -82,7 +96,7 @@ else
   [[ $loader_vocab == "$vocab" ]] || die "dataloader vocabulary does not match the prepared model"
 fi
 if [[ $reset == 1 ]]; then rm -f -- "$cursor" "${cursor}.tmp"; fi
-rm -f -- "$generation"
+if [[ $D24_TRAIN_RESUME == 0 ]]; then rm -f -- "$generation"; fi
 echo "Training: profile=$profile compiled_steps=$steps actual_tokens/step=$tokens vocabulary=$vocab" >&2
 # Replace the launcher: the ELF owns all repeated steps and inherits fd 8's lock.
 exec "./$binary"

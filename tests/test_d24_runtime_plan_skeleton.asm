@@ -1469,6 +1469,16 @@ extern print_uint
 %define POLICY_PERSISTENT_ALLOCATION_ROWS 6
 %define POLICY_ACTIVATION_WORKSPACE_ROWS 7
 
+; Compensate dense forward and backward dots in extended 13--16 head F32 models.
+; Smaller models and generic/BF16 consumers retain the original entry points.
+%ifdef FUSE_RACE
+%if (D24_HIDDEN_DIM >= 832) && (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
+%ifndef D24_BF16_ACT
+%define FUSE_RACE_WIDE_STABLE_DENSE 1
+%endif
+%endif
+%endif
+
 section .data
     msg_ok db "D24 runtime plan skeleton passed", 10
     msg_ok_len equ $ - msg_ok
@@ -1560,14 +1570,38 @@ section .data
     matmul_transb_kernel_name db "matmul_transb", 0
     matmul_transb_row_kernel_name db "matmul_transb_row_f32", 0
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_small16_kernel_name db "matmul_transb_small16_f32_compensated", 0
+%else
     matmul_transb_small16_kernel_name db "matmul_transb_small16_f32", 0
+%endif
     copy_block_activations_kernel_name db "copy_block_activations_f32", 0
     copy_cached_slices_kernel_name db "copy_cached_activation_slices_f32", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_small_kernel_name db "matmul_transb_small_f32_compensated", 0
+%else
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_async64_kernel_name db "matmul_transb_async64_f32_compensated", 0
+%else
     matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_async64_reg8x8_kernel_name db "matmul_transb_async64_reg8x8_f32_compensated", 0
+%else
     matmul_transb_async64_reg8x8_kernel_name db "matmul_transb_async64_reg8x8_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32_compensated", 0
+%else
     matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128_compensated", 0
+%else
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
+%endif
     weight_mirror_gen dq 1
     attention_scores_mma_kernel_name db "attention_scores_mma", 0
     attention_scores_mma_f32qk_kernel_name db "attention_scores_mma_f32qk", 0
@@ -1578,22 +1612,82 @@ section .data
     matmul_transb_mma_tiled_f32a_kernel_name db "matmul_transb_mma_tiled_f32a", 0
     matmul_transb_mma_tiled_f32both_kernel_name db "matmul_transb_mma_tiled_f32both", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64_compensated", 0
+%else
     matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32_compensated", 0
+%else
     matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_reg8_kernel_name db "matmul_transb_backward_a_reg8_f32_compensated", 0
+%else
     matmul_transb_backward_a_reg8_kernel_name db "matmul_transb_backward_a_reg8_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16_compensated", 0
+%else
     matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32_compensated", 0
+%else
     matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
+%endif
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_kernel_name db "matmul_transb_backward_b_tile64_compensated", 0
+%else
     matmul_transb_backward_b_tile64_kernel_name db "matmul_transb_backward_b_tile64", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_reduce_kernel_name db "matmul_transb_backward_b_tile64_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile64_reduce_kernel_name db "matmul_transb_backward_b_tile64_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16_compensated", 0
+%else
     matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32_compensated", 0
+%else
     matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_long_kernel_name db "matmul_transb_backward_b_tile32_long_compensated", 0
+%else
     matmul_transb_backward_b_tile32_long_kernel_name db "matmul_transb_backward_b_tile32_long", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_reg32_kernel_name db "matmul_transb_backward_b_tile64_reg32_compensated", 0
+%else
     matmul_transb_backward_b_tile64_reg32_kernel_name db "matmul_transb_backward_b_tile64_reg32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_long_reduce_kernel_name db "matmul_transb_backward_b_tile32_long_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile32_long_reduce_kernel_name db "matmul_transb_backward_b_tile32_long_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_reg32_reduce_kernel_name db "matmul_transb_backward_b_tile64_reg32_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile64_reg32_reduce_kernel_name db "matmul_transb_backward_b_tile64_reg32_reduce", 0
+%endif
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
@@ -7233,6 +7327,14 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 _start:
+    mov rdi, rsp
+    call evaluation_parse_arguments
+%ifdef FUSE_KLOOP
+    mov rax, [rsp]
+    lea rax, [rsp + rax*8 + 16]
+    mov [training_environment], rax
+    call training_state_environment
+%endif
     ; .bss 2GB diet: the large host mirrors live in anonymous mmaps (zero-filled
     ; like bss) so wide token-row profiles stay under the R_X86_64_32S limit.
     MMAP_HOST_BUF value_stream_carried_seed_ptr, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
@@ -7280,9 +7382,16 @@ _start:
     cmp rax, D24_VOCAB_SIZE
     jne fail
 %endif
+    cmp byte [evaluation_requested], 0
+    jne .evaluation_mode
     call load_dataloader_manifest
     call load_generation_manifest
+    jmp .execution_mode_ready
+.evaluation_mode:
+    call evaluation_begin
+.execution_mode_ready:
 %ifdef FUSE_KLOOP
+    call training_state_prepare
     ; A new training invocation owns the shared checkpoint output paths. Any
     ; failure must leave no receipt permitting promotion of partial/stale data.
     cmp byte [gen_active], 0
@@ -8492,6 +8601,8 @@ generation_reforward:
 .microbatch_slice_allocated:
     mov r13, [microbatch_active_row]
     imul r13, MICRO_BATCH_ROW_BYTES
+    cmp byte [evaluation_requested], 0
+    jne .microbatch_slice_ready
     ; generation replays already updated the host slice window in place
     cmp byte [gen_replay], 0
     jne .microbatch_slice_ready
@@ -8547,6 +8658,8 @@ generation_reforward:
     inc rcx
     jmp .gen_window_capture_loop
 .gen_window_captured:
+    cmp byte [evaluation_requested], 0
+    jne .window_recorded
     cmp byte [val_active], 0
     jne .val_window_record
     WRITE_OUTPUT bounded_window_tokens_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
@@ -13901,11 +14014,22 @@ generation_reforward:
     cmp rax, FRONTIER_PARAMETER_STREAM_ROWS
     jge .kloop_source_init_done
     imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    cmp qword [training_muon_ptr], 0
+    jne .kloop_source_restored
     mov rdi, [frontier_stream_fd]
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_SOURCE_BYTE_OFFSET * 8]
     call sys_pread
+    jmp .kloop_source_read_done
+.kloop_source_restored:
+    mov rsi, [training_muon_ptr]
+    add rsi, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdi, [frontier_stream_host]
+    mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov rax, rcx
+    rep movsb
+.kloop_source_read_done:
     mov r10, [kloop_init_row]
     imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
     cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
@@ -14771,6 +14895,8 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 %endif
+    cmp byte [evaluation_requested], 0
+    jne evaluation_window_complete
 %ifdef FUSE_RACE
     ; train passes keep the logits on device (ce_loss_rows consumes them
     ; there); val/gen replays still need the host mirror for window commits
@@ -19291,6 +19417,9 @@ generation_cleanup:
     call sys_exit
 
 fail:
+    ; Evaluation owns only its result file, including on a failed invocation.
+    cmp byte [evaluation_requested], 0
+    jne .report
     mov qword [suppress_output], 0
     ; The summary is best effort: an unwritable output must not re-enter fail.
     WRITE_OUTPUT summary_file, summary_buf, SUMMARY_BYTES, .report
@@ -19446,6 +19575,10 @@ load_file_mmap:
     ret
 
 load_runtime_manifest:
+%ifdef FUSE_KLOOP
+    cmp qword [training_requested], 0
+    jne training_state_defaults
+%endif
     push r12
     push r13
     push r14
@@ -19698,6 +19831,11 @@ load_dataloader_manifest:
     mov rax, [dl_shards + TS_TOTAL]
     mov [dl_stream_len], rax
 
+    ; An explicit resume restores the cursor from its atomic bundle.
+%ifdef FUSE_KLOOP
+    cmp qword [training_requested], 0
+    jne .cursor_ready
+%endif
     ; A prior successful invocation's cursor overrides the launch cursor.
     mov rdi, dataloader_cursor_file
     mov rsi, O_RDONLY
@@ -20655,7 +20793,11 @@ gather_value_embedding_rows:
     add rsi, r15
     mov rdx, [ve_lookup_buf + r13 + VE_LOOKUP_ROW_DIM * 8]
     shl rdx, 2
+%ifdef FUSE_KLOOP
+    call training_read_adamw
+%else
     call sys_pread
+%endif
     mov rdx, [ve_lookup_buf + r13 + VE_LOOKUP_ROW_DIM * 8]
     shl rdx, 2
     cmp rax, rdx
@@ -20702,6 +20844,12 @@ gather_value_embedding_rows:
     ret
 
 load_generation_manifest:
+%ifdef FUSE_KLOOP
+    cmp qword [training_requested], 0
+    je .training_generation_default
+    ret
+.training_generation_default:
+%endif
     push r12
     mov byte [gen_active], 0
     mov byte [gen_replay], 0
@@ -21381,6 +21529,7 @@ kloop_training_complete:
     lea rdi, [frontier_forward_graph]
     call cuda_graph_region_destroy
 %endif
+    call training_state_save
     call commit_dataloader_cursor
     lea rdi, [dl_shards]
     call token_shards_close
@@ -21405,6 +21554,9 @@ invalidate_checkpoint_receipt:
 
 write_checkpoint_receipt:
     push r12
+    mov rax, [training_update_offset]
+    add rax, FUSE_KLOOP_STEPS
+    mov [checkpoint_receipt + 8], rax
     mov rax, [value_stream_in + VALUE_STREAM_SOURCE_VALUES * 8]
     xor edx, edx
     div qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8]
@@ -21428,6 +21580,8 @@ write_checkpoint_receipt:
     test rax, rax
     jnz fail
     mov rdi, r12
+    call training_fsync
+    mov rdi, r12
     call sys_close
     test rax, rax
     js fail
@@ -21440,6 +21594,7 @@ write_checkpoint_receipt:
     je .rename
     test rax, rax
     js fail
+    call training_sync_directory
     pop r12
     ret
 %endif
@@ -21981,6 +22136,8 @@ benchmark_step_mark:
 ; Shared CPU-only token-shard implementation, also tested independently.
 TOKEN_SHARDS_IMPLEMENTATION
 
+%include "evaluate.inc"
+
 section .rodata
 %ifdef D24_BF16_ACT
     generation_prefix_mask_name db "generation_prefix_mask_bf16", 0
@@ -22181,4 +22338,8 @@ accumulate_device_token_rows:
     call cuda_launch_kernel
     add rsp, 48
     ret
+%endif
+
+%ifdef FUSE_KLOOP
+%include "training_state.inc"
 %endif

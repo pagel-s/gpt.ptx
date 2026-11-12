@@ -39,7 +39,7 @@ if (( $# > 3 )); then echo "too many arguments; see --help" >&2; exit 2; fi
 export BENCHMARK_PREFIX=${1:-${BENCHMARK_PREFIX:-small}}
 steps=${2:-${TRAIN_STEPS:-2}}
 output=${3:-build/train_${BENCHMARK_PREFIX}}
-[[ $BENCHMARK_PREFIX =~ ^[a-zA-Z0-9_]+$ ]] || { echo "invalid profile name" >&2; exit 2; }
+[[ $BENCHMARK_PREFIX =~ ^[a-zA-Z0-9_]+$ && ${#BENCHMARK_PREFIX} -le 95 ]] || { echo "profile name must contain 1..95 letters, digits, or underscores" >&2; exit 2; }
 [[ $steps =~ ^[1-9][0-9]*$ && ${#steps} -le 9 ]] || { echo "steps must be a positive integer" >&2; exit 2; }
 [[ -z ${D24_DATASET_TOKENS:-} ]] || {
   echo "use D24_DATALOADER_SHARD(S) to select token data" >&2
@@ -119,10 +119,11 @@ lookup=${schedule}_value_embed_lookup_initial_i64.bin
 # live mean gradients before reading them. They provide compile-time sizes.
 zero_placeholder() {
   local bytes=$1; shift
-  local name
+  local name prefix=
+  if [[ ${INFERENCE_PREPARE:-0} == 1 ]]; then prefix=${BENCHMARK_PREFIX}_; fi
   for name in "$@"; do
-    truncate -s 0 "tests/benchmark_schedule/$name"
-    truncate -s "$bytes" "tests/benchmark_schedule/$name"
+    truncate -s 0 "tests/benchmark_schedule/${prefix}${name}"
+    truncate -s "$bytes" "tests/benchmark_schedule/${prefix}${name}"
   done
 }
 zero_placeholder "$((padded_vocab * dim * 4))" \
@@ -170,12 +171,17 @@ if (( ${#shards[@]} > 0 )); then
     "${D24_DATALOADER_WINDOW:-$context}" "${D24_DATALOADER_STRIDE:-$actual_tokens}" \
     "${D24_DATALOADER_INIT_CURSOR:-0}" "${shards[@]}"
   if [[ ${D24_DATALOADER_RESET:-0} == 1 ]]; then rm -f "${schedule}_dataloader_cursor_i64.bin"; fi
+elif [[ -f ${schedule}_dataloader_manifest.bin ]]; then
+  # Rebuilding only the invocation step count must retain the configured corpus
+  # so the new executable can resume its atomic training checkpoint.
+  data_mode=token_shards
 else
   rm -f "${schedule}_dataloader_manifest.bin"
 fi
 
 {
   echo "format=baremetalchat_train_v1"
+  echo "optimizer_resume=1"
   echo "profile=$BENCHMARK_PREFIX"
   echo "binary=$output"
   echo "steps=$steps"

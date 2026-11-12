@@ -172,7 +172,15 @@ section .data
 
     gate_plan_in incbin MUON_GATE_PLAN_BIN
     matrix_plan_in incbin MUON_MATRIX_PLAN_BIN
+    ; One compiled schedule is shared with AdamW and the resume validator.
+%ifdef FUSE_KLOOP
+    global training_schedule, training_schedule_bytes
+training_schedule:
+%endif
     optimizer_schedule_in incbin OPTIMIZER_SCHEDULE_BIN
+%ifdef FUSE_KLOOP
+training_schedule_bytes dq $ - optimizer_schedule_in
+%endif
     parameter_source_file db PARAMETER_SOURCE_BIN, 0
     gradient_file db "tests/benchmark_schedule/d24_frontier_reduced_parameter_grads_f32.bin", 0
     param_out_file db "tests/benchmark_schedule/d24_muon_gate_param_gpu_f32.bin", 0
@@ -313,6 +321,7 @@ extern fuse_grad_devptr
 ; resident frontier source and jmp back to re-run the forward for the next step.
 extern d_frontier_source
 extern kloop_step
+extern training_update_offset, training_muon_ptr
 extern kloop_reenter
 extern kloop_training_complete
 %ifdef FUSE_PROFILE
@@ -637,6 +646,11 @@ _start:
 .kloop_entry_files_done:
 %endif
 
+%ifdef FUSE_KLOOP
+    mov rax, [kloop_step]
+    add rax, [training_update_offset]
+    mov [muon_step_value], rax
+%else
     ; select the optimizer schedule step (missing step file => step 1 => base 0,
     ; byte-identical to the original single-step behaviour)
     mov rdi, muon_step_file
@@ -661,6 +675,7 @@ _start:
 .muon_step_default:
     mov qword [muon_step_value], 1
 .muon_step_ready:
+%endif
     mov rax, [muon_step_value]
     dec rax
     imul rax, SCHEDULE_STEP_BYTES
@@ -1385,6 +1400,10 @@ _start:
     cmp r15, MATRIX_PLAN_ROWS
     jge .res_init_done
     RES_EXTRACT_MATRIX
+%ifdef FUSE_KLOOP
+    cmp qword [training_muon_ptr], 0
+    jne .res_restore
+%endif
 %ifndef FUSE_KLOOP
     ; non-kloop: param lives in d_state; load it from the source. (FUSE_KLOOP keeps the
     ; param in d_frontier_source and never allocates a d_state param slice.)
@@ -1411,6 +1430,23 @@ _start:
     lea rsi, [h_large_zero]
     mov rdx, [current_factor_bytes]
     call cuda_memcpy_htod
+    jmp .res_init_next
+%ifdef FUSE_KLOOP
+.res_restore:
+    mov rdi, [d_state]
+    add rdi, [current_packed_momentum_off]
+    mov rsi, [training_muon_ptr]
+    add rsi, [current_momentum_off]
+    mov rdx, [current_value_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_state]
+    add rdi, [current_packed_second_off]
+    mov rsi, [training_muon_ptr]
+    add rsi, [current_second_off]
+    mov rdx, [current_factor_bytes]
+    call cuda_memcpy_htod
+%endif
+.res_init_next:
     inc qword [current_row]
     jmp .res_init_loop
 .res_init_done:
@@ -1419,6 +1455,7 @@ _start:
 %ifdef FUSE_KLOOP
     ; K-loop: one step per outer iteration, indexed by the shared outer counter.
     mov rax, [kloop_step]
+    add rax, [training_update_offset]
     mov [resident_step], rax
 %else
     mov qword [resident_step], 1

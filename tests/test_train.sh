@@ -30,6 +30,7 @@ prefix=tests/benchmark_schedule/test
 if flock -n tests/benchmark_schedule/.runtime.lock true; then exit 81; fi
 [[ ! -e ${prefix}_generation_manifest.bin ]] || exit 82
 echo invoked >>observed/invocations
+printf '%s\n' "$D24_TRAIN_RESUME" >observed/resume_mode
 cp "${prefix}_dataloader_manifest.bin" observed/loader.bin
 if [[ -f ${prefix}_dataloader_cursor_i64.bin ]]; then
   cp "${prefix}_dataloader_cursor_i64.bin" observed/initial_cursor
@@ -107,8 +108,38 @@ run_train >"$temporary/output" 2>"$temporary/log" || status=$?
 [[ $status == 2 && $(wc -l <"$fixture/observed/invocations") == "$before" ]] || fail 'mismatched loader vocabulary accepted'
 cp "$temporary/good_loader" "${schedule}_dataloader_manifest.bin"
 
+# An older executable must never silently treat --resume as a fresh run.
+# Missing metadata remains valid for ordinary fresh training, as tested above.
+cp "$fixture/build/train_$profile.meta" "$temporary/old_meta"
+cp "${schedule}_dataloader_cursor_i64.bin" "$temporary/cursor_before"
+printf selected_generation >"${schedule}_generation_manifest.bin"
+printf complete_receipt >"$fixture/tests/benchmark_schedule/d24_checkpoint_receipt.bin"
+before=$(wc -l <"$fixture/observed/invocations")
+for support in missing 0 2; do
+  cp "$temporary/old_meta" "$fixture/build/train_$profile.meta"
+  if [[ $support != missing ]]; then
+    printf 'optimizer_resume=%s\n' "$support" >>"$fixture/build/train_$profile.meta"
+  fi
+  status=0
+  run_train --resume shard1 shard2 >"$temporary/output" 2>"$temporary/log" || status=$?
+  [[ $status == 2 ]] || fail 'unsupported resume capability was accepted'
+  [[ $(wc -l <"$fixture/observed/invocations") == "$before" ]] || fail 'unsupported resume launched the executable'
+  grep -q 'rebuild it with: bash build/build_train.sh test STEPS' "$temporary/log" || fail 'unsupported resume lacks rebuild guidance'
+  cmp "$temporary/good_loader" "${schedule}_dataloader_manifest.bin"
+  cmp "$temporary/cursor_before" "${schedule}_dataloader_cursor_i64.bin"
+  [[ $(cat "${schedule}_generation_manifest.bin") == selected_generation ]] || fail 'unsupported resume changed inference state'
+  [[ $(cat "$fixture/tests/benchmark_schedule/d24_checkpoint_receipt.bin") == complete_receipt ]] || fail 'unsupported resume changed receipt'
+done
+cp "$temporary/old_meta" "$fixture/build/train_$profile.meta"
+printf 'optimizer_resume=1\n' >>"$fixture/build/train_$profile.meta"
+rm "${schedule}_generation_manifest.bin"
+run_train --resume >"$temporary/output" 2>"$temporary/log"
+[[ $(cat "$fixture/observed/resume_mode") == 1 ]] || fail 'supported resume mode was not forwarded'
+run_train >"$temporary/output" 2>"$temporary/log"
+[[ $(cat "$fixture/observed/resume_mode") == 0 ]] || fail 'ordinary launch did not preserve fresh mode'
+
 # The executable exit status reaches the caller directly.
 status=0
 TEST_TRAIN_FAIL=1 run_train >"$temporary/output" 2>"$temporary/log" || status=$?
 [[ $status == 7 ]] || fail 'failure status was hidden'
-echo 'TRAIN LAUNCH VERIFIED: one process, real shards, matching vocabulary, cursor resume/reset, locking and native exit status.'
+echo 'TRAIN LAUNCH VERIFIED: one process, real shards, matching vocabulary, cursor resume/reset, locking, optimizer resume capability and native exit status.'
