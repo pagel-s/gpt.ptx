@@ -23,10 +23,11 @@ parameters at contexts 128 and 1,024. Sequence sweeps cover lengths through 2,04
 byte tokens.
 
 Training keeps parameters and optimizer state across all steps in one process.
-Each new invocation starts fresh optimizer moments and a fresh schedule. The
-saved cursor records data progress; named promotions preserve inference weights.
-Cross-process optimizer-state recovery and long-run language-quality evaluation
-remain future work.
+Successful invocations publish an atomic, SHA-256-validated training bundle.
+`--resume` restores the complete optimizer, schedule position and data cursor in
+a fresh process. Named promotions preserve inference weights. Held-out evaluation
+scores finite token streams with the assembly/PTX forward runtime, including
+partial context windows.
 
 ## Acceptance criteria
 
@@ -46,6 +47,11 @@ remain future work.
 8. Compare completed training steps across model sizes, sequence lengths and
    effective batches against F32 PyTorch, with isolated measurements, explicit
    device-batch/accumulation labels and retained raw samples.
+9. Recover complete training state across processes with exact uninterrupted-run
+   equality, reject corrupt or incompatible bundles, and preserve the previous
+   complete bundle through interrupted publication.
+10. Score disjoint validation/test streams with exact target coverage, independent
+    loss checks and preserved training state; measure convergence on real text.
 
 `bash build/verify_workflow.sh` exercises all three configurations in isolated
 working copies. `build/verify_backward.sh` checks fresh one-step training runs.
