@@ -32,7 +32,7 @@ for flag in D24_SUBSEQ_LEN D24_DP_WORLD D24_DP_RANK D24_DP_ADAMW_ALLREDUCE D24_D
   if [[ -n ${!flag:-} ]]; then defines+=("-D$flag=${!flag}"); fi
 done
 mkdir -p build
-if [[ ${EVALUATION_PREPARE:-0} != 1 ]]; then
+if [[ ${INFERENCE_PREPARE:-0} != 1 ]]; then
   : > tests/benchmark_schedule/d24_lean_mode.marker
 fi
 "${NASM:-nasm}" -Iasm/ -f elf64 \

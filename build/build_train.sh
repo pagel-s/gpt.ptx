@@ -120,7 +120,7 @@ lookup=${schedule}_value_embed_lookup_initial_i64.bin
 zero_placeholder() {
   local bytes=$1; shift
   local name prefix=
-  if [[ ${EVALUATION_PREPARE:-0} == 1 ]]; then prefix=${BENCHMARK_PREFIX}_; fi
+  if [[ ${INFERENCE_PREPARE:-0} == 1 ]]; then prefix=${BENCHMARK_PREFIX}_; fi
   for name in "$@"; do
     truncate -s 0 "tests/benchmark_schedule/${prefix}${name}"
     truncate -s "$bytes" "tests/benchmark_schedule/${prefix}${name}"

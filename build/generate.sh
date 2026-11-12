@@ -84,7 +84,7 @@ if (( device_batch > 1 )); then
     done
   fi
   if (( rebuild )); then
-    env DEVICE_BATCH_SIZE=1 D24_GRAD_ACCUM_STEPS=1 MODEL_DEPTH="$depth" MODEL_DIM="$dim" CONTEXT_ROWS="$context" \
+    env INFERENCE_PREPARE=1 DEVICE_BATCH_SIZE=1 D24_GRAD_ACCUM_STEPS=1 MODEL_DEPTH="$depth" MODEL_DIM="$dim" CONTEXT_ROWS="$context" \
       D24_FORWARD_BF16=0 D24_FRONTIER_BF16=0 D24_BF16_ACT=0 D24_BLOCK_DIAG=0 \
       D24_DATALOADER_SHARD= D24_DATALOADER_SHARDS= \
       bash build/build_train.sh "$inference_profile" 2 >&2

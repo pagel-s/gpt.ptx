@@ -10,7 +10,7 @@ done
 [[ ${FUSE_KLOOP_STEPS:-} =~ ^[1-9][0-9]*$ && ${#FUSE_KLOOP_STEPS} -le 9 ]] || { echo 'expected positive FUSE_KLOOP_STEPS' >&2; exit 2; }
 BUILD_VALUES=$(bash tools/build_info.sh adamw "$BENCHMARK_PREFIX")
 eval "$BUILD_VALUES"
-if [[ ${EVALUATION_PREPARE:-0} != 1 ]]; then
+if [[ ${INFERENCE_PREPARE:-0} != 1 ]]; then
   ./build/plan_info step tests/benchmark_schedule/d24_adamw_step_i64.bin 1
 fi
 defines=(
@@ -18,7 +18,7 @@ defines=(
   "-DFUSE_KLOOP_STEPS=$FUSE_KLOOP_STEPS"
 )
 if [[ ${FUSE_PROFILE:-0} == 1 ]]; then defines+=(-DFUSE_PROFILE); fi
-if [[ ${EVALUATION_PREPARE:-0} == 1 ]]; then
+if [[ ${INFERENCE_PREPARE:-0} == 1 ]]; then
   defines+=(
     "-DADAMW_X0_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_d24_frontier_backward_x0_f32.bin\""
     "-DADAMW_TRANSITION_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_d24_frontier_backward_all_transition_scalars_f32.bin\""

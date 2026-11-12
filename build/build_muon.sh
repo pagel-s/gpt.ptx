@@ -10,7 +10,7 @@ done
 [[ ${FUSE_KLOOP_STEPS:-} =~ ^[1-9][0-9]*$ && ${#FUSE_KLOOP_STEPS} -le 9 ]] || { echo 'expected positive FUSE_KLOOP_STEPS' >&2; exit 2; }
 BUILD_VALUES=$(bash tools/build_info.sh muon "$BENCHMARK_PREFIX")
 eval "$BUILD_VALUES"
-if [[ ${EVALUATION_PREPARE:-0} != 1 ]]; then
+if [[ ${INFERENCE_PREPARE:-0} != 1 ]]; then
   ./build/plan_info step tests/benchmark_schedule/d24_muon_step_i64.bin 1
 fi
 source=tests/benchmark_schedule/${BENCHMARK_PREFIX}_frontier_parameter_source_f32.bin
