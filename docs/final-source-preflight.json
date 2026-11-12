@@ -1,0 +1,225 @@
+{
+  "source_revision": "85574f78cbe63773aeb2b22b1acaf97c2610d2f0",
+  "production_source_identical_to": "00b27b4c177dae1785956f1f9df8cb537ac6acee",
+  "cpu_tests_returncode": 0,
+  "log": "/var/tmp/bmc-final-source-preflight/cpu-tests.log",
+  "historical_selector": {
+    "purpose": "Historical-data preflight only. Planned final geometries contain no invented timing measurements.",
+    "source_revision": "85574f78cbe63773aeb2b22b1acaf97c2610d2f0",
+    "summary": {
+      "core": {
+        "selection": "earliest_complete_single_milestone",
+        "records": 15,
+        "missing_geometries": [],
+        "missing_modes": [],
+        "revisions": [
+          "f81e78d9b91f2de9e757b82ff3ff47e8abb45edf"
+        ]
+      },
+      "sequence": {
+        "selection": "earliest_complete_single_milestone",
+        "records": 21,
+        "missing_geometries": [],
+        "missing_modes": [],
+        "revisions": [
+          "2a41b13044566ebf40deb1e6fc0012c0f2c6955c"
+        ]
+      },
+      "batch": {
+        "selection": "earliest_complete_single_milestone",
+        "records": 36,
+        "missing_geometries": [],
+        "missing_modes": [],
+        "revisions": [
+          "7eb16b2f1965e0c465800dcf8e2a04e90569799b"
+        ]
+      },
+      "width512": {
+        "selection": "earliest_partial_points",
+        "records": 6,
+        "missing_geometries": [
+          [
+            4,
+            512,
+            1024,
+            1,
+            1
+          ],
+          [
+            4,
+            512,
+            1024,
+            2,
+            1
+          ],
+          [
+            4,
+            512,
+            1024,
+            4,
+            1
+          ],
+          [
+            16,
+            512,
+            512,
+            1,
+            1
+          ],
+          [
+            16,
+            512,
+            512,
+            2,
+            1
+          ],
+          [
+            16,
+            512,
+            512,
+            4,
+            1
+          ]
+        ],
+        "missing_modes": [
+          {
+            "geometry": [
+              4,
+              512,
+              1024,
+              1,
+              1
+            ],
+            "mode": "compiled"
+          },
+          {
+            "geometry": [
+              4,
+              512,
+              1024,
+              1,
+              1
+            ],
+            "mode": "native"
+          },
+          {
+            "geometry": [
+              4,
+              512,
+              1024,
+              2,
+              1
+            ],
+            "mode": "compiled"
+          },
+          {
+            "geometry": [
+              4,
+              512,
+              1024,
+              2,
+              1
+            ],
+            "mode": "native"
+          },
+          {
+            "geometry": [
+              4,
+              512,
+              1024,
+              4,
+              1
+            ],
+            "mode": "compiled"
+          },
+          {
+            "geometry": [
+              4,
+              512,
+              1024,
+              4,
+              1
+            ],
+            "mode": "native"
+          },
+          {
+            "geometry": [
+              16,
+              512,
+              512,
+              1,
+              1
+            ],
+            "mode": "compiled"
+          },
+          {
+            "geometry": [
+              16,
+              512,
+              512,
+              1,
+              1
+            ],
+            "mode": "native"
+          },
+          {
+            "geometry": [
+              16,
+              512,
+              512,
+              2,
+              1
+            ],
+            "mode": "compiled"
+          },
+          {
+            "geometry": [
+              16,
+              512,
+              512,
+              2,
+              1
+            ],
+            "mode": "native"
+          },
+          {
+            "geometry": [
+              16,
+              512,
+              512,
+              4,
+              1
+            ],
+            "mode": "compiled"
+          },
+          {
+            "geometry": [
+              16,
+              512,
+              512,
+              4,
+              1
+            ],
+            "mode": "native"
+          }
+        ],
+        "revisions": [
+          "3285b9052d0db86f0a3de656f44e80b7b9435277",
+          "7eb16b2f1965e0c465800dcf8e2a04e90569799b"
+        ]
+      },
+      "gpt2": {
+        "selection": "earliest_complete_single_milestone",
+        "records": 12,
+        "missing_geometries": [],
+        "missing_modes": [],
+        "revisions": [
+          "31ce39503eda365e966663c1ab64160dbd832a1c"
+        ]
+      }
+    }
+  },
+  "packaged_validation": "/tmp/baremetalchat/docs/cached-fc-validation.json",
+  "cpu_tests_log": "..........built build/manifest\n........................\n----------------------------------------------------------------------\nRan 34 tests in 2.407s\n\nOK\n",
+  "source_scope": "Production assembly/PTX/INC/Bash files match accepted C5 source exactly. This documentation commit changes no production file."
+}

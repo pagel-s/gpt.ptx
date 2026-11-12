@@ -76,3 +76,20 @@ against a nonblocking stream; the unchanged production source passes after
 an explicit initialization barrier. Both the failed run and corrected harness
 results are preserved. Broader final-source checks and matched PyTorch
 measurements remain pending.
+
+Source `85574f7` also produces the cached FC preactivation and ReLU-squared
+activation together in the existing large-tile projection kernel. Its ordinary
+and compensated entries retain their original dot loops. The measured 4/512
+and 16/512 targets change from 59.32 to 58.80 ms and 108.51 to 108.17 ms;
+other tested configurations are effectively flat or mixed.
+
+[FC activation validation](cached-fc-validation.json) preserves 48 component
+cases and nine exact-state 41-update pairs. Five independent training controls
+pass. One default-model F32 parameter comparison fails identically on the
+unchanged control, with all four native images matching the candidate.
+
+The original short-run timing shows a 2.52% slowdown. A predeclared follow-up
+moves state compression until after both timing loops: the identical-source
+control differs by 0.11%, and the candidate comparison by −0.23%. The original
+slowdown remains recorded; these checks establish no causal explanation for it.
+All source, sample and failure records remain available.
