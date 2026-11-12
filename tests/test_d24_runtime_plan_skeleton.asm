@@ -1350,14 +1350,21 @@ extern print_uint
 %define ACTIVATION_CACHE_BASE_LAYER_BYTES ((10 * RMS_PROBE_BYTES + ACTIVATION_CACHE_PROBS_BYTES + 15) & ~15)
 %define ACTIVATION_CACHE_LAYER_BYTES ACTIVATION_CACHE_BASE_LAYER_BYTES
 ; Retain the forward attention output when its extension fits the same
-; budget. Add LN1, residual V and pre/post-rotary Q/K only when all seven
-; slices fit; otherwise retain the smaller cache and recomputation policy.
+; budget. Prefer all seven attention slices. If only six fit, retain V and
+; pre/post-rotary Q/K, and reconstruct LN1 from the saved hidden row. This
+; avoids repeating five matrix products without increasing the memory cap.
 %if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_ATTENTION_CACHE 1
 %define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES)
 %if ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_QKV_CACHE 1
+%define ACTIVATION_CACHE_QKV_LN1_BYTES RMS_PROBE_BYTES
 %define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + 7 * RMS_PROBE_BYTES)
+%elif ((ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES) * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
+%define FUSE_RACE_QKV_CACHE 1
+%define FUSE_RACE_QKV_RECOMPUTE_LN1 1
+%define ACTIVATION_CACHE_QKV_LN1_BYTES 0
+%define ACTIVATION_CACHE_LAYER_BYTES (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES)
 %endif
 %endif
 %if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
@@ -14400,12 +14407,16 @@ generation_reforward:
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, frontier_k_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_V_PARAM_SLOT, FORWARD_PLAN_V_OUTPUT_ROW, FORWARD_PLAN_V_OUTPUT_SLOT, ACT_V_KIND, attention_v_weight_seed_in, 2, frontier_v_output_file
 %ifdef FUSE_RACE_QKV_CACHE
+%ifdef FUSE_RACE_QKV_RECOMPUTE_LN1
+    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT4, 0
+%else
     COPY_CACHED_ACTIVATION_SLICES 0, 3, d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES)
+%endif
 %endif
     RUN_FORWARD_ROTARY FORWARD_PLAN_Q_OUTPUT_SLOT, 0, frontier_q_rotary_output_file
     RUN_FORWARD_ROTARY FORWARD_PLAN_K_OUTPUT_SLOT, 1, frontier_k_rotary_output_file
 %ifdef FUSE_RACE_QKV_CACHE
-    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 6 * RMS_PROBE_BYTES), BW_ACT4, 0
+    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES), BW_ACT4, 0
 %endif
     RUN_FORWARD_SCORE frontier_scores_output_file
     RUN_FORWARD_KV_PRESERVE_Q
@@ -14536,7 +14547,7 @@ generation_reforward:
 %endif
     RUN_FORWARD_ATTENTION_VALUE frontier_probs_output_file, frontier_attention_value_output_file
 %ifdef FUSE_RACE_QKV_CACHE
-    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, BW_ACT4, 0
+    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES), BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, BW_ACT4, 0
 %elifdef FUSE_RACE_ATTENTION_CACHE
     SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
 %endif
@@ -15849,8 +15860,10 @@ run_backward_block:
     add rax, ACTIVATION_CACHE_BASE_LAYER_BYTES
     mov [backward_attention_output_ptr], rax
     add rax, RMS_PROBE_BYTES
+%ifndef FUSE_RACE_QKV_RECOMPUTE_LN1
     mov [backward_attention_ln1_ptr], rax
     add rax, RMS_PROBE_BYTES
+%endif
     mov [backward_attention_value_ptr], rax
     add rax, RMS_PROBE_BYTES
     mov [backward_attention_q_projection_ptr], rax
@@ -16498,7 +16511,13 @@ run_backward_block:
 %ifdef FUSE_RACE_QKV_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .backward_value_inputs_uncached
-    ; LN1, residual V and attention output remain read-only cached views.
+%ifdef FUSE_RACE_QKV_RECOMPUTE_LN1
+    ; The compact cache retains the expensive projections and reconstructs
+    ; only LN1 into its ordinary scratch view before any backward reader.
+    jmp .backward_value_inputs_uncached
+.backward_value_inputs_cached:
+%endif
+    ; Residual V and attention output remain read-only cached views.
     ; Keep parameter aliases live for the later projection/gate derivatives.
     RELOAD_BACKWARD_PARAMETER_BIND 2, 2
     mov r13, [backward_forward_plan_offset]
@@ -16540,6 +16559,10 @@ run_backward_block:
     add rsp, 40
     call cuda_ctx_synchronize
 
+%ifdef FUSE_RACE_QKV_RECOMPUTE_LN1
+    cmp qword [d_forward_activation_cache], 0
+    jne .backward_value_inputs_cached
+%endif
     ; Reload V and, when enabled for this row, the value-gate parameters.
     RELOAD_BACKWARD_PARAMETER_BIND 2, 2
 
