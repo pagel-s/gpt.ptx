@@ -181,6 +181,7 @@ fi
 
 {
   echo "format=baremetalchat_train_v1"
+  echo "optimizer_resume=1"
   echo "profile=$BENCHMARK_PREFIX"
   echo "binary=$output"
   echo "steps=$steps"

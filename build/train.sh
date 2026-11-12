@@ -52,6 +52,9 @@ field() {
 positive_integer() { [[ $1 =~ ^[1-9][0-9]*$ && ${#1} -le 18 ]]; }
 nonnegative_integer() { [[ $1 =~ ^[0-9]+$ && ${#1} -le 18 ]]; }
 [[ $(field format) == baremetalchat_train_v1 && $(field profile) == "$profile" ]] || die "model metadata does not match $profile"
+if [[ $D24_TRAIN_RESUME == 1 && $(field optimizer_resume || true) != 1 ]]; then
+  die "prepared model does not support --resume; rebuild it with: bash build/build_train.sh $profile STEPS"
+fi
 vocab=$(field vocab_size)
 rows=$(field actual_context_rows)
 tokens=$(field actual_tokens_per_step)
