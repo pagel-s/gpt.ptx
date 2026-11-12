@@ -205,7 +205,7 @@ mv -f -- "$temporary/generation.bin" "$generation"
 
 record=${schedule}_generated_tokens_i64.bin
 rm -f -- "$record"
-if ! "./$binary" >"$temporary/runtime.log" 2>&1; then
+if ! D24_TRAIN_RESUME=0 "./$binary" >"$temporary/runtime.log" 2>&1; then
   cat "$temporary/runtime.log" >&2
   echo "generation failed" >&2
   exit 1

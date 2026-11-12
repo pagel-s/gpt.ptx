@@ -206,16 +206,63 @@ saved cursor.
 ## State and recovery
 
 All steps in one invocation share parameters, AdamW moments and Muon state.
-Each new invocation starts fresh optimizer moments and restarts its schedule.
-It loads the currently selected weights: preparation selects initial weights,
-and promotion selects the saved snapshot. The saved cursor tracks data position;
-named promotions preserve inference weights. Cross-process optimizer-state
-recovery and periodic recovery checkpoints remain future work.
+Each completed training invocation also publishes a profile-specific
+`PROFILE_training_state.bin` bundle. It contains the complete optimizer images,
+completed update count and next data position. Assembly validates SHA-256 hashes
+of the bundle, model plans, optimizer schedule and corpus before resuming.
+
+Use `--resume` to continue that bundle in a fresh process. Rebuild with the same
+model, context, device batch and accumulation to change the number of additional
+updates in the next invocation:
+
+```bash
+# First 1,000 updates.
+MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 DEVICE_BATCH_SIZE=4 \
+  bash build/build_train.sh custom 1000
+D24_DATALOADER_RESET=1 bash build/train.sh custom data/train_i32.bin
+
+# Another 1,000 updates, retaining the complete optimizer and data state.
+MODEL_DEPTH=8 MODEL_DIM=256 CONTEXT_ROWS=128 DEVICE_BATCH_SIZE=4 \
+  bash build/build_train.sh custom 1000
+bash build/train.sh custom --resume
+bash build/promote.sh custom after_2000 2000
+```
+
+The resumed invocation advances the existing schedule. The total completed
+updates must fit its prepared horizon. Keep shard paths, shard bytes and model
+configuration unchanged. Promotion and generation can run between training
+invocations; the training bundle determines the resumed state.
+
+An invocation without `--resume` starts fresh moments and a fresh schedule from
+the selected inference weights. Building selects initial weights, and promotion
+selects a saved snapshot. `D24_DATALOADER_RESET=1` explicitly resets the data
+position for a fresh run. Named promotions preserve inference weights.
+
+The training bundle is written to a temporary file, synchronized, renamed and
+published before the completion receipt. A failed publication preserves the
+previous complete bundle. Recovery occurs at successful invocation boundaries;
+choose the compiled step count to set the checkpoint interval.
 
 The cursor is atomically published after both final optimizer checkpoints close.
 Promotion requires a matching completion receipt and model-specific file extents.
-After a failed run, keep its output isolated and rebuild for a fresh attempt;
-checkpoint file writes can be partial.
+After a failed invocation, resume the last complete training bundle. A successful
+invocation refreshes the shared checkpoint images and completion receipt.
+
+## Evaluate held-out text
+
+Keep validation and test text separate from the training corpus, then encode
+and score it:
+
+```bash
+./build/byte_tokens encode data/validation.txt data/validation_i32.bin
+bash build/evaluate.sh custom data/validation_i32.bin after_2000
+```
+
+The assembly/PTX forward runtime scores every next-byte target once, including
+the final partial context window, and prints cross entropy in nats and bits per
+byte. Evaluation uses a private single-sequence companion and preserves the
+training state. The [evaluation guide](evaluation.md) describes window semantics
+and the result format.
 
 Keep the prepared executable, model plans and snapshot files together for
 inference. A portable model package remains future work. The recorded checks

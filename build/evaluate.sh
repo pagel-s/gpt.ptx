@@ -98,7 +98,7 @@ cp -- "$snapshot" "$temporary/runtime.bin"
   dd of="$temporary/runtime.bin" bs=1 seek=2064 conv=notrunc status=none
 mv -f -- "$temporary/runtime.bin" "${schedule}_runtime_manifest.bin"
 record=$temporary/result.bin
-if ! "./$binary" --evaluate "$tokens" "$record" >"$temporary/runtime.log" 2>&1; then
+if ! D24_TRAIN_RESUME=0 "./$binary" --evaluate "$tokens" "$record" >"$temporary/runtime.log" 2>&1; then
   cat "$temporary/runtime.log" >&2
   die "evaluation failed"
 fi
