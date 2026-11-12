@@ -1,109 +1,120 @@
-# Training performance
+# Benchmark methods
 
-The scaling comparison measures the same byte-transformer family with assembly/PTX,
-PyTorch eager and `torch.compile`. Model depth and width increase together while
-context stays at 128 bytes and batch size stays at one.
+The benchmarks compare complete training updates for the same byte-transformer
+family in assembly/PTX, PyTorch eager and compiled PyTorch. Each retained record
+identifies its source, model dimensions, sequence length, actual physical batch,
+accumulation, optimizer schedule and numerical check.
 
-![Training performance by model size](training-performance.svg)
+The core comparison uses five model sizes with context 128, physical batch one
+and accumulation one. Separate sweeps vary sequence length, physical batch and
+GPT2-scale geometry. [Current results](scaling.md) and [GPT2-scale results](gpt2-scale.md)
+link their complete samples. The [original baseline](training-baseline.svg)
+restyles the fifteen recorded model/mode measurements in the preserved
+[baseline SVG](training-performance.svg), [JSON](training-performance.json) and
+[CSV](training-performance.csv). Baseline measurements keep their recorded source
+identity and are not substituted for current measurements.
 
-The [raw measurements](training-performance.json) contain every timed sample,
-per-run groups, validation errors and software versions. The
-[CSV summary](training-performance.csv) provides one row per implementation and
-configuration.
-
-New and updated figures label each metric with **↓ Lower is better** or
-**↑ Higher is better**. Historical figures retain their original presentation.
-
-Measured on 2026-11-11 at source revision `f81e78d`. Compiled PyTorch is 2.1–6.9× faster in this sweep.
-
-| Layers × width | Parameters | Assembly/PTX ms/step | PyTorch eager | PyTorch compiled |
-|---|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 10.87 | 12.17 | 5.16 |
-| 6 × 192 | 2.90M | 22.79 | 20.50 | 8.10 |
-| 8 × 256 | 6.68M | 46.16 | 25.79 | 10.86 |
-| 12 × 384 | 22.02M | 136.53 | 36.81 | 22.31 |
-| 16 × 512 | 51.64M | 335.85 | 69.83 | 48.62 |
-
-All entries are median milliseconds per complete training step. The gap
-increases with model size. These results identify performance work in the
-current implementation; they describe this model family and configuration.
-
+Refreshed metric panels use **↓ Lower is better** for update time and
+**↑ Higher is better** for throughput. Initial/final overlays match actual
+physical geometry; missing baseline points are not fabricated.
 
 ## Conditions
 
-- NVIDIA GeForce RTX 4080, 16 GB; driver 595.99.02.
-- Intel Core i9-13900K, Linux x86-64.
-- PyTorch 2.11.0+cu128; NumPy 2.5.4; Matplotlib 3.11.2.
+- NVIDIA GeForce RTX 4080, 16 GB; Intel Core i9-13900K; Linux x86-64.
 - F32 model, gradients, optimizer state and arithmetic; TF32 disabled.
-- Dense AdamW and the repository's five-polynomial Muon update, including its
+- Dense AdamW and the repository's five-polynomial Muon update, including
   factored second moments and cautious weight decay.
-- Identical prepared initial weights, token windows and optimizer schedules.
-- A repeated 128-byte input sequence fixes the workload across iterations.
-- Three repetitions per implementation and size. Each repetition starts from
-  the same weights and zero optimizer state, warms up for ten steps, then
-  measures thirty complete training steps.
+- Matching prepared initial weights, token windows and optimizer schedules.
+- Three repetitions per mode and geometry, each starting from the same weights
+  and zero optimizer state, with ten warmup and thirty measured updates.
+- An exclusive resource lock, CPUs 0–15 and one CPU/compiler thread; native and
+  reference processes run sequentially.
 
-The PyTorch reference implements this model and its optimizer rules using tensor
-operations. The compiled curve applies default `torch.compile(fullgraph=True)`
-to the model and optimizer update. Compilation occurs during warmup; successful
-full-graph execution is required.
+Raw reports identify exact software versions, source files and helper hashes.
+Core/GPT2 measurements use a repeated byte corpus of the selected context
+length. Physical-batch and sequence sweeps use the recorded fixed-seed corpus
+and dataloader windows. Language-quality runs use their separately documented
+real-text splits and full training horizon.
+
+The compiled reference applies `torch.compile(fullgraph=True)` to the model
+and optimizer update. Compilation occurs before measured samples. Physical
+batch `Bdev` counts independent sequences processed together; accumulation `A`
+counts device batches per optimizer update. Tokens per update are
+`sequence_length × Bdev × A`. Current physical-batch comparisons use `A=1` and
+preserve each sequence's causal boundary and position indices.
 
 ## Timing boundaries
 
 Each sample covers a completed forward pass, mean cross-entropy, backward pass,
-gradient handling and both optimizer updates. CPU wall-clock timers bracket CUDA
-completion, following PyTorch's [CUDA timing guidance](https://docs.pytorch.org/docs/stable/notes/cuda.html#asynchronous-execution).
+gradient handling and both optimizer updates. CPU wall-clock timers account for
+CUDA completion, following [PyTorch's CUDA timing guidance](https://docs.pytorch.org/docs/stable/notes/cuda.html#asynchronous-execution).
 
-Data preparation, asset generation, assembly/linking, GPU uploads during setup,
-CUDA context/JIT initialization, PyTorch compilation, warmup and final checkpoint
-writes occur outside the samples. Assembly timing also excludes the timing log
-write and console loss reporting.
+Data preparation, asset generation, assembly/linking, setup uploads, CUDA/JIT
+initialization, PyTorch compilation, warmup and final checkpoint writes occur
+outside the samples. Native timing also excludes timing-log writes and console
+loss reporting. Native per-step window reads, schedule handling and host/device
+handoffs remain inside timing; PyTorch has prepared input, target and schedule
+views resident on the GPU before timing.
 
-The assembly implementation retains its ordinary per-step window reads, schedule
-reads and host/device handoffs. PyTorch has input windows and schedule tensors
-resident on the GPU before timing. These are measurements of the current training
-implementations. The plot shows parameter scaling for this F32, batch-one family;
-other precisions, batches and contexts need their own measurements.
-
-Assembly timing uses a dedicated `BENCHMARK=1` build with a unique `STEP_NS`
-marker. A build of `warmup + samples + 1` steps times middle steps; the first
-`warmup - 1` markers are discarded. The measured steps therefore align with
-PyTorch's steps 11 through 40. Medians use all ninety samples; shading shows the
-interquartile range.
+The native `BENCHMARK=1` build emits `STEP_NS` markers. A build of
+`warmup + samples + 1` updates measures the middle updates and discards the
+first `warmup - 1` markers, aligning measured work with PyTorch updates 11–40.
+Medians use all ninety samples. The sample arrays support inspection of timing
+variation; rounded chart values are not additional measurements.
 
 ## Numerical checks
 
-For every geometry, a fresh one-step assembly run supplies the comparison
-checkpoint. Both eager and compiled PyTorch must reproduce initial loss and
-every dense gradient tensor. Optimizer checks then feed identical recovered
-gradients into each implementation and compare parameters, first moments and
-second moments. This separates optimizer arithmetic from small gradient-rounding
-differences. The raw records include the maximum errors and validation mode.
+For every timed geometry, a fresh one-update native run supplies a checkpoint.
+Each reference mode must pass the initial loss and full-gradient checks. The
+optimizer check then consumes recovered native gradients and compares
+parameters, first moments and second moments. This isolates optimizer arithmetic
+from independent gradient rounding.
+
+Separate full trajectories use the reference's own gradients and optimizer
+state on every update from identical initialization. Final strict outcomes:
+40 of 46 final-source independent F32 trajectory checks pass under the original tolerances. 6 retain strict numerical discrepancies. Their complete tensor reports remain
+separate from benchmark optimizer-isolation checks, exact-prior local checks
+and F64 diagnostics in [final validation](final-four-validation.json).
+
+Tolerances are `rtol=0.005, atol=4e-7` for gradients,
+`rtol=0.005, atol=3e-6` for parameters and moments, and `atol=2e-5` for mean loss.
+Failed completed trajectories retain those outcomes. Compiler or storage
+interruptions are execution failures. A mode whose benchmark gate fails has no
+published timing or speed ratio.
 
 ## Reproduce
 
-Prepare a separate benchmark environment with Python 3.12:
+Use a clean checkout of the source recorded by the result being reproduced.
+Prepare a separate Python 3.12 validation environment:
 
 ```bash
 python3.12 -m venv /tmp/baremetalchat-bench
 /tmp/baremetalchat-bench/bin/python -m pip install numpy==2.5.4 matplotlib==3.11.2
 /tmp/baremetalchat-bench/bin/python -m pip install torch==2.11.0 \
   --index-url https://download.pytorch.org/whl/cu128
-
-BENCHMARK_PYTHON=/tmp/baremetalchat-bench/bin/python \
-  bash build/benchmark.sh
 ```
 
-The command creates an isolated source copy and retains logs, validation results,
-raw samples, CSV and SVG/PNG plots in a timestamped output directory. Commit
-tracked source changes first so the recorded revision identifies the source.
-
-Choose a shorter sweep or different measurement counts through environment
-variables:
+Run the normal batch-one model-size sweep:
 
 ```bash
-BENCHMARK_PYTHON=/tmp/baremetalchat-bench/bin/python \
-BENCHMARK_SIZES='4:128 8:256' BENCHMARK_CONTEXT=128 \
-BENCHMARK_WARMUP=10 BENCHMARK_STEPS=30 BENCHMARK_REPEATS=3 \
+flock -x /tmp/bmc-opt-gpu.lock taskset -c 0-15 env \
+  BENCHMARK_PYTHON=/tmp/baremetalchat-bench/bin/python \
+  OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+  TORCHINDUCTOR_COMPILE_THREADS=1 \
+  DEVICE_BATCH_SIZE=1 D24_GRAD_ACCUM_STEPS=1 \
+  BENCHMARK_CONTEXT=128 BENCHMARK_WARMUP=10 \
+  BENCHMARK_STEPS=30 BENCHMARK_REPEATS=3 BENCHMARK_COMPILE=1 \
   bash build/benchmark.sh
 ```
+
+`BENCHMARK_SIZES='4:128 8:256'` selects a shorter sweep. Change
+`BENCHMARK_CONTEXT` to measure a different context. The command makes an isolated
+source copy and retains logs, validation results, raw samples, CSV and figures.
+Run it from the baseline's recorded revision to reproduce the baseline workload;
+a newer checkout measures that checkout.
+
+The `reproduction_helpers` field in [final validation](final-four-validation.json)
+embeds the exact external physical-batch comparator, independent trajectory
+oracle, language-quality helpers and renderer. Their arguments and lock ownership
+are recorded with the results. These validation tools are separate from the
+native training/inference execution stack.
