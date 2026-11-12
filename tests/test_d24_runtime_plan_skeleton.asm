@@ -1608,6 +1608,13 @@ section .data
 %else
     matmul_transb_async64_reg8x8_kernel_name db "matmul_transb_async64_reg8x8_f32", 0
 %endif
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_async64_reg8x8_relu_kernel_name db "matmul_transb_async64_reg8x8_relu_f32_compensated", 0
+%else
+    matmul_transb_async64_reg8x8_relu_kernel_name db "matmul_transb_async64_reg8x8_relu_f32", 0
+%endif
+%endif
 %ifdef FUSE_RACE_WIDE_STABLE_DENSE
     matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32_compensated", 0
 %else
@@ -2478,6 +2485,8 @@ section .bss
     forward_mlp_ln2_ptr resq 1
     forward_mlp_preactivation_ptr resq 1
     forward_mlp_activated_ptr resq 1
+    forward_mlp_activation_fused resq 1
+    cu_func_matmul_transb_async64_reg8x8_relu resq 1
 %endif
     d_transition_resid resq 1
     d_transition_x0 resq 1
@@ -6225,6 +6234,7 @@ extern adamw_packed_parameter_offset
     mov r13, [forward_loop_index]
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     PREPARE_FORWARD_ACTIVATION_VIEWS 1
+    mov qword [forward_mlp_activation_fused], 0
 %endif
 %ifndef FUSE_RACE
     mov r12, [forward_loop_index]
@@ -6435,6 +6445,25 @@ extern adamw_packed_parameter_offset
 %%fc_f32_launch:
 %endif
     SETUP_MATMUL_TRANSB_F32
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    ; Preserve the existing large-tile and numerical-policy selection. Only
+    ; live training cache views receive both preactivation and activation.
+    cmp qword [forward_activation_snapshot_active], 0
+    je %%fc_activation_ready
+    cmp qword [d_forward_activation_cache], 0
+    je %%fc_activation_ready
+    cmp byte [gen_active], 0
+    jne %%fc_activation_ready
+    cmp byte [val_active], 0
+    jne %%fc_activation_ready
+    cmp rdi, [cu_func_matmul_transb_async64_reg8x8]
+    jne %%fc_activation_ready
+    lea rax, [forward_mlp_activated_ptr]
+    mov [kernel_args + 6 * 8], rax
+    mov rdi, [cu_func_matmul_transb_async64_reg8x8_relu]
+    mov qword [forward_mlp_activation_fused], 1
+%%fc_activation_ready:
+%endif
     push 0
     lea rax, [kernel_args]
     push rax
@@ -6470,6 +6499,10 @@ extern adamw_packed_parameter_offset
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    cmp qword [forward_mlp_activation_fused], 0
+    jne %%fc_activation_done
+%endif
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
 %ifdef FUSE_RACE_ACTIVATION_CACHE
@@ -6508,6 +6541,9 @@ extern adamw_packed_parameter_offset
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+%%fc_activation_done:
+%endif
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
 %ifndef FUSE_RACE
 %ifndef D24_BF16_ACT
@@ -8192,6 +8228,12 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_async64_reg8x8_kernel_name]
     call cuda_module_get_function
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    lea rdi, [cu_func_matmul_transb_async64_reg8x8_relu]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_async64_reg8x8_relu_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_matmul_transb_tiled128]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_tiled128_kernel_name]
