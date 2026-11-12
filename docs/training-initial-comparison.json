@@ -30764,6 +30764,53 @@
         "matched_cells": 12,
         "total_cells": 12
       }
+    },
+    "headline": {
+      "asset": "training-baseline.svg",
+      "baseline_measurements": 15,
+      "optimized_measurements": 5,
+      "series": [
+        {
+          "label": "Initial Assembly/PTX",
+          "source": "docs/training-performance.json",
+          "mode": "assembly"
+        },
+        {
+          "label": "Optimized Assembly/PTX",
+          "source": "docs/training-comparison.json",
+          "mode": "assembly"
+        },
+        {
+          "label": "PyTorch compiled",
+          "source": "docs/training-performance.json",
+          "mode": "torch_compile"
+        },
+        {
+          "label": "PyTorch eager",
+          "source": "docs/training-performance.json",
+          "mode": "torch_eager"
+        }
+      ],
+      "sources": {
+        "training-performance.json": {
+          "path": "docs/training-performance.json",
+          "sha256": "b730fa3355ba06157b510a9786f641398cd208bd505379ab2cc9d7a76d58cebb"
+        },
+        "training-comparison.json": {
+          "path": "docs/training-comparison.json",
+          "sha256": "cc1220c798118993e9fd09d1a53b62490bb5c91c20d0ab158cbc3b3027d5f61b"
+        }
+      },
+      "geometry": {
+        "context": 128,
+        "physical_batch": 1,
+        "accumulation": 1
+      },
+      "generator": {
+        "sha256": "85b888b03fe758b0db5c085bdfe1428594bc0413d28c45f92725cc66bd09be7c",
+        "source": "\"\"\"Render the headline from the immutable baseline and published optimized data.\"\"\"\nimport fcntl,hashlib,json,math,os,statistics,tempfile\nfrom pathlib import Path\nimport sys\nroot=Path(sys.argv[1]).resolve()\nos.sched_setaffinity(0,set(range(16)))\nfor k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','TORCHINDUCTOR_COMPILE_THREADS'):os.environ[k]='1'\nwith open('/tmp/bmc-opt-gpu.lock','a') as lock:\n fcntl.flock(lock,fcntl.LOCK_EX)\n out=Path(tempfile.mkdtemp(prefix='bmc-headline-',dir='/var/tmp'))\n os.environ['MPLCONFIGDIR']=str(out/'matplotlib-cache')\n import matplotlib\n matplotlib.use('Agg')\n import matplotlib.pyplot as plt\n plt.rcParams.update({'font.family':'DejaVu Sans','font.size':9,'svg.fonttype':'none','axes.spines.top':False,'axes.spines.right':False})\n paths=[root/'docs/training-performance.json',root/'docs/training-comparison.json']\n documents=[json.loads(p.read_text()) for p in paths]\n sizes={(4,128),(6,192),(8,256),(12,384),(16,512)}\n original=documents[0]['measurements']\n optimized=[r for r in documents[1]['measurements'] if r['mode']=='assembly' and (r['depth'],r['width']) in sizes and r['context']==128]\n assert len(original)==15 and len(optimized)==5\n series=[('Initial Assembly/PTX',[r for r in original if r['mode']=='assembly'],'#969da7','--'),\n         ('Optimized Assembly/PTX',optimized,'#168365','-'),\n         ('PyTorch compiled',[r for r in original if r['mode']=='torch_compile'],'#cc762b','-'),\n         ('PyTorch eager',[r for r in original if r['mode']=='torch_eager'],'#697484','-')]\n reference={}\n for label,rows,color,line in series:\n  assert len(rows)==5 and {(r['depth'],r['width']) for r in rows}==sizes\n  for r in rows:\n   assert r['context']==128 and r['batch_size']==1 and r['precision']=='float32' and r['tf32'] is False\n   assert r['warmup_steps']==10 and r['repeats']==3 and len(r['step_ms'])==90\n   assert len(r['step_ms_by_repeat'])==3 and all(len(x)==30 for x in r['step_ms_by_repeat'])\n   assert sum(r['step_ms_by_repeat'],[])==r['step_ms']\n   assert math.isclose(statistics.median(r['step_ms']),r['median_step_ms'],rel_tol=1e-12)\n   assert math.isclose(128000/r['median_step_ms'],r['tokens_per_second'],rel_tol=1e-12)\n   key=(r['depth'],r['width']);p=reference.setdefault(key,r['parameters']);assert p==r['parameters']\n fig,axes=plt.subplots(1,2,figsize=(8.6,3.05),layout='constrained')\n for ax,metric,divisor,ylabel,direction in zip(axes,('median_step_ms','tokens_per_second'),(1,1000),('Update time (ms)','Thousands of tokens/s'),('\u2193 Lower is better','\u2191 Higher is better')):\n  for label,rows,color,line in series:\n   rows=sorted(rows,key=lambda r:r['parameters']);x=[r['parameters']/1e6 for r in rows]\n   ax.plot(x,[r[metric]/divisor for r in rows],marker='o',ls=line,lw=1.8,ms=4,color=color,label=label,zorder=4 if label.startswith('Optimized') else 2)\n   q=[statistics.quantiles(r['step_ms'],n=4,method='inclusive') for r in rows]\n   low=[a[0] if metric=='median_step_ms' else 128000/a[2]/divisor for a in q]\n   high=[a[2] if metric=='median_step_ms' else 128000/a[0]/divisor for a in q]\n   ax.fill_between(x,low,high,color=color,alpha=.08,linewidth=0,zorder=1)\n  ax.set_xscale('log');ax.set_yscale('log');ax.set_xlabel('Parameters (millions)');ax.set_ylabel(ylabel+'\\n'+direction);ax.grid(alpha=.16)\n axes[0].legend(frameon=False,fontsize=8)\n svg=out/'training-baseline.svg';fig.savefig(svg,metadata={'Date':None},facecolor='white',bbox_inches='tight')\n svg.write_text('\\n'.join(line.rstrip() for line in svg.read_text().splitlines())+'\\n')\n fig.savefig(out/'training-baseline.png',dpi=170,facecolor='white',bbox_inches='tight');plt.close(fig)\n sources={p.name:dict(path='docs/'+p.name,sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in paths}\n source=Path(__file__).read_text()\n metadata=dict(asset='training-baseline.svg',baseline_measurements=15,optimized_measurements=5,\n   series=[dict(label=label,source='docs/training-comparison.json' if label.startswith('Optimized') else 'docs/training-performance.json',mode='assembly' if 'Assembly/PTX' in label else ('torch_compile' if label=='PyTorch compiled' else 'torch_eager')) for label,rows,color,line in series],\n   sources=sources,geometry=dict(context=128,physical_batch=1,accumulation=1),\n   generator=dict(sha256=hashlib.sha256(source.encode()).hexdigest(),source=source),\n   scope='All original Assembly/PTX and PyTorch baseline curves plus the optimized Assembly/PTX curve at matching model sizes; existing published measurements.')\n (out/'headline-metadata.json').write_text(json.dumps(metadata,indent=2)+'\\n')\n print(json.dumps({'output_directory':str(out),'baseline_measurements':15,'optimized_measurements':5}),flush=True)\n"
+      },
+      "scope": "All original Assembly/PTX and PyTorch baseline curves plus the optimized Assembly/PTX curve at matching model sizes; existing published measurements."
     }
   }
 }

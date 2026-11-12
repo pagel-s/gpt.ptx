@@ -16,9 +16,10 @@ records the selected rows, coverage and provenance.
 
 ## Baseline and model size
 
-![Original parameter baseline](training-baseline.svg)
+![Baseline and optimized parameter scale](training-baseline.svg)
 
-The baseline contains the original five model sizes in all three modes. Its
+The figure contains all five original model sizes in Assembly/PTX, PyTorch eager
+and PyTorch compiled, plus the optimized Assembly/PTX curve. Its
 [original SVG](training-performance.svg), [JSON](training-performance.json) and
 [CSV](training-performance.csv) are preserved. [Benchmark methods](benchmark.md)
 define the workload and timing boundaries.

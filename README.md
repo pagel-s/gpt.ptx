@@ -8,14 +8,15 @@ the [workflow](docs/workflow.md) covers configuration and data.
 
 ## Training scale on NVIDIA
 
-![Baseline training scale on NVIDIA](docs/training-baseline.svg)
+![Baseline and optimized training scale on NVIDIA](docs/training-baseline.svg)
 
-*Five-model baseline: RTX 4080, F32, S128/B1/A1. Tokens/s ↑ higher is better;
+*Original Assembly/PTX and PyTorch baselines, plus optimized Assembly/PTX across
+five matched model sizes. RTX 4080, F32, S128/B1/A1. Tokens/s ↑ higher is better;
 update time ↓ lower is better.*
 
 [Original figure](docs/training-performance.svg) ·
-[JSON](docs/training-performance.json) · [CSV](docs/training-performance.csv) ·
-[Benchmark protocol](docs/benchmark.md)
+[Baseline JSON](docs/training-performance.json) · [CSV](docs/training-performance.csv) ·
+[Optimized data](docs/training-comparison.json) · [Benchmark protocol](docs/benchmark.md)
 
 ## Optimization strategy
 

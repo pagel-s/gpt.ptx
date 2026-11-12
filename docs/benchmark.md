@@ -8,11 +8,11 @@ accumulation, optimizer schedule and numerical check.
 The core comparison uses five model sizes with context 128, physical batch one
 and accumulation one. Separate sweeps vary sequence length, physical batch and
 GPT2-scale geometry. [Current results](scaling.md) and [GPT2-scale results](gpt2-scale.md)
-link their complete samples. The [original baseline](training-baseline.svg)
-restyles the fifteen recorded model/mode measurements in the preserved
-[baseline SVG](training-performance.svg), [JSON](training-performance.json) and
-[CSV](training-performance.csv). Baseline measurements keep their recorded source
-identity and are not substituted for current measurements.
+link their complete samples. The [headline comparison](training-baseline.svg)
+combines the fifteen original model/mode measurements with five optimized
+Assembly/PTX measurements from the [current core data](training-comparison.json).
+The original [SVG](training-performance.svg), [JSON](training-performance.json)
+and [CSV](training-performance.csv) remain unchanged.
 
 Refreshed metric panels use **↓ Lower is better** for update time and
 **↑ Higher is better** for throughput. Initial/final overlays match actual
