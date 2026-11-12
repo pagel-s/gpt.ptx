@@ -11,6 +11,9 @@ per-run groups, validation errors and software versions. The
 [CSV summary](training-performance.csv) provides one row per implementation and
 configuration.
 
+New and updated figures label each metric with **↓ Lower is better** or
+**↑ Higher is better**. Historical figures retain their original presentation.
+
 Measured on 2026-11-11 at source revision `f81e78d`. Compiled PyTorch is 2.1–6.9× faster in this sweep.
 
 | Layers × width | Parameters | Assembly/PTX ms/step | PyTorch eager | PyTorch compiled |
