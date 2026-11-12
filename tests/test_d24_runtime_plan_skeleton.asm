@@ -1486,6 +1486,12 @@ extern print_uint
 %endif
 %endif
 
+; A live FC cache permits the same derivative after either selected dot loop.
+; Fused entries follow the existing ordinary/compensated numerical policy.
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+%define FUSE_RACE_CACHED_MLP_DERIVATIVE 1
+%endif
+
 section .data
     msg_ok db "D24 runtime plan skeleton passed", 10
     msg_ok_len equ $ - msg_ok
@@ -1631,6 +1637,13 @@ section .data
     matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32_compensated", 0
 %else
     matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32", 0
+%endif
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_reg32_relu_kernel_name db "matmul_transb_backward_a_reg32_relu_f32_compensated", 0
+%else
+    matmul_transb_backward_a_reg32_relu_kernel_name db "matmul_transb_backward_a_reg32_relu_f32", 0
+%endif
 %endif
 %ifdef FUSE_RACE_WIDE_STABLE_DENSE
     matmul_transb_backward_a_reg8_kernel_name db "matmul_transb_backward_a_reg8_f32_compensated", 0
@@ -2377,6 +2390,10 @@ section .bss
     cu_func_f32_to_bf16 resq 1
     cu_func_matmul_transb_backward_a_tile64 resq 1
     cu_func_matmul_transb_backward_a_reg32 resq 1
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+    cu_func_matmul_transb_backward_a_reg32_relu resq 1
+    backward_mlp_derivative_fused resq 1
+%endif
     cu_func_matmul_transb_backward_a_reg8 resq 1
     cu_func_matmul_transb_backward_a_tile16 resq 1
     cu_func_matmul_transb_backward_a_tile32 resq 1
@@ -8252,6 +8269,12 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_a_reg32_kernel_name]
     call cuda_module_get_function
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+    lea rdi, [cu_func_matmul_transb_backward_a_reg32_relu]
+    mov rsi, [cu_module]
+    lea rdx, [matmul_transb_backward_a_reg32_relu_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_matmul_transb_backward_a_reg8]
     mov rsi, [cu_module]
     lea rdx, [matmul_transb_backward_a_reg8_kernel_name]
@@ -16030,6 +16053,9 @@ run_backward_block:
     mov [backward_mlp_ln2_ptr], rax
     mov rax, [BW_ACT2]
     mov [backward_mlp_activated_ptr], rax
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+    mov qword [backward_mlp_derivative_fused], 0
+%endif
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     cmp qword [d_forward_activation_cache], 0
     je .mlp_read_views_ready
@@ -16041,6 +16067,10 @@ run_backward_block:
     mov [backward_mlp_ln2_ptr], rax
     add rax, RMS_PROBE_BYTES
     mov [backward_mlp_activated_ptr], rax
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+    add rax, 4 * RMS_PROBE_BYTES
+    mov [backward_mlp_preactivation_ptr], rax
+%endif
 .mlp_read_views_ready:
 %endif
     ALLOC_ONCE_DEVICE_PTR d_backward_mlp_activation, MLP_PROBE_BYTES
@@ -16116,6 +16146,19 @@ run_backward_block:
 .mlpproj_bwd_a_f32:
 %endif
     SELECT_BACKWARD_F32_TILE a
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+    ; Preserve the selected tile/grid/block and its ordered dot accumulation.
+    ; The retained FC input permits the derivative before the dA store.
+    cmp qword [d_forward_activation_cache], 0
+    je .mlpproj_derivative_ready
+    cmp rdi, [cu_func_matmul_transb_backward_a_reg32]
+    jne .mlpproj_derivative_ready
+    lea rax, [backward_mlp_preactivation_ptr]
+    mov [kernel_args + 6 * 8], rax
+    mov rdi, [cu_func_matmul_transb_backward_a_reg32_relu]
+    mov qword [backward_mlp_derivative_fused], 1
+.mlpproj_derivative_ready:
+%endif
     mov rcx, 1
     mov r8, 16
     push 0
@@ -16247,6 +16290,10 @@ run_backward_block:
     WRITE_OUTPUT frontier_backward_mlp_weight_output_file, probe_out, MLP_WEIGHT_SAMPLE_BYTES
 %endif
 
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+    cmp qword [backward_mlp_derivative_fused], 0
+    jne .backward_fc_derivative_ready
+%endif
     ; The derivative only reads the FC preactivation. Borrow the retained
     ; slice directly instead of copying all four hidden widths into scratch.
     mov rax, [BW_ACT1]
@@ -16346,6 +16393,9 @@ run_backward_block:
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifdef FUSE_RACE_CACHED_MLP_DERIVATIVE
+.backward_fc_derivative_ready:
+%endif
 %ifndef FUSE_RACE
     lea rdi, [probe_out]
     mov rsi, [d_backward_mlp_activation]

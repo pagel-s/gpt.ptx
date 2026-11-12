@@ -468,7 +468,8 @@ def run_plot(args):
             "plot requires matched F32 batch-1 measurements")
     labels = {"assembly": "Baremetalchat (assembly/PTX)", "torch_eager": "PyTorch eager", "torch_compile": "PyTorch compiled"}
     colors = {"assembly": "#176b87", "torch_eager": "#d07820", "torch_compile": "#7552a3"}
-    fig, axes = plt.subplots(1, 2, figsize=(11.8, 5.3))
+    plt.rcParams.update({"font.size": 9})
+    fig, axes = plt.subplots(1, 2, figsize=(8.6, 3.05), layout="constrained")
     for mode, rows in groups.items():
         if not rows:
             continue
@@ -487,17 +488,11 @@ def run_plot(args):
         ticks = sorted({round(row["parameters"] / 1e6, 2) for row in groups["assembly"]})
         ax.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
         ax.spines[["top", "right"]].set_visible(False)
-    axes[0].set_title("Training step time · lower is faster", loc="left", fontsize=12)
+    axes[0].set_title("Training step time · ↓ Lower is better", loc="left", fontsize=9)
     axes[0].set_ylabel("Milliseconds per step")
-    axes[1].set_title("Training throughput · higher is faster", loc="left", fontsize=12)
+    axes[1].set_title("Training throughput · ↑ Higher is better", loc="left", fontsize=9)
     axes[1].set_ylabel("Byte tokens per second")
-    warmup, samples, repeats = next(iter(counts))
-    fig.suptitle(f"Training scale on {records[0]['device']}", x=0.07, ha="left", fontsize=16, fontweight="bold")
-    fig.text(0.07, 0.89, f"F32 · batch 1 · context {next(iter(contexts))} bytes · matching model and optimizer", fontsize=10)
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(0.5, 0.075), ncol=3, frameon=False)
-    fig.text(0.07, 0.035, f"Median of {samples} steps × {repeats} runs after {warmup} warmup steps. Shading: interquartile range.\n"
-             "Data preparation, compilation, startup and final checkpoint writes excluded.", fontsize=9, color="#444444")
-    fig.subplots_adjust(top=0.80, bottom=0.27, left=0.09, right=0.98, wspace=0.30)
+    axes[0].legend(frameon=False, fontsize=8)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.output, metadata={"Description": "Measured complete training steps; see adjacent benchmark JSON for raw samples."})
     fig.savefig(args.output.with_suffix(".png"), dpi=170)
