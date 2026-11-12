@@ -7329,6 +7329,12 @@ extern adamw_packed_parameter_offset
 _start:
     mov rdi, rsp
     call evaluation_parse_arguments
+%ifdef FUSE_KLOOP
+    mov rax, [rsp]
+    lea rax, [rsp + rax*8 + 16]
+    mov [training_environment], rax
+    call training_state_environment
+%endif
     ; .bss 2GB diet: the large host mirrors live in anonymous mmaps (zero-filled
     ; like bss) so wide token-row profiles stay under the R_X86_64_32S limit.
     MMAP_HOST_BUF value_stream_carried_seed_ptr, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
@@ -7385,6 +7391,7 @@ _start:
     call evaluation_begin
 .execution_mode_ready:
 %ifdef FUSE_KLOOP
+    call training_state_prepare
     ; A new training invocation owns the shared checkpoint output paths. Any
     ; failure must leave no receipt permitting promotion of partial/stale data.
     cmp byte [gen_active], 0
@@ -14007,11 +14014,22 @@ generation_reforward:
     cmp rax, FRONTIER_PARAMETER_STREAM_ROWS
     jge .kloop_source_init_done
     imul rax, FRONTIER_PARAMETER_STREAM_ROW_BYTES
+    cmp qword [training_muon_ptr], 0
+    jne .kloop_source_restored
     mov rdi, [frontier_stream_fd]
     mov rsi, [frontier_stream_host]
     mov rdx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
     mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_SOURCE_BYTE_OFFSET * 8]
     call sys_pread
+    jmp .kloop_source_read_done
+.kloop_source_restored:
+    mov rsi, [training_muon_ptr]
+    add rsi, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_CHECKPOINT_BYTE_OFFSET * 8]
+    mov rdi, [frontier_stream_host]
+    mov rcx, [frontier_parameter_stream_in + rax + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
+    mov rax, rcx
+    rep movsb
+.kloop_source_read_done:
     mov r10, [kloop_init_row]
     imul r10, FRONTIER_PARAMETER_STREAM_ROW_BYTES
     cmp rax, [frontier_parameter_stream_in + r10 + FRONTIER_STREAM_PROBE_BYTE_COUNT * 8]
@@ -19557,6 +19575,10 @@ load_file_mmap:
     ret
 
 load_runtime_manifest:
+%ifdef FUSE_KLOOP
+    cmp qword [training_requested], 0
+    jne training_state_defaults
+%endif
     push r12
     push r13
     push r14
@@ -19809,6 +19831,11 @@ load_dataloader_manifest:
     mov rax, [dl_shards + TS_TOTAL]
     mov [dl_stream_len], rax
 
+    ; An explicit resume restores the cursor from its atomic bundle.
+%ifdef FUSE_KLOOP
+    cmp qword [training_requested], 0
+    jne .cursor_ready
+%endif
     ; A prior successful invocation's cursor overrides the launch cursor.
     mov rdi, dataloader_cursor_file
     mov rsi, O_RDONLY
@@ -20766,7 +20793,11 @@ gather_value_embedding_rows:
     add rsi, r15
     mov rdx, [ve_lookup_buf + r13 + VE_LOOKUP_ROW_DIM * 8]
     shl rdx, 2
+%ifdef FUSE_KLOOP
+    call training_read_adamw
+%else
     call sys_pread
+%endif
     mov rdx, [ve_lookup_buf + r13 + VE_LOOKUP_ROW_DIM * 8]
     shl rdx, 2
     cmp rax, rdx
@@ -20813,6 +20844,12 @@ gather_value_embedding_rows:
     ret
 
 load_generation_manifest:
+%ifdef FUSE_KLOOP
+    cmp qword [training_requested], 0
+    je .training_generation_default
+    ret
+.training_generation_default:
+%endif
     push r12
     mov byte [gen_active], 0
     mov byte [gen_replay], 0
@@ -21492,6 +21529,7 @@ kloop_training_complete:
     lea rdi, [frontier_forward_graph]
     call cuda_graph_region_destroy
 %endif
+    call training_state_save
     call commit_dataloader_cursor
     lea rdi, [dl_shards]
     call token_shards_close
@@ -21516,6 +21554,9 @@ invalidate_checkpoint_receipt:
 
 write_checkpoint_receipt:
     push r12
+    mov rax, [training_update_offset]
+    add rax, FUSE_KLOOP_STEPS
+    mov [checkpoint_receipt + 8], rax
     mov rax, [value_stream_in + VALUE_STREAM_SOURCE_VALUES * 8]
     xor edx, edx
     div qword [value_stream_in + VALUE_STREAM_MODEL_DIM * 8]
@@ -21539,6 +21580,8 @@ write_checkpoint_receipt:
     test rax, rax
     jnz fail
     mov rdi, r12
+    call training_fsync
+    mov rdi, r12
     call sys_close
     test rax, rax
     js fail
@@ -21551,6 +21594,7 @@ write_checkpoint_receipt:
     je .rename
     test rax, rax
     js fail
+    call training_sync_directory
     pop r12
     ret
 %endif
@@ -22294,4 +22338,8 @@ accumulate_device_token_rows:
     call cuda_launch_kernel
     add rsp, 48
     ret
+%endif
+
+%ifdef FUSE_KLOOP
+%include "training_state.inc"
 %endif

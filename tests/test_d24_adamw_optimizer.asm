@@ -401,6 +401,7 @@ extern muon_fused_entry
 %ifdef FUSE_KLOOP
 extern runtime_wte_mean_device, runtime_ve_mean_device, runtime_lm_mean_device
 extern kloop_step               ; shared outer-step counter (1..K)
+extern training_update_offset, training_adamw_ptr, training_schedule
 %ifdef FUSE_PROFILE
 extern kloop_prof_mark
 extern print_uint
@@ -506,6 +507,16 @@ adamw_fused_entry:
 _start:
 %endif
     mov qword [fail_code], 1
+%ifdef FUSE_KLOOP
+    mov rax, [kloop_step]
+    add rax, [training_update_offset]
+    dec rax
+    imul rax, SCHEDULE_STEP_BYTES
+    lea rsi, [training_schedule + rax]
+    lea rdi, [optimizer_schedule_in]
+    mov ecx, SCHEDULE_STEP_BYTES / 8
+    rep movsq
+%else
     ; runtime optimizer-schedule step selection (missing step file = step 1)
     mov rdi, adamw_step_file
     mov rsi, O_RDONLY
@@ -547,6 +558,7 @@ _start:
     jne fail
     mov rdi, r15
     call sys_close
+%endif
 
 %ifdef FUSE_ADAMW_CHAIN
     ; reuse the runtime's live CUDA context + module (kernels.ptx holds the AdamW
@@ -1656,6 +1668,7 @@ _start:
     mov [adamw_kloop_d_state], rax
 %endif
 
+%ifndef FUSE_KLOOP
     mov rdi, optimizer_schedule_file
     mov rsi, O_RDONLY
     xor rdx, rdx
@@ -1663,6 +1676,7 @@ _start:
     cmp rax, 0
     jl fail
     mov [schedule_fd], rax
+%endif
 
     ; ---- init: seed params into resident state, zero the moments ----
     ; K-loop: adamw_fused_entry is re-entered on every outer step, but d_state
@@ -1714,6 +1728,10 @@ _start:
     cmp rax, ADAMW_CHUNK_ROWS
     jge .resident_init_done
     call resident_extract
+%ifdef FUSE_KLOOP
+    cmp qword [training_adamw_ptr], 0
+    jne .resident_restore
+%endif
 %ifdef TOKEN_EMBEDDINGS
     ; The runtime manifest selects a full parameter image with the SAME file
     ; offsets as the AdamW plan. Use actual WTE/head/scalars/VE initial values
@@ -1783,6 +1801,29 @@ _start:
     lea rsi, [seed_zero_in]
     mov rdx, [current_sample_bytes]
     call cuda_memcpy_htod
+    jmp .resident_init_next
+%ifdef FUSE_KLOOP
+.resident_restore:
+    mov rdi, [d_state]
+    add rdi, [current_packed_param_offset]
+    mov rsi, [training_adamw_ptr]
+    add rsi, [current_param_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_state]
+    add rdi, [current_packed_first_offset]
+    mov rsi, [training_adamw_ptr]
+    add rsi, [current_first_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+    mov rdi, [d_state]
+    add rdi, [current_packed_second_offset]
+    mov rsi, [training_adamw_ptr]
+    add rsi, [current_second_offset]
+    mov rdx, [current_sample_bytes]
+    call cuda_memcpy_htod
+%endif
+.resident_init_next:
     inc qword [resident_chunk]
     jmp .resident_init
 .resident_init_done:
@@ -1795,6 +1836,7 @@ _start:
 %ifdef FUSE_KLOOP
     ; K-loop: one step per outer iteration, indexed by the shared outer counter.
     mov rax, [kloop_step]
+    add rax, [training_update_offset]
     mov [resident_step], rax
 %else
     mov qword [resident_step], 1
@@ -1806,6 +1848,15 @@ _start:
     jg .resident_steps_done
 %endif
     mov qword [fail_code], 42
+%ifdef FUSE_KLOOP
+    mov rax, [resident_step]
+    dec rax
+    imul rax, SCHEDULE_STEP_BYTES
+    lea rsi, [training_schedule + rax]
+    lea rdi, [optimizer_schedule_in]
+    mov ecx, SCHEDULE_STEP_BYTES / 8
+    rep movsq
+%else
     mov rdi, [schedule_fd]
     lea rsi, [optimizer_schedule_in]
     mov rdx, SCHEDULE_STEP_BYTES
@@ -1815,6 +1866,7 @@ _start:
     call sys_pread
     cmp rax, SCHEDULE_STEP_BYTES
     jne fail
+%endif
     mov qword [resident_chunk], 0
 .resident_chunk_loop:
     mov rax, [resident_chunk]
@@ -2116,8 +2168,10 @@ _start:
     inc qword [resident_chunk]
     jmp .resident_writeback
 .resident_writeback_done:
+%ifndef FUSE_KLOOP
     mov rdi, [schedule_fd]
     call sys_close
+%endif
     mov rdi, [d_state]
     call cuda_mem_free
 %ifdef FUSE_ADAMW
