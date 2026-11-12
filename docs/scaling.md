@@ -1,268 +1,147 @@
-# Training scaling
+# Training performance
 
-Source `3285b9052d0db86f0a3de656f44e80b7b9435277`, measured on 2026-11-11 on an RTX 4080 (16 GB), i9-13900K and Linux.
-Training arithmetic, gradients and optimizer state are F32; TF32 is disabled.
-Builds, validation, compilation and measurements share `/tmp/bmc-opt-gpu.lock`,
-use CPUs 0–15 and run native/reference processes sequentially. Each training
-point retains three repetitions of ten warmup and thirty measured updates.
-Reference versions, all samples and source hashes remain in the raw metadata.
-The 19 scaling geometries retain 56 valid timing records;
-with 15 core records, the publication contains
-71 records of ninety samples each.
+The measurements compare complete F32 training updates on an NVIDIA RTX 4080
+(16 GB), with TF32 disabled. Every retained record contains ninety samples:
+three repetitions of ten warmup and thirty measured updates. Native and
+reference processes run sequentially under one resource lock on CPUs 0–15.
+Source identities, software versions, geometry and raw samples are recorded in
+[final validation](final-four-validation.json).
 
-## Model size
+Each refreshed metric is labeled **↓ Lower is better** for update time or
+**↑ Higher is better** for throughput. Initial native overlays use matched
+physical geometry and documented source data. Complete same-source series use
+gray dashed lines; partial coverage uses unconnected markers. Missing
+measurements remain absent. [Initial-comparison data](training-initial-comparison.json)
+records the selected rows, coverage and provenance.
 
-Context is 128 byte tokens, with device batch one and accumulation one. Models
-use matching initial weights, repeated 128-byte corpus windows and schedules.
+## Baseline and model size
 
-![Current model-size comparison](training-comparison.svg)
+![Original parameter baseline](training-baseline.svg)
 
-| Layers × width | Parameters | Assembly/PTX ms/update | PyTorch eager | PyTorch compiled |
-|---|---:|---:|---:|---:|
-| 4 × 128 | 0.92M | 2.10 | 12.04 | 4.96 |
-| 6 × 192 | 2.90M | 3.75 | 17.82 | 6.75 |
-| 8 × 256 | 6.68M | 7.10 | 23.20 | 9.96 |
-| 12 × 384 | 22.02M | 19.05 | 35.69 | 20.78 |
-| 16 × 512 | 51.64M | 36.61 | 65.39 | 45.24 |
+The baseline contains the original five model sizes in all three modes. Its
+[original SVG](training-performance.svg), [JSON](training-performance.json) and
+[CSV](training-performance.csv) are preserved. [Benchmark methods](benchmark.md)
+define the workload and timing boundaries.
 
-Assembly/PTX has lower medians in 5 of 5 sizes, with
-1.091–2.357× compiled PyTorch's throughput. Both Muon and AdamW are included.
-[Raw measurements](training-comparison.json) and [CSV](training-comparison.csv)
-retain every sample. Small models have documented timing variability: identical
-source/binary A/A runs once differed by 6%, and longer warmup did not reliably
-remove it. Small differences between historical sweeps have limited attribution.
+![Initial and optimized parameter comparison](training-comparison.svg)
 
-## Larger models
+The model-size comparison uses context 128 byte tokens, physical batch one and
+accumulation one. All modes use matching initialization, token windows and
+schedules, including Muon and AdamW updates.
 
-[GPT-2-scale measurements](gpt2-scale.md) add 12/768 (86.51M parameters) and
-30/576 (121.95M) at contexts 128 and 1,024 with batch one. Assembly/PTX measures
-1.12–1.18× compiled PyTorch's throughput across these four settings. All eight
-independent one- and three-update checks pass. The separate figure and raw
-samples retain these additional settings alongside the existing core history.
+Assembly/PTX has a lower median update time than compiled PyTorch in 5 of 5 matched settings; throughput ratios range from 1.10× to 2.36×.
+
+[Core JSON](training-comparison.json) and [CSV](training-comparison.csv) retain
+every measurement. Small differences between separate sweeps should be assessed
+against the complete sample distributions.
 
 ## Sequence length
 
-The 8-layer/width-256 model uses one context per update; a fixed-seed 131,071-token
-corpus supplies matching windows to both implementations.
+The 8-layer, width-256 model uses physical batch one and accumulation one at
+S32, S64, S128, S256, S512, S1024 and S2048. The scaling harness supplies matching
+windows from a fixed-seed 131,071-token corpus.
 
-![Sequence-length comparison](training-sequence.svg)
+![Initial and optimized sequence comparison](training-sequence.svg)
 
-| Sequence tokens | Assembly/PTX ms/update | PyTorch compiled ms/update |
-|---|---:|---:|
-| 32 | 6.30 | 10.06 |
-| 64 | 6.40 | 9.98 |
-| 128 | 7.10 | 10.06 |
-| 256 | 7.47 | 10.39 |
-| 512 | 8.29 | 10.56 |
-| 1,024 | 10.20 | 13.44 |
-| 2,048 | 16.21 | 23.46 |
+Assembly/PTX has a lower median update time than compiled PyTorch in 7 of 7 matched settings; throughput ratios range from 1.29× to 1.67×.
 
-Assembly/PTX has lower latency in 7 of 7 measured lengths.
-[Scaling history](training-scaling-progress.json) preserves every earlier sweep,
-including the first-five-context source `7eb16b2`.
+## Physical batch and sequence length
 
-## Effective batch
+Effective batch is `N=Bdev×A`; each update contains `S×Bdev×A` contributing
+tokens. These comparisons use actual physical batch `Bdev=N`, accumulation
+`A=1`, independent causal boundaries and the same mean token loss. The PyTorch
+batch reference uses `torch.vmap`; compiled measurements apply
+`torch.compile(fullgraph=True)` to the model and optimizer.
 
-Effective batch is `N=Bdev×A`, with `N×S` contributing tokens per update.
-Both current implementations use `Bdev=N,A=1`, independent causal boundaries
-and the same mean token loss. PyTorch uses `torch.vmap` and
-`torch.compile(fullgraph=True)` for the model and optimizer update.
+![Initial and optimized physical-batch comparison](training-batch.svg)
 
-![Effective-batch comparison](training-batch.svg)
+The batch sweep covers B1, B2, B4 and B8 at S128, S512 and S1024.
 
-| Context | Device batch | Assembly/PTX ms/update | PyTorch compiled ms/update | Lower median |
-|---|---:|---:|---:|---:|
-| 128 | 2 | 7.37 | 10.08 | Assembly/PTX |
-| 128 | 4 | 8.06 | 10.03 | Assembly/PTX |
-| 128 | 8 | 9.44 | 10.67 | Assembly/PTX |
-| 512 | 2 | 9.60 | 11.80 | Assembly/PTX |
-| 512 | 4 | 12.65 | 14.18 | Assembly/PTX |
-| 512 | 8 | 19.88 | 20.87 | Assembly/PTX |
-| 1,024 | 2 | 14.04 | 17.01 | Assembly/PTX |
-| 1,024 | 4 | 21.35 | 26.43 | Assembly/PTX |
-| 1,024 | 8 | 40.17 | 51.90 | Assembly/PTX |
+Assembly/PTX has a lower median update time than compiled PyTorch in 12 of 12 matched settings; throughput ratios range from 1.09× to 1.47×.
 
-Assembly/PTX has lower medians in 9 of these 9 width-256 settings.
-The additional configurations below use accumulation one and have lower native
-medians in 0 of 2 valid compiled comparisons. Each row retains its own geometry;
-the odd S513/B16 case is separate from the S512 batch curve.
+![Matched sequence and batch throughput ratios](training-sequence-batch.svg)
 
-| Layers × width | Context | Device batch | Assembly/PTX ms/update | PyTorch eager ms/update | PyTorch compiled ms/update | Native latency comparison |
-|---|---:|---:|---:|---:|---:|---:|
-| 4 × 512 | 1,024 | 8 | 61.17 | 97.65 | 58.28 | a remaining 5.0% native latency gap |
-| 8 × 256 | 513 | 16 | 47.71 | 69.79 | — | gradient check failed |
-| 16 × 512 | 512 | 8 | 119.64 | 168.60 | 117.96 | a remaining 1.4% native latency gap |
+Both panels share one color scale. Each cell is native tokens/s divided by
+compiled PyTorch tokens/s: **↑ Higher is better**, with **1× parity**. The pair
+must have the same actual sequence length, physical batch, accumulation and
+source/milestone. Blank cells mean no matched retained pair exists. Accumulation
+measurements with `Bdev=1,A=N` do not supply physical-batch points.
 
-At `8/256/S513/B16`, the compiled PyTorch reference fails the unchanged gradient gate in fifteen tensors, so its timing is excluded. Native prechecks, the eager reference and the separate fully independent native training case pass; native and eager timings remain available.
+## Width-512 cases
 
-[Samples](training-scaling.json), [CSV](training-scaling.csv) and
-[numerical gates](training-scaling-validation.json) cover all 19 geometries.
+The 4-layer, width-512 model at S1024 and the 16-layer, width-512 model at S512
+have separate B1/B2/B4/B8 sweeps, each with accumulation one.
 
-Earlier accumulation curves use `Bdev=1,A=N`; device-batch curves use `Bdev=N,A=1`.
-At effective batch eight, accumulation took 20.35 ms at S128 and 30.78 ms at S512;
-the `bee6122` device-batch feature sweep measured 9.85 ms and 22.66 ms. Its separate
-same-source one-repeat check measured 20.31→10.60 ms and 30.82→22.93 ms.
-The [first-five training tables and plots](https://github.com/pagel-s/baremetalchat/blob/c26e927435a2c3df08459877991019833097f0b1/docs/scaling.md) remain fixed at their
-published revision. Plot legends identify the batching, first-five and
-accumulation baselines. Available GPU memory affects large-batch throughput: eligible runs retain more forward activations, and the runtime recomputes them when caching is unavailable.
+![Initial and optimized width-512 comparison](training-width512-batch.svg)
 
-## Paired follow-up measurements
+Assembly/PTX has a lower median update time than compiled PyTorch in 8 of 8 matched settings; throughput ratios range from 1.02× to 1.23×.
 
-One further Astra Ultra context evaluated 5 candidates and selected 4 assembly/PTX commits after the first 5 contexts selected 17 of 25 candidates.
-The 7 paired 41-update comparisons against `c26e927` measure 1.003–1.204× throughput and preserve all four native gradient/optimizer images byte for byte. Small differences remain subject to timing variability.
+The additional `8/256/S513/B16/A1` case has its own recorded geometry.
+The final S513/B16 compiled reference fails its unchanged numerical gate; that mode is excluded from timing. Native and eager results remain in the linked scaling report.
 
-| Depth/width/S/B/A | c26e927 ms | 3285b90 ms | Throughput ratio |
-|---|---:|---:|---:|
-| 8/256/128/8/1 | 9.47 | 9.35 | 1.012× |
-| 8/256/256/8/1 | 12.59 | 12.41 | 1.014× |
-| 8/256/512/8/1 | 20.30 | 19.94 | 1.018× |
-| 8/256/1024/4/1 | 22.97 | 21.42 | 1.072× |
-| 8/256/1024/8/1 | 48.22 | 40.20 | 1.199× |
-| 4/128/37/3/2 | 3.19 | 3.18 | 1.003× |
-| 4/512/1024/8/1 | 73.75 | 61.27 | 1.204× |
+[Scaling JSON](training-scaling.json) and [CSV](training-scaling.csv) contain
+74 retained scaling records. Any excluded mode has its
+original failed numerical report and carries no timing or speed ratio.
 
-## Training timing and numerical checks
+## GPT2 scale
 
-Training samples include forward, cross-entropy, backward, gradient handling
-and both optimizer updates with GPU completion accounted for. Setup, asset
-generation, assembly/linking, CUDA/JIT initialization, warmup and final checkpoint
-writes are excluded. Native input reads/transfers and schedule handling remain
-inside timing; PyTorch preuploads its input, target and schedule views.
+[GPT2-scale measurements](gpt2-scale.md) cover 12/768 (86,508,434 parameters) and
+30/576 (121,947,818 parameters), at S128 and S1024 with B1/A1. Their initial
+comparison uses the separate GPT2 measurements and matching geometry.
 
-Every retained timing record passes its mode's fresh loss/full-gradient gate.
-Its optimizer check consumes recovered native gradients. The excluded compiled
-S513/B16 reference retains its failed gate without a timing or ratio. The 17 separate whole-network
-checks compute every gradient and optimizer step independently from initial
-weights. Tolerances remain `rtol=0.005, atol=4e-7` for gradients,
-`rtol=0.005, atol=3e-6` for optimizer state and `atol=2e-5` for mean loss.
+Assembly/PTX has a lower median update time than compiled PyTorch in 4 of 4 matched settings; throughput ratios range from 1.12× to 1.22×.
 
-Source `3285b90` passes 34 CPU tests, 17 fully independent training cases and 3 B3/A2/K3 production workflows through promotion, decode/replay and independent logits.
-Coverage retains the prior fourteen cases and adds `4/1024/S2048/B2/A1/K1`
-plus `16/512/S2048/B1/A1/K1` and `16/512/S512/B8/A1/K1`;
-case-specific update counts remain in [Follow-up validation](batch-followup-validation.json).
-The inherited strict `8/256/S256/B8/A1/K3` failure remains recorded: four gradient and nine parameter elements exceed unchanged tolerances, with byte-identical native states and losses against the retained control. It is excluded from positive counts.
+## Optimization history plots
 
-The current scaling manifest retains compiler interruption/resume metadata. Every retained timing record completed its original numerical gate; partial samples and failure logs remain in the follow-up evidence.
+![Native training performance history](training-progress.svg)
 
-## Native generation
+The panels show native update time across model sizes and the largest original
+model across recorded milestones. [Complete history data](training-progress.json),
+[CSV](training-progress.csv) and [scaling history data](training-scaling-progress.json)
+retain the measurements behind these plots. Baseline and final comparisons use
+their recorded inputs and source identities.
 
-These measurements compare initial weights at `c26e927` and `3285b90`, built
-in separate immutable archives with B1/A1, seed 42 and identical prompts.
-Each case retains one warmup and five alternating measured runs per revision.
-Timing covers native process startup, model loading, CUDA/JIT initialization,
-prefill, decode, greedy selection, output writes and teardown. Builds, manifest
-preparation, output checks and independent references are outside timing.
-Private CUDA caches are retained after the excluded warmups.
+## Numerical verification
 
-| Layers × width | Context | Prompt bytes | New bytes | c26e927 seconds | 3285b90 seconds | Throughput ratio |
-|---|---:|---:|---:|---:|---:|---:|
-| 4 × 128 | 37 | 17 | 20 | 0.207 | 0.212 | 0.978× |
-| 8 × 256 | 512 | 256 | 256 | 0.352 | 0.347 | 1.014× |
-| 16 × 512 | 512 | 256 | 256 | 0.781 | 0.793 | 0.986× |
-| 8 × 256 | 2,048 | 1,024 | 1,024 | 1.407 | 1.408 | 1.000× |
+Each retained benchmark mode passes its fresh independent loss/full-gradient
+check. Its optimizer isolation check then uses recovered native gradients.
+Separate strict trajectories compute their own forward pass, gradients,
+parameters and optimizer state at every update from identical initialization.
+Their outcomes are: 40 of 46 final-source independent F32 trajectory checks pass under the original tolerances. 6 retain strict numerical discrepancies.
 
-All token/logit bits match across revisions, warmups and measured runs. Separate
-short F32 and generation-BF16 NumPy checks pass in each archived source.
-These checks cover generation arithmetic; whole-model BF16 training remains
-separate. Trained-checkpoint workflows are independently verified.
-[Current inference samples](inference-comparison.json) and [Follow-up validation](batch-followup-validation.json)
-retain full provenance. Ratios above are incremental against the PR21 merge.
+The tolerances are `rtol=0.005, atol=4e-7` for gradients,
+`rtol=0.005, atol=3e-6` for parameters and moments, and `atol=2e-5` for mean loss.
+Full F32 trajectory failures remain recorded at those tolerances. Exact-prior
+single-step checks and F64 diagnostics are reported with their own scope.
+Compiler and storage interruptions are execution failures, separate from
+completed numerical comparisons. [Final validation](final-four-validation.json)
+contains the outcomes, complete tensor reports and reproduction helpers.
 
-## First-five inference and validation history
+## Language training and held-out loss
 
-The earlier `7eb16b2` inference milestone compared against `bee6122`:
+The fixed 8/256/S128/B4/A1 byte-model experiment completes **24,832 updates** in
+native code and **24,832 updates** in an independent PyTorch eager reference
+from the same initialization. Final held-out test cross-entropy is **2.4791 nats/byte native** and
+**2.4994 nats/byte eager**.
 
-| Layers × width | Context | Prompt bytes | New bytes | bee6122 seconds | 7eb16b2 seconds | Throughput ratio |
-|---|---:|---:|---:|---:|---:|---:|
-| 4 × 128 | 37 | 17 | 20 | 0.199 | 0.207 | 0.962× |
-| 8 × 256 | 512 | 256 | 256 | 0.470 | 0.356 | 1.319× |
-| 16 × 512 | 512 | 256 | 256 | 1.040 | 0.793 | 1.312× |
-| 8 × 256 | 2,048 | 1,024 | 1,024 | 3.066 | 1.408 | 2.178× |
+![Training and validation cross-entropy](language-convergence.svg)
 
-Its two S512 requests measured 1.31–1.32× throughput and its S2048 request 2.18×;
-the short S37 request measured 0.96×. All outputs and short F32/generation-BF16
-reference checks passed. The unchanged [first-five validation
-report](batch-optimization-validation.json), field
-`final_inference_revision_comparison`, preserves these initial-weight runs.
+The panels show 100-update mean training CE and held-out validation CE, both
+**↓ Lower is better**. [JSON](language-convergence.json) and [CSV](language-convergence.csv)
+record the disjoint data splits, fixed checkpoints, full horizon and one final
+test evaluation per completed run. These losses describe this fixed byte-model
+experiment.
 
-That source selected 17 commits from 25 candidates across 5 contexts,
-passed 34 CPU tests, fourteen independent training cases and three B3/A2/K3
-workflows, and retained exact states in seven K41 pairs. Its width-256 paired
-throughput was 1.04–1.16× against `bee6122`, with 1.12× for 4/512 and 1.004×
-for the small odd case. The strict S256/B8/K3 failure remained false.
-Its separate Bash plan-reader fix passed 28 parser checks and a 16/512 promotion
-with all eight frozen assets matching and training state unchanged.
-
-The `7eb16b2` reference sweep encountered a Torch Dynamo segmentation fault while
-compiling context 64, before that point’s compiled timing. A fresh-process resume
-completed all remaining gates and samples, preserving the twenty completed
-measurement records byte for byte. PTXAS autotuning warnings and both worker
-logs remain in the retained five-context manifest; the selected compiled kernels pass their
-original numerical gates.
-
-## Earlier validation and numerical limits
-
-At the device-batch feature milestone, source `bee6122` passed 34 CPU tests, 77 attention component checks and
-nine fully independent full-network comparisons. The independent reference
-computes its own gradients and every optimizer step from the initial weights;
-these checks use no recovered native gradients. Every parameter, gradient and
-moment element passes the original tolerances; worst mean-loss error is
-1.13e-6. Cases cover `4/64/S1/B3/A1/K3`, `4/128/S37/B3/A2/K3`,
-`8/256/S128/B8/A1/K3`, `8/256/S512/B8/A1/K3`, `8/256/S2048/B2/A1/K1`,
-`4/64/S1/B64/A1/K3`, `4/128/S129/B3/A1/K1`, `12/384/S128/B2/A1/K1`
-and `16/512/S128/B2/A1/K1`. Three B3/A2/K3 production workflows pass cursor
-wrap, checkpoints, promotion, decode/replay and independent inference logits.
-[Batching validation](batching-validation.json) retains the reports.
-
-At the preceding accumulation milestone, source `37387ef` passed 32 CPU tests and three A8/K3 production workflows
-covering cursor wrap, checkpoints, promotion, decode/replay and independent
-inference logits. Five independent K1 checks cover the published model sizes;
-eight fully independent K3 trajectories cover `4/64/S1/A1`, `4/128/S37/A3`,
-`6/192/S128/A1`, `12/384/S128/A1`, `8/256/S513/A2`, `8/256/S2048/A1`,
-`8/256/S512/A8` and `16/512/S1024/A1`.
-
-[Validation records](training-validation.json) retain all ten ledgers, selected
-and rejected candidate evidence, 233 raw reports, final numerical results and
-three paired K41 comparisons. A separate source audit found an optional BF16 MMA
-consumer reading beyond the sparse F32 output band. Explicit F32 dispatch guards
-correct it; 32 dispatch combinations and actual poison-consumer controls pass.
-Whole-model BF16 verification remains outside this scope.
-
-The feature milestone’s PyTorch sweep initially encountered a Triton coalescing-pass compiler
-failure at sequence length 256, before timing that compiled point. A fresh-process
-resume completed every remaining numerical gate and timing point. All successful
-samples and the failed compiler log are retained in the batching report.
-
-Strict multi-step F32 failures remain recorded, including inherited cases at
-`6/192/S65/A3/K3`, `4/128/S129/A3/K3` and `8/256/S1024/A1/K3` that reproduce
-byte-identically on their immutable controls. Earlier large-model K41, A64 and
-wide-head limits remain in the [history](performance-history.md),
-[hardening report](hardening.md) and raw records. Held-out language quality and
-long-run convergence are separate evaluation work.
+The compiled long-horizon attempt failed an AOTAutograd assertion after
+**11,487 updates**, before its final test. [The retained failed record](language-compiled-failure.json)
+contains the full partial loss trace, exact error and helper provenance. The
+quality figure uses the complete eager run. Compiled performance measurements
+retain their separate short-run timing scope.
 
 ## Reproduction
 
-From a clean checkout with the [benchmark environment](benchmark.md#reproduce):
-
-```bash
-flock -x /tmp/bmc-opt-gpu.lock taskset -c 0-15 env \
-  BENCHMARK_PYTHON=/absolute/path/to/benchmark-env/bin/python \
-  DEVICE_BATCH_SIZE=1 D24_GRAD_ACCUM_STEPS=1 TORCHINDUCTOR_COMPILE_THREADS=1 \
-  BENCHMARK_CONTEXT=128 BENCHMARK_WARMUP=10 \
-  BENCHMARK_STEPS=30 BENCHMARK_REPEATS=3 \
-  bash build/benchmark.sh
-```
-
-Change `BENCHMARK_CONTEXT` for another sequence length. The effective-batch
-reference is an external validation harness whose SHA-256 is retained in the
-scaling metadata; its complete source is embedded in
-[follow-up validation](batch-followup-validation.json) under
-`validation_helpers`. The inference comparison harness is embedded there too.
-The scaling harness archives the source, builds each geometry, checks its
-one-update checkpoint, records completed updates, then runs the independent
-eager and compiled vectorized references.
-
-The original comparison and its raw data remain fixed. The
-[milestone plot](training-progress.svg) retains every stage; scaling history
-includes the twenty-four-, twenty-nine- and thirty-nine-context sweeps, the
-simultaneous-batching implementation and the first five optimization contexts and this follow-up context.
+[Benchmark methods](benchmark.md#reproduce) provide the normal batch-one command.
+The `reproduction_helpers` field in [final validation](final-four-validation.json)
+embeds the exact physical-batch comparator, independent trajectory oracle,
+language-quality helpers and renderer used for this publication. Raw records
+retain each helper's arguments, source identity and execution protocol.

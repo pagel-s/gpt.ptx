@@ -30,9 +30,15 @@ both final optimizer checkpoints close successfully, the runtime writes a
 temporary cursor record and atomically renames it over the previous record.
 The saved `cursor_used` describes the final step; `cursor_next` is the initial
 cursor plus `K * stride`, modulo stream length. A failed step leaves the saved
-cursor at its previous commit. Optimizer checkpoint file writes can be partial;
-[promotion](workflow.md#state-and-recovery) validates completion receipts and
-file extents.
+cursor at its previous commit. Shared optimizer checkpoint file writes can be
+partial; promotion validates completion receipts and file extents.
+
+The last successfully published full training bundle is authoritative for
+`--resume` across processes. It restores parameters, optimizer state, schedule
+position and the next data cursor after validating its recorded model, schedule
+and corpus identity. Resume that complete bundle after a failed invocation;
+the standalone cursor record does not establish that partial shared checkpoint
+images form a complete training state. See [state and recovery](workflow.md#state-and-recovery).
 
 ## Verification
 

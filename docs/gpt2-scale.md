@@ -1,43 +1,63 @@
-# GPT-2 scale
+# GPT2-scale training
 
-Measured source `31ce395` on an RTX 4080 in F32 with TF32 disabled, physical batch one and accumulation one.
+The measurements use F32 arithmetic with TF32 disabled on an NVIDIA RTX 4080,
+physical batch one and accumulation one. Context lengths count byte tokens.
 
-The 12-layer, width-768 model follows [GPT-2 Small’s configuration](https://huggingface.co/openai-community/gpt2/blob/main/config.json) for depth, width and 12 attention heads. baremetalchat’s 256-byte vocabulary and model components give it **86,508,434 parameters**. The 30-layer, width-576 model has **121,947,818 parameters** and tests a comparable parameter scale. Both start from seed 42. Context lengths count byte tokens.
+| Model | Layers | Width | Parameters | Contexts |
+|---|---:|---:|---:|---|
+| GPT2-small geometry | 12 | 768 | 86,508,434 | 128, 1,024 |
+| Comparable parameter scale | 30 | 576 | 121,947,818 | 128, 1,024 |
 
-The architecture uses RMSNorm, rotary/QK normalization, causal/windowed attention, ReLU², value embeddings, learned residual scalars, an untied head and Muon/AdamW.
+The first model shares [GPT-2 Small's depth, width and head count](https://huggingface.co/openai-community/gpt2/blob/main/config.json).
+The repository uses a 256-byte vocabulary, RMSNorm, rotary/QK normalization,
+causal/windowed attention, ReLU², value embeddings, learned residual scalars,
+an untied head and Muon/AdamW. Each measurement starts from seed-42 initialization.
 
-![Training at GPT-2 scale](gpt2-scale.svg)
+![Initial and optimized training at GPT2 scale](gpt2-scale.svg)
 
-Medians retain all 90 samples per record: 30 updates across three repetitions after ten warmup updates. Shading shows the interquartile range. Ratios are PyTorch time divided by Assembly/PTX time.
+The panels show update time **↓ Lower is better** and throughput **↑ Higher is
+better** at both contexts. Gray initial-native overlays use matching GPT2-scale
+measurements from their recorded source. The original five-size parameter
+baseline remains a separate comparison. [Initial-comparison data](training-initial-comparison.json)
+records the selected rows and coverage.
 
-| Layers / width | Parameters | Context | Assembly/PTX ms | PyTorch eager ms | PyTorch compiled ms | vs eager | vs compiled |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 12 / 768 | 86,508,434 | 128 | 73.35 | 98.31 | 82.41 | 1.340× | 1.124× |
-| 30 / 576 | 121,947,818 | 128 | 108.49 | 160.42 | 123.28 | 1.479× | 1.136× |
-| 12 / 768 | 86,508,434 | 1024 | 100.59 | 139.72 | 113.50 | 1.389× | 1.128× |
-| 30 / 576 | 121,947,818 | 1024 | 146.22 | 217.65 | 171.88 | 1.489× | 1.175× |
+| Layers × width | Context | Assembly/PTX ms ↓ | PyTorch eager ms ↓ | PyTorch compiled ms ↓ | Throughput vs compiled ↑ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 12 × 768 | 128 | 75.927 | 101.364 | 84.722 | 1.12× |
+| 30 × 576 | 128 | 110.818 | 168.783 | 126.263 | 1.14× |
+| 12 × 768 | 1024 | 102.080 | 142.736 | 115.983 | 1.14× |
+| 30 × 576 | 1024 | 145.174 | 222.631 | 177.168 | 1.22× |
 
-Values above 1× favor Assembly/PTX. Raw samples, environment records, source hashes, reproduction scripts and all numerical outcomes are in [JSON](gpt2-scale.json); [CSV](gpt2-scale.csv) contains one row per measurement.
+Assembly/PTX has a lower median update time than compiled PyTorch in 4 of 4 matched settings; throughput ratios range from 1.12× to 1.22×.
 
-Timing covers forward, backward and optimizer updates. Dataset preparation, process setup, JIT compilation, warmup and final checkpoint writes are excluded. Ordinary per-step input loading and runtime transfers remain inside the native measurements; PyTorch uploads prepared input windows before timing. Every build, numerical check and timed run shares an exclusive resource lock.
+Every median uses ninety samples: three repetitions of ten warmup and thirty
+measured updates. [JSON](gpt2-scale.json) and [CSV](gpt2-scale.csv) retain all
+modes, samples, source identities and environment details. A throughput ratio
+above 1× favors native code.
 
-Numerical coverage includes 8 fully independent trajectories from identical initial weights. The benchmark separately checks one-step gradients for each PyTorch mode, then uses native gradients to isolate optimizer agreement. These scopes remain distinct.
+Timing covers forward, cross-entropy, backward, gradient handling and optimizer
+updates. Setup, compilation, warmup and final checkpoint writes are excluded.
+Native per-step input loading and transfers remain inside timing; PyTorch
+preuploads prepared windows and schedule views. Builds, validation and timing
+share one resource lock and CPUs 0–15. [Benchmark methods](benchmark.md) give
+the complete protocol and reproduction command.
 
-| Layers / width | Context | Updates | Fully independent result | Failed tensor/field pairs | Failed elements |
-|---|---:|---:|---|---:|---:|
-| 12 / 768 | 128 | 1 | Pass | 0 | 0 |
-| 12 / 768 | 1024 | 1 | Pass | 0 | 0 |
-| 12 / 768 | 128 | 3 | Pass | 0 | 0 |
-| 12 / 768 | 1024 | 3 | Pass | 0 | 0 |
-| 30 / 576 | 128 | 1 | Pass | 0 | 0 |
-| 30 / 576 | 1024 | 1 | Pass | 0 | 0 |
-| 30 / 576 | 128 | 3 | Pass | 0 | 0 |
-| 30 / 576 | 1024 | 3 | Pass | 0 | 0 |
+## Numerical verification
 
-All 8 independent cases pass the original tolerances. Each report’s update count appears in the table. Initial-update and multi-update coverage remain distinct.
+Final strict trajectory outcomes: 4 of 4 final large-model independent F32 trajectory checks pass under the original tolerances.
+Each completed trajectory computes its own gradients and optimizer updates
+from identical initialization. Update counts and full tensor outcomes remain
+in [final validation](final-four-validation.json), with unchanged tolerances.
+Execution interruptions are recorded separately from numerical failures.
 
-2 earlier 30-layer attempts stopped during build or native execution under storage quota pressure. They reached no numerical comparison. Their original errors and logs, the lossless build-artifact relocation manifest and the subsequent independent retry reports remain in the JSON. Execution failures are counted separately from numerical outcomes.
+The benchmark also checks each mode's independent one-step loss and full
+gradients, then supplies native gradients to the optimizer isolation check.
+This is a distinct check from a full own-gradient trajectory. The completed
+[language experiment](scaling.md#language-training-and-held-out-loss) uses the
+smaller 8-layer, width-256 model; the GPT2-scale measurements here establish
+these models' recorded performance and numerical coverage.
 
-The compiled 30/576/S1024 reference stopped with SIGSEGV during checkpoint-check compilation before timing. Resuming the missing compiled record and remaining native record completed the sweep with the same benchmark source, cache, tolerances and timing budget. All ten previously completed timing records remain byte-identical; the crash log and preservation proof are retained in the JSON.
-
-These are correctness and performance smoke tests on a repeated byte corpus. Language quality, held-out loss and a complete training run require separate evaluation. Earlier numerical boundaries remain in the [history](performance-history.md) and [hardening report](hardening.md).
+The `reproduction_helpers` field in [final validation](final-four-validation.json)
+contains the exact external verification and publication helpers. The normal
+batch-one sweep can also be run with `build/benchmark.sh`, setting
+`BENCHMARK_SIZES='12:768 30:576'` and `BENCHMARK_CONTEXT=128` or `1024`.
