@@ -52,3 +52,27 @@ pipeline component cases, eight explicit alias cases, four independent training
 controls and nine exact-state K41 pairs. The additional pair exercises a cache
 that retains attention output while recomputing Q/K/V. The source audit records
 the scratch and original-rotary paths used after denied optional allocation.
+
+Source `6538596` applies the ReLU-squared derivative in the retained-input
+MLP gradient kernel's final stores. Ordinary and compensated entries retain
+their original ordered dot loops and the derivative's multiplication order.
+The existing cache and tile selection determine eligibility.
+
+| Layers / width | Context | Device batch | Accumulation | Before (ms) | After (ms) |
+|---|---:|---:|---:|---:|---:|
+| 4 / 512 | 1,024 | 8 | 1 | 58.56 | 57.87 |
+| 16 / 512 | 512 | 8 | 1 | 107.57 | 105.76 |
+| 6 / 960 | 65 | 1 | 3 | 93.62 | 92.39 |
+
+The quality-experiment geometry, 8/256/S128/B4, measures 7.97 to 8.01 ms;
+its third candidate repetition slows to 8.78 ms. This timing is inconclusive,
+and all samples remain in the record. The 4/1024/S129/B1 control is effectively
+flat at 59.76 to 59.79 ms. These pairs compare assembly/PTX revisions.
+
+[Cached derivative validation](cached-derivative-validation.json) retains
+56 component cases, six independent training controls and five exact-state
+41-update pairs. An initial component harness run races output initialization
+against a nonblocking stream; the unchanged production source passes after
+an explicit initialization barrier. Both the failed run and corrected harness
+results are preserved. Broader final-source checks and matched PyTorch
+measurements remain pending.
