@@ -41,3 +41,14 @@ BF16 training remains outside the verified F32 scope.
 samples, component and independent training reports, source identities,
 selected candidates and failure attribution. Historical figures and samples
 remain at their recorded revisions.
+
+Source `360e8b0` extends direct writes to Q/K/V, rotary outputs and the attention
+output. Its separate-output rotary kernel preserves the original arithmetic;
+the original 262 PTX entry bodies remain identical. The paired 4/512/S1024/B8
+update falls from 59.22 to 58.45 ms, and 16/512/S512/B8 from 107.99 to 107.47 ms.
+
+[Attention cache validation](attention-cache-validation.json) retains twenty
+pipeline component cases, eight explicit alias cases, four independent training
+controls and nine exact-state K41 pairs. The additional pair exercises a cache
+that retains attention output while recomputing Q/K/V. The source audit records
+the scratch and original-rotary paths used after denied optional allocation.
