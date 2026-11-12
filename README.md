@@ -156,6 +156,11 @@ The model-size history spans 5.214–9.169× the original native throughput.
 
 ![Training performance improvement over time](docs/training-progress.svg)
 
+Subsequent [activation cache optimizations](docs/cache-optimization.md) reduce
+the paired width-512 update times while preserving complete native states.
+Their raw samples and validation are recorded separately from the matched
+PyTorch figures above.
+
 The new complete native inference comparison is incremental from `c26e927` to
 `3285b90`: the four requests measure 0.978–1.014× throughput. Every
 token/logit output matches bit for bit; short independent F32 and generation-BF16
