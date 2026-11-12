@@ -2449,6 +2449,10 @@ section .bss
     activation_cache_total_bytes resq 1
 %endif
     forward_activation_snapshot_active resq 1
+    forward_mlp_res1_ptr resq 1
+    forward_mlp_ln2_ptr resq 1
+    forward_mlp_preactivation_ptr resq 1
+    forward_mlp_activated_ptr resq 1
 %endif
     d_transition_resid resq 1
     d_transition_x0 resq 1
@@ -5764,6 +5768,50 @@ extern adamw_packed_parameter_offset
 %%kv_done:
 %endmacro
 
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+; Bind read/write views without changing the owned scratch pointers or logical
+; tensor aliases. Actual training forwards produce all ten base cache slices
+; directly. Replay, validation, generation and denied allocation retain scratch.
+; Argument 1 also prepares FC/activation views after their slots are bound.
+%macro PREPARE_FORWARD_ACTIVATION_VIEWS 1
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES1_SLOT * 8]
+    mov rax, [d_ptrs + rax]
+    mov [forward_mlp_res1_ptr], rax
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
+    mov rax, [d_ptrs + rax]
+    mov [forward_mlp_ln2_ptr], rax
+%if %1
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
+    mov rax, [d_ptrs + rax]
+    mov [forward_mlp_preactivation_ptr], rax
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
+    mov rax, [d_ptrs + rax]
+    mov [forward_mlp_activated_ptr], rax
+%endif
+    cmp qword [forward_activation_snapshot_active], 0
+    je %%ready
+    cmp qword [d_forward_activation_cache], 0
+    je %%ready
+    cmp byte [gen_active], 0
+    jne %%ready
+    cmp byte [val_active], 0
+    jne %%ready
+    mov rax, [forward_loop_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    mov [forward_mlp_res1_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [forward_mlp_ln2_ptr], rax
+%if %1
+    add rax, RMS_PROBE_BYTES
+    mov [forward_mlp_activated_ptr], rax
+    add rax, (4 * RMS_PROBE_BYTES)
+    mov [forward_mlp_preactivation_ptr], rax
+%endif
+%%ready:
+%endmacro
+%endif
+
 %macro RUN_FORWARD_ATTENTION_OUTPUT 0
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -5987,6 +6035,13 @@ extern adamw_packed_parameter_offset
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
     lea rax, [d_ptrs + r10]
     mov [kernel_args + 3 * 8], rax
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    PREPARE_FORWARD_ACTIVATION_VIEWS 0
+    lea rax, [forward_mlp_res1_ptr]
+    mov [kernel_args + 2 * 8], rax
+    lea rax, [forward_mlp_ln2_ptr]
+    mov [kernel_args + 3 * 8], rax
+%endif
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 4 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ROW_STRIDE * 8]
@@ -6083,6 +6138,11 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 %macro RUN_FORWARD_MLP 0
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    mov r13, [forward_loop_index]
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    PREPARE_FORWARD_ACTIVATION_VIEWS 1
+%endif
 %ifndef FUSE_RACE
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -6155,11 +6215,19 @@ extern adamw_packed_parameter_offset
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_LN2_SLOT * 8]
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_PARAM_SLOT * 8]
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    lea rax, [forward_mlp_ln2_ptr]
+%else
     lea rax, [d_ptrs + r10]
+%endif
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_ptrs + r11]
     mov [kernel_args + 1 * 8], rax
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    lea rax, [forward_mlp_preactivation_ptr]
+%else
     lea rax, [d_ptrs + r14]
+%endif
     mov [kernel_args + 2 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_TOKEN_ROWS * 8]
     mov [kernel_args + 3 * 8], rax
@@ -6294,12 +6362,6 @@ extern adamw_packed_parameter_offset
     add rsp, 40
     call cuda_ctx_synchronize
 %%fc_matmul_done:
-%ifdef FUSE_RACE_ACTIVATION_CACHE
-    cmp qword [forward_activation_snapshot_active], 0
-    je %%fc_snapshot_done
-    SNAPSHOT_FORWARD_ACTIVATION BW_ACT1, (6 * RMS_PROBE_BYTES), MLP_PROBE_BYTES
-%%fc_snapshot_done:
-%endif
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -6327,9 +6389,17 @@ extern adamw_packed_parameter_offset
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_FC_OUTPUT_SLOT * 8]
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    lea rax, [forward_mlp_preactivation_ptr]
+%else
     lea rax, [d_ptrs + r10]
+%endif
     mov [kernel_args + 0 * 8], rax
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    lea rax, [forward_mlp_activated_ptr]
+%else
     lea rax, [d_ptrs + r11]
+%endif
     mov [kernel_args + 1 * 8], rax
     lea rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_VALUES * 8]
     mov [kernel_args + 2 * 8], rax
@@ -6398,7 +6468,11 @@ extern adamw_packed_parameter_offset
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_ACTIVATION_SLOT * 8]
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_PARAM_SLOT * 8]
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    lea rax, [forward_mlp_activated_ptr]
+%else
     lea rax, [d_ptrs + r10]
+%endif
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_ptrs + r11]
     mov [kernel_args + 1 * 8], rax
@@ -6569,7 +6643,11 @@ extern adamw_packed_parameter_offset
     mov r10, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES1_SLOT * 8]
     mov r11, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_PROJ_OUTPUT_SLOT * 8]
     mov r14, [layer_forward_plan_in + r13 + FORWARD_PLAN_RES2_SLOT * 8]
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    lea rax, [forward_mlp_res1_ptr]
+%else
     lea rax, [d_ptrs + r10]
+%endif
     mov [kernel_args + 0 * 8], rax
     lea rax, [d_ptrs + r11]
     mov [kernel_args + 1 * 8], rax
@@ -14565,6 +14643,9 @@ generation_reforward:
     mov rbx, [d_frontier_norm]
     mov [d_ptrs + rax], rbx
     STREAM_FRONTIER_PARAMETER 3
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    mov qword [forward_activation_snapshot_active], 1
+%endif
     RUN_FORWARD_ATTENTION_OUTPUT
     mov r12, [forward_loop_index]
     mov r13, r12
@@ -14583,13 +14664,9 @@ generation_reforward:
     mov [d_ptrs + rax], rbx
     STREAM_FRONTIER_PARAMETER 4
     STREAM_FRONTIER_PARAMETER 5
-%ifdef FUSE_RACE_ACTIVATION_CACHE
-    mov qword [forward_activation_snapshot_active], 1
-%endif
     RUN_FORWARD_MLP
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     mov qword [forward_activation_snapshot_active], 0
-    COPY_BLOCK_ACTIVATIONS 0
 %endif
     mov r12, [forward_loop_index]
     mov r13, r12
