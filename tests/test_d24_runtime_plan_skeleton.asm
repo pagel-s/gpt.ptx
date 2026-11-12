@@ -1513,6 +1513,9 @@ section .data
     rmsnorm_warp_rows_kernel_name db "rmsnorm_warp_rows_f32", 0
     rotary_qk_kernel_name db "rotary_qk_rmsnorm_f32", 0
     rotary_qk_pair_kernel_name db "rotary_qk_rmsnorm_pair_f32", 0
+%ifdef FUSE_RACE_QKV_CACHE
+    rotary_qk_pair_out_kernel_name db "rotary_qk_rmsnorm_pair_out_f32", 0
+%endif
     rotary_qk_backward_pair_kernel_name db "rotary_qk_rmsnorm_backward_pair_f32", 0
     rotary_qk_backward_kernel_name db "rotary_qk_rmsnorm_backward_f32", 0
 %ifdef D24_BATCHED_TRAINING
@@ -2309,6 +2312,11 @@ section .bss
     cu_func_rotary_qk resq 1
     cu_func_rotary_qk_backward resq 1
     cu_func_rotary_qk_pair resq 1
+%ifdef FUSE_RACE_QKV_CACHE
+    cu_func_rotary_qk_pair_out resq 1
+    forward_rotary_q_output_ptr resq 1
+    forward_rotary_k_output_ptr resq 1
+%endif
     cu_func_rotary_qk_backward_pair resq 1
     cu_func_attention_scores resq 1
     cu_func_attention_scores_tiled resq 1
@@ -3524,6 +3532,27 @@ extern adamw_packed_parameter_offset
 ; Select an occupancy-friendly tile for short activation matrices. Kernel
 ; arguments are canonical M/K/N pointers at every forward/recompute call site.
 %ifdef FUSE_RACE_ACTIVATION_CACHE
+; Redirect only a live training producer's logical view; scratch ownership and
+; the cache layout are unchanged. Replay, generation, validation and denied
+; optional allocation retain the scratch pointer bound by the caller.
+%macro BIND_FORWARD_CACHE_VIEW 2
+    cmp qword [forward_activation_snapshot_active], 0
+    je %%done
+    cmp qword [d_forward_activation_cache], 0
+    je %%done
+    cmp byte [gen_active], 0
+    jne %%done
+    cmp byte [val_active], 0
+    jne %%done
+    mov rax, [forward_loop_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, %2
+    mov rbx, [layer_forward_plan_in + r13 + %1 * 8]
+    mov [d_ptrs + rbx], rax
+%%done:
+%endmacro
+
 ; SNAPSHOT_FORWARD_ACTIVATION source-pointer, byte-offset, byte-count.
 ; Every training pass writes a fresh complete set before any backward read.
 %macro SNAPSHOT_FORWARD_ACTIVATION 3
@@ -5051,6 +5080,30 @@ extern adamw_packed_parameter_offset
     lea rax, [d_ptrs + r10]
     mov [kernel_args + 8 * 8], rax
     mov rdi, [cu_func_rotary_qk_pair]
+%ifdef FUSE_RACE_QKV_CACHE
+    mov qword [forward_rotary_q_output_ptr], 0
+    cmp qword [forward_activation_snapshot_active], 0
+    je %%rotary_outputs_ready
+    cmp qword [d_forward_activation_cache], 0
+    je %%rotary_outputs_ready
+    cmp byte [gen_active], 0
+    jne %%rotary_outputs_ready
+    cmp byte [val_active], 0
+    jne %%rotary_outputs_ready
+    mov rax, [forward_loop_index]
+    imul rax, ACTIVATION_CACHE_LAYER_BYTES
+    add rax, [d_forward_activation_cache]
+    add rax, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES)
+    mov [forward_rotary_q_output_ptr], rax
+    add rax, RMS_PROBE_BYTES
+    mov [forward_rotary_k_output_ptr], rax
+    lea rax, [forward_rotary_q_output_ptr]
+    mov [kernel_args + 9 * 8], rax
+    lea rax, [forward_rotary_k_output_ptr]
+    mov [kernel_args + 10 * 8], rax
+    mov rdi, [cu_func_rotary_qk_pair_out]
+%%rotary_outputs_ready:
+%endif
 %else
     mov rdi, [cu_func_rotary_qk]
 %endif
@@ -5072,6 +5125,19 @@ extern adamw_packed_parameter_offset
     call cuda_launch_kernel
     add rsp, 40
     call cuda_ctx_synchronize
+%ifdef FUSE_RACE_QKV_CACHE
+    cmp qword [forward_rotary_q_output_ptr], 0
+    je %%rotary_views_ready
+    mov r13, [forward_loop_index]
+    imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_Q_OUTPUT_SLOT * 8]
+    mov rbx, [forward_rotary_q_output_ptr]
+    mov [d_ptrs + rax], rbx
+    mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_K_OUTPUT_SLOT * 8]
+    mov rbx, [forward_rotary_k_output_ptr]
+    mov [d_ptrs + rax], rbx
+%%rotary_views_ready:
+%endif
 %%rotary_post_launch:
 
     mov r12, [forward_loop_index]
@@ -7911,6 +7977,12 @@ _start:
     mov rsi, [cu_module]
     lea rdx, [rotary_qk_pair_kernel_name]
     call cuda_module_get_function
+%ifdef FUSE_RACE_QKV_CACHE
+    lea rdi, [cu_func_rotary_qk_pair_out]
+    mov rsi, [cu_module]
+    lea rdx, [rotary_qk_pair_out_kernel_name]
+    call cuda_module_get_function
+%endif
     lea rdi, [cu_func_rotary_qk_backward_pair]
     mov rsi, [cu_module]
     lea rdx, [rotary_qk_backward_pair_kernel_name]
@@ -14481,21 +14553,26 @@ generation_reforward:
     mov rax, [layer_forward_plan_in + r14 + FORWARD_PLAN_V_OUTPUT_SLOT * 8]
     mov rbx, [BW_ACT5]
     mov [d_ptrs + rax], rbx
+%ifdef FUSE_RACE_ACTIVATION_CACHE
+    mov qword [forward_activation_snapshot_active], 1
+%endif
+%ifdef FUSE_RACE_QKV_CACHE
+    mov r13, r14
+    BIND_FORWARD_CACHE_VIEW FORWARD_PLAN_Q_OUTPUT_SLOT, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES)
+    BIND_FORWARD_CACHE_VIEW FORWARD_PLAN_K_OUTPUT_SLOT, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES)
+    BIND_FORWARD_CACHE_VIEW FORWARD_PLAN_V_OUTPUT_SLOT, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES)
+%endif
     RUN_FORWARD_PROJECTION FORWARD_PLAN_Q_PARAM_SLOT, FORWARD_PLAN_Q_OUTPUT_ROW, FORWARD_PLAN_Q_OUTPUT_SLOT, ACT_Q_KIND, attention_q_weight_seed_in, 0, frontier_q_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_K_PARAM_SLOT, FORWARD_PLAN_K_OUTPUT_ROW, FORWARD_PLAN_K_OUTPUT_SLOT, ACT_K_KIND, attention_k_weight_seed_in, 1, frontier_k_output_file
     RUN_FORWARD_PROJECTION FORWARD_PLAN_V_PARAM_SLOT, FORWARD_PLAN_V_OUTPUT_ROW, FORWARD_PLAN_V_OUTPUT_SLOT, ACT_V_KIND, attention_v_weight_seed_in, 2, frontier_v_output_file
 %ifdef FUSE_RACE_QKV_CACHE
-%ifdef FUSE_RACE_QKV_RECOMPUTE_LN1
-    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 2 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT4, 0
-%else
-    COPY_CACHED_ACTIVATION_SLICES 0, 3, d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 3 * RMS_PROBE_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES)
+%ifndef FUSE_RACE_QKV_RECOMPUTE_LN1
+    ; Q/K/V are produced in their cache slices; LN1 keeps its original copy.
+    COPY_CACHED_ACTIVATION_SLICES 0, 1, d_frontier_norm, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES), BW_ACT4, 0, BW_ACT4, 0
 %endif
 %endif
     RUN_FORWARD_ROTARY FORWARD_PLAN_Q_OUTPUT_SLOT, 0, frontier_q_rotary_output_file
     RUN_FORWARD_ROTARY FORWARD_PLAN_K_OUTPUT_SLOT, 1, frontier_k_rotary_output_file
-%ifdef FUSE_RACE_QKV_CACHE
-    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT3, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 4 * RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES), BW_ACT4, (ACTIVATION_CACHE_BASE_LAYER_BYTES + 5 * RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES), BW_ACT4, 0
-%endif
     RUN_FORWARD_SCORE frontier_scores_output_file
     RUN_FORWARD_KV_PRESERVE_Q
 
@@ -14604,6 +14681,9 @@ generation_reforward:
     mov rax, [layer_forward_plan_in + r13 + FORWARD_PLAN_ATTN_OUTPUT_SLOT * 8]
     mov rbx, [BW_ACT4]
     mov [d_ptrs + rax], rbx
+%ifdef FUSE_RACE_ATTENTION_CACHE
+    BIND_FORWARD_CACHE_VIEW FORWARD_PLAN_ATTN_OUTPUT_SLOT, ACTIVATION_CACHE_BASE_LAYER_BYTES
+%endif
     RUN_FORWARD_KV_CACHE_DECODE frontier_kv_decode_attention_output_file
 %ifdef FUSE_RACE_ACTIVATION_CACHE
     ; Training produces probabilities directly in the layer cache. Generation,
@@ -14624,11 +14704,6 @@ generation_reforward:
 .forward_probs_cache_bound:
 %endif
     RUN_FORWARD_ATTENTION_VALUE frontier_probs_output_file, frontier_attention_value_output_file
-%ifdef FUSE_RACE_QKV_CACHE
-    COPY_CACHED_ACTIVATION_SLICES 0, 2, BW_ACT5, (ACTIVATION_CACHE_BASE_LAYER_BYTES + RMS_PROBE_BYTES + ACTIVATION_CACHE_QKV_LN1_BYTES), BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, BW_ACT4, 0
-%elifdef FUSE_RACE_ATTENTION_CACHE
-    SNAPSHOT_FORWARD_ACTIVATION BW_ACT4, ACTIVATION_CACHE_BASE_LAYER_BYTES, RMS_PROBE_BYTES
-%endif
     mov r12, [forward_loop_index]
     mov r13, r12
     imul r13, LAYER_FORWARD_PLAN_ROW_BYTES
@@ -14643,9 +14718,6 @@ generation_reforward:
     mov rbx, [d_frontier_norm]
     mov [d_ptrs + rax], rbx
     STREAM_FRONTIER_PARAMETER 3
-%ifdef FUSE_RACE_ACTIVATION_CACHE
-    mov qword [forward_activation_snapshot_active], 1
-%endif
     RUN_FORWARD_ATTENTION_OUTPUT
     mov r12, [forward_loop_index]
     mov r13, r12
