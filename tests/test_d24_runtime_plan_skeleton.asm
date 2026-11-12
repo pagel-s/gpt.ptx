@@ -1469,6 +1469,16 @@ extern print_uint
 %define POLICY_PERSISTENT_ALLOCATION_ROWS 6
 %define POLICY_ACTIVATION_WORKSPACE_ROWS 7
 
+; Compensate dense forward and backward dots in extended 13--16 head F32 models.
+; Smaller models and generic/BF16 consumers retain the original entry points.
+%ifdef FUSE_RACE
+%if (D24_HIDDEN_DIM >= 832) && (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0)
+%ifndef D24_BF16_ACT
+%define FUSE_RACE_WIDE_STABLE_DENSE 1
+%endif
+%endif
+%endif
+
 section .data
     msg_ok db "D24 runtime plan skeleton passed", 10
     msg_ok_len equ $ - msg_ok
@@ -1560,14 +1570,38 @@ section .data
     matmul_transb_kernel_name db "matmul_transb", 0
     matmul_transb_row_kernel_name db "matmul_transb_row_f32", 0
     matmul_transb_tiled64_kernel_name db "matmul_transb_tiled64", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_small16_kernel_name db "matmul_transb_small16_f32_compensated", 0
+%else
     matmul_transb_small16_kernel_name db "matmul_transb_small16_f32", 0
+%endif
     copy_block_activations_kernel_name db "copy_block_activations_f32", 0
     copy_cached_slices_kernel_name db "copy_cached_activation_slices_f32", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_small_kernel_name db "matmul_transb_small_f32_compensated", 0
+%else
     matmul_transb_small_kernel_name db "matmul_transb_small_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_async64_kernel_name db "matmul_transb_async64_f32_compensated", 0
+%else
     matmul_transb_async64_kernel_name db "matmul_transb_async64_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_async64_reg8x8_kernel_name db "matmul_transb_async64_reg8x8_f32_compensated", 0
+%else
     matmul_transb_async64_reg8x8_kernel_name db "matmul_transb_async64_reg8x8_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32_compensated", 0
+%else
     matmul_transb_async64x32_kernel_name db "matmul_transb_async64x32_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128_compensated", 0
+%else
     matmul_transb_tiled128_kernel_name db "matmul_transb_tiled128", 0
+%endif
     weight_mirror_gen dq 1
     attention_scores_mma_kernel_name db "attention_scores_mma", 0
     attention_scores_mma_f32qk_kernel_name db "attention_scores_mma_f32qk", 0
@@ -1578,22 +1612,82 @@ section .data
     matmul_transb_mma_tiled_f32a_kernel_name db "matmul_transb_mma_tiled_f32a", 0
     matmul_transb_mma_tiled_f32both_kernel_name db "matmul_transb_mma_tiled_f32both", 0
     f32_to_bf16_kernel_name db "f32_to_bf16", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64_compensated", 0
+%else
     matmul_transb_backward_a_tile64_kernel_name db "matmul_transb_backward_a_tile64", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32_compensated", 0
+%else
     matmul_transb_backward_a_reg32_kernel_name db "matmul_transb_backward_a_reg32_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_reg8_kernel_name db "matmul_transb_backward_a_reg8_f32_compensated", 0
+%else
     matmul_transb_backward_a_reg8_kernel_name db "matmul_transb_backward_a_reg8_f32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16_compensated", 0
+%else
     matmul_transb_backward_a_tile16_kernel_name db "matmul_transb_backward_a_tile16", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32_compensated", 0
+%else
     matmul_transb_backward_a_tile32_kernel_name db "matmul_transb_backward_a_tile32", 0
+%endif
     matmul_transb_backward_a_kernel_name db "matmul_transb_backward_a", 0
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_kernel_name db "matmul_transb_backward_b_tile64_compensated", 0
+%else
     matmul_transb_backward_b_tile64_kernel_name db "matmul_transb_backward_b_tile64", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_reduce_kernel_name db "matmul_transb_backward_b_tile64_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile64_reduce_kernel_name db "matmul_transb_backward_b_tile64_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16_compensated", 0
+%else
     matmul_transb_backward_b_tile16_kernel_name db "matmul_transb_backward_b_tile16", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile16_reduce_kernel_name db "matmul_transb_backward_b_tile16_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32_compensated", 0
+%else
     matmul_transb_backward_b_tile32_kernel_name db "matmul_transb_backward_b_tile32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_long_kernel_name db "matmul_transb_backward_b_tile32_long_compensated", 0
+%else
     matmul_transb_backward_b_tile32_long_kernel_name db "matmul_transb_backward_b_tile32_long", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_reg32_kernel_name db "matmul_transb_backward_b_tile64_reg32_compensated", 0
+%else
     matmul_transb_backward_b_tile64_reg32_kernel_name db "matmul_transb_backward_b_tile64_reg32", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile32_reduce_kernel_name db "matmul_transb_backward_b_tile32_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile32_long_reduce_kernel_name db "matmul_transb_backward_b_tile32_long_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile32_long_reduce_kernel_name db "matmul_transb_backward_b_tile32_long_reduce", 0
+%endif
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    matmul_transb_backward_b_tile64_reg32_reduce_kernel_name db "matmul_transb_backward_b_tile64_reg32_reduce_compensated", 0
+%else
     matmul_transb_backward_b_tile64_reg32_reduce_kernel_name db "matmul_transb_backward_b_tile64_reg32_reduce", 0
+%endif
     matmul_transb_backward_b_kernel_name db "matmul_transb_backward_b", 0
     matmul_transb_backward_a_tiled64_kernel_name db "matmul_transb_backward_a_tiled64", 0
     matmul_transb_backward_b_tiled64_kernel_name db "matmul_transb_backward_b_tiled64", 0
