@@ -112,7 +112,7 @@ tails and cross-entropy metrics.
 ## Training performance
 
 RTX 4080, F32, context 128 bytes, device batch one and accumulation one.
-Current source `3285b90` covers five model sizes from 0.92M to 51.64M parameters.
+Recorded source `3285b90` covers five model sizes from 0.92M to 51.64M parameters.
 Training timings include forward, backward and both optimizers, excluding data
 preparation, setup, compilation and final checkpoint writes. Each point retains ninety samples;
 builds, validation and timing share one exclusive lock and CPUs 0–15.

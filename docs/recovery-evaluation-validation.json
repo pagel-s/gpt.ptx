@@ -994,5 +994,76 @@
     "asm/training_sha256.inc": true,
     "ptx/kernels.ptx": true,
     "tests/test_d24_runtime_plan_skeleton.asm": true
+  },
+  "integrated_validation": {
+    "source_revision": "4d8b25c",
+    "cpu_tests": 34,
+    "cpu_command": "python -m unittest discover -s tests -p test_*.py",
+    "cpu_result": "34 tests, 2.196s, OK",
+    "workflow_command": "DEVICE_BATCH_SIZE=3 D24_GRAD_ACCUM_STEPS=2 VERIFY_REFERENCE=1 bash build/verify_workflow.sh",
+    "workflow_profiles": {
+      "small": {
+        "depth": 4,
+        "width": 128,
+        "context": 32
+      },
+      "medium": {
+        "depth": 6,
+        "width": 192,
+        "context": 64
+      },
+      "custom": {
+        "depth": 8,
+        "width": 256,
+        "context": 128
+      }
+    },
+    "device_batch": 3,
+    "accumulation": 2,
+    "updates": 3,
+    "independent_logit_max_abs": {
+      "small_decode": 1.49012e-07,
+      "small_replay": 1.49012e-07,
+      "medium_decode": 7.15256e-07,
+      "medium_replay": 6.55651e-07,
+      "custom_decode": 8.34465e-07,
+      "custom_replay": 1.43051e-06
+    },
+    "process_traces": "All preparation, encoding, training, promotion, decode and replay stages recorded; no Python process in production stages. NumPy reference ran afterward.",
+    "oracle_logs": {
+      "small": "small decode: independent growing-context logits verified, max_abs_error=1.49012e-07\nsmall replay: independent growing-context logits verified, max_abs_error=1.49012e-07\nsmall: receipt, exact checkpoint extents, finite updated moments and both inference engines verified\n",
+      "medium": "medium decode: independent growing-context logits verified, max_abs_error=7.15256e-07\nmedium replay: independent growing-context logits verified, max_abs_error=6.55651e-07\nmedium: receipt, exact checkpoint extents, finite updated moments and both inference engines verified\n",
+      "custom": "custom decode: independent growing-context logits verified, max_abs_error=8.34465e-07\ncustom replay: independent growing-context logits verified, max_abs_error=1.43051e-06\ncustom: receipt, exact checkpoint extents, finite updated moments and both inference engines verified\n"
+    },
+    "trace_sha256": {
+      "custom.build.execve": "844b92d737afa7a8fc89a5ee9dba9e5ba2b9ac0e7f4753ae824f334152c48ebf",
+      "custom.decode.execve": "9f86392406c704802a449774dc7b7c1c41bc53be839232aefd1d10d4db0c6f4b",
+      "custom.encode.execve": "a8115d319143455665727dc8fbbf7c02c6aa23398e666cf9721e028609598335",
+      "custom.promote.execve": "1045c1d775904c00ab5290953559dbbd4593743d94626f427440d5c8f0c991bc",
+      "custom.replay.execve": "1198948855e6161c6b886dfca068220719cbbe1836762381feb58cd2cda363ce",
+      "custom.tokens_build.execve": "1b5cbaef7e6091b941e59d5b4c51e12579e7080878b5248190d85da1b48cb65b",
+      "custom.train.execve": "cbaa792186c1e04a6741fcdcf00bd7b93b44dfc04e302e710fed854e815506da",
+      "medium.build.execve": "4831d1c733a9273cef32e471a4adbb709d91bd79006d812ec79d249b70c924af",
+      "medium.decode.execve": "e8cacc3c2c99cca708bfa11fb6ffb13c95d238196aa7e33fa5a3977038b3da37",
+      "medium.encode.execve": "e861a4c6ecd0a5c8873f2fb5a02d6baec1b722ec6ef6a91cefa782372488089a",
+      "medium.promote.execve": "d2c1208946134fd9f2aa9702c02aa07b8895174500a667133945f51a65099a53",
+      "medium.replay.execve": "51f83e0b28e526cedd9d1dca0edc74f20f585e457bdd955ad948c47ccd8ec53a",
+      "medium.tokens_build.execve": "ae30bd0068ae9433976e7ec905b6fa3a6865c6df942e6bebe83f70d29b95eead",
+      "medium.train.execve": "f2ae05d4cf34f7fcb71549cb8772825f4c1ae23d90b815c82cc574a29fc786ef",
+      "small.build.execve": "d44f21b1ace1e5dd86fb4d172f295c9c5da3118f22e9de32e491861d67552977",
+      "small.decode.execve": "516d74bdcb6a326b96bf95807ec76f71c997d8ed0e91128c164331959f3ce23a",
+      "small.encode.execve": "4d977a96c9ba7b84c3eab4fcfba71fe21eed30844e44aeb9180b38e3d684e486",
+      "small.promote.execve": "9b83daa6c3fda710155d940e2905eb8b810e09937ca4bfc9d8c457389f33718b",
+      "small.replay.execve": "e881bf4c2083b775887bd6a138af00d779994d574ef1591c83201e38c3ecaa05",
+      "small.tokens_build.execve": "63a2a958b52030d3fea6d495959e3e836e2f3c07f7d2502d5a5633f03e66c6b5",
+      "small.train.execve": "839b176cadfe3cb90d5a1310e023485e014ebd5111daff91040d2d8280b8867f"
+    },
+    "evidence": "/var/tmp/bmc-integrated-workflow/baremetalchat-verify.eKEUNX/report",
+    "preserved_assembler_failure": {
+      "first_attempt": "/var/tmp/bmc-integrated-workflow/baremetalchat-verify.dD74zi",
+      "failure": "NASM3.01 SIGSEGV during traced small.build",
+      "diagnostic": "Same retained inputs rebuilt successfully without tracing; unchanged full traced retry passed all3profiles. No source or compiler change.",
+      "retry_log": "/tmp/bmc-integrated-workflow-attempt2.log"
+    }
   }
 }

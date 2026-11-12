@@ -68,7 +68,7 @@ The complete workflows passed on Linux/RTX 4080 on 2026-11-11. All three
 configurations completed preparation, three real optimizer steps, checkpoint
 promotion, decode/replay and independent inference checks.
 
-Current source `3285b90` completes the one-context follow-up to `c26e927`.
+Source `3285b90` completes the one-context follow-up to `c26e927`.
 One further Astra Ultra context evaluated 5 candidates and selected 4 assembly/PTX commits after the first 5 contexts selected 17 of 25 candidates.
 Source `3285b90` passes 34 CPU tests, 17 fully independent training cases and 3 B3/A2/K3 production workflows through promotion, decode/replay and independent logits. Seven K41 native pairs preserve complete states. Fresh training
 comparisons cover five core sizes and 19 scaling geometries; four
