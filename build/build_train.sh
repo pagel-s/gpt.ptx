@@ -119,10 +119,11 @@ lookup=${schedule}_value_embed_lookup_initial_i64.bin
 # live mean gradients before reading them. They provide compile-time sizes.
 zero_placeholder() {
   local bytes=$1; shift
-  local name
+  local name prefix=
+  if [[ ${EVALUATION_PREPARE:-0} == 1 ]]; then prefix=${BENCHMARK_PREFIX}_; fi
   for name in "$@"; do
-    truncate -s 0 "tests/benchmark_schedule/$name"
-    truncate -s "$bytes" "tests/benchmark_schedule/$name"
+    truncate -s 0 "tests/benchmark_schedule/${prefix}${name}"
+    truncate -s "$bytes" "tests/benchmark_schedule/${prefix}${name}"
   done
 }
 zero_placeholder "$((padded_vocab * dim * 4))" \

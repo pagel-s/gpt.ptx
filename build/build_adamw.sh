@@ -10,13 +10,22 @@ done
 [[ ${FUSE_KLOOP_STEPS:-} =~ ^[1-9][0-9]*$ && ${#FUSE_KLOOP_STEPS} -le 9 ]] || { echo 'expected positive FUSE_KLOOP_STEPS' >&2; exit 2; }
 BUILD_VALUES=$(bash tools/build_info.sh adamw "$BENCHMARK_PREFIX")
 eval "$BUILD_VALUES"
-./build/plan_info step tests/benchmark_schedule/d24_adamw_step_i64.bin 1
+if [[ ${EVALUATION_PREPARE:-0} != 1 ]]; then
+  ./build/plan_info step tests/benchmark_schedule/d24_adamw_step_i64.bin 1
+fi
 defines=(
   -DTOKEN_EMBEDDINGS -DFUSE_ADAMW_CHAIN -DFUSE_ADAMW -DFUSE_KLOOP -DFUSE_KLOOP_REAL_HEAD
   "-DFUSE_KLOOP_STEPS=$FUSE_KLOOP_STEPS"
 )
 if [[ ${FUSE_PROFILE:-0} == 1 ]]; then defines+=(-DFUSE_PROFILE); fi
-if (( ADAMW_GRAD_ACCUM > 1 )); then
+if [[ ${EVALUATION_PREPARE:-0} == 1 ]]; then
+  defines+=(
+    "-DADAMW_X0_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_d24_frontier_backward_x0_f32.bin\""
+    "-DADAMW_TRANSITION_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_d24_frontier_backward_all_transition_scalars_f32.bin\""
+    "-DADAMW_VALUE_STREAM_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_d24_frontier_backward_all_value_stream_samples_f32.bin\""
+    "-DADAMW_LM_HEAD_GRAD_BIN=\"tests/benchmark_schedule/${BENCHMARK_PREFIX}_d24_lm_head_weight_grad_sample_f32.bin\""
+  )
+elif (( ADAMW_GRAD_ACCUM > 1 )); then
   defines+=(
     '-DADAMW_X0_GRAD_BIN="tests/benchmark_schedule/d24_frontier_backward_x0_mean_f32.bin"'
     '-DADAMW_TRANSITION_GRAD_BIN="tests/benchmark_schedule/d24_frontier_backward_all_transition_scalars_mean_f32.bin"'

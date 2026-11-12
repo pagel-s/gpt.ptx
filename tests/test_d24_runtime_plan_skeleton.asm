@@ -7233,6 +7233,8 @@ extern adamw_packed_parameter_offset
 %endmacro
 
 _start:
+    mov rdi, rsp
+    call evaluation_parse_arguments
     ; .bss 2GB diet: the large host mirrors live in anonymous mmaps (zero-filled
     ; like bss) so wide token-row profiles stay under the R_X86_64_32S limit.
     MMAP_HOST_BUF value_stream_carried_seed_ptr, D24_LAYER_COUNT * layer3_value_stream_seed_in_size
@@ -7280,8 +7282,14 @@ _start:
     cmp rax, D24_VOCAB_SIZE
     jne fail
 %endif
+    cmp byte [evaluation_requested], 0
+    jne .evaluation_mode
     call load_dataloader_manifest
     call load_generation_manifest
+    jmp .execution_mode_ready
+.evaluation_mode:
+    call evaluation_begin
+.execution_mode_ready:
 %ifdef FUSE_KLOOP
     ; A new training invocation owns the shared checkpoint output paths. Any
     ; failure must leave no receipt permitting promotion of partial/stale data.
@@ -8492,6 +8500,8 @@ generation_reforward:
 .microbatch_slice_allocated:
     mov r13, [microbatch_active_row]
     imul r13, MICRO_BATCH_ROW_BYTES
+    cmp byte [evaluation_requested], 0
+    jne .microbatch_slice_ready
     ; generation replays already updated the host slice window in place
     cmp byte [gen_replay], 0
     jne .microbatch_slice_ready
@@ -8547,6 +8557,8 @@ generation_reforward:
     inc rcx
     jmp .gen_window_capture_loop
 .gen_window_captured:
+    cmp byte [evaluation_requested], 0
+    jne .window_recorded
     cmp byte [val_active], 0
     jne .val_window_record
     WRITE_OUTPUT bounded_window_tokens_file, gen_window_buf, D24_BOUNDED_TOKEN_ROWS * 4
@@ -14771,6 +14783,8 @@ generation_reforward:
     add rsp, 40
     call cuda_ctx_synchronize
 %endif
+    cmp byte [evaluation_requested], 0
+    jne evaluation_window_complete
 %ifdef FUSE_RACE
     ; train passes keep the logits on device (ce_loss_rows consumes them
     ; there); val/gen replays still need the host mirror for window commits
@@ -19291,6 +19305,9 @@ generation_cleanup:
     call sys_exit
 
 fail:
+    ; Evaluation owns only its result file, including on a failed invocation.
+    cmp byte [evaluation_requested], 0
+    jne .report
     mov qword [suppress_output], 0
     ; The summary is best effort: an unwritable output must not re-enter fail.
     WRITE_OUTPUT summary_file, summary_buf, SUMMARY_BYTES, .report
@@ -21980,6 +21997,8 @@ benchmark_step_mark:
 
 ; Shared CPU-only token-shard implementation, also tested independently.
 TOKEN_SHARDS_IMPLEMENTATION
+
+%include "evaluate.inc"
 
 section .rodata
 %ifdef D24_BF16_ACT
