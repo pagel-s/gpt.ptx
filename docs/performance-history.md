@@ -280,3 +280,14 @@ the source benchmark metadata. [CSV summaries](training-progress.csv) contain
 the displayed values. The [original plot](training-performance.svg),
 [original raw measurements](training-performance.json) and
 [original methodology](benchmark.md) remain available.
+
+## GPT-2-scale extension
+
+Source `31ce395` adds training measurements at 12 layers/width 768 (86.51M
+parameters) and 30 layers/width 576 (121.95M), using batch one and contexts 128
+and 1,024. The [report and figure](gpt2-scale.md) retain twelve timing records
+of ninety samples each and eight passing independent one- and three-update
+trajectories. Assembly/PTX measures 1.12–1.18× compiled PyTorch's throughput.
+Original figures, earlier sample records and all previous history milestones
+remain byte-identical. The report preserves the storage interruptions, compiler
+crash and recovery proof that all ten completed timing records were unchanged.

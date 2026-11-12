@@ -107,6 +107,14 @@ with 1.091–2.357× compiled PyTorch's throughput.
 
 ![Current training performance comparison](docs/training-comparison.svg)
 
+[GPT-2-scale checks](docs/gpt2-scale.md) add 12 layers/width 768 (86.51M
+parameters with this byte architecture) and 30 layers/width 576 (121.95M).
+At contexts 128 and 1,024, batch one, Assembly/PTX measures 1.12–1.18× compiled
+PyTorch's throughput. All eight independent one- and three-update checks pass.
+Each implementation retains ninety timing samples per setting.
+
+![Training at GPT-2 scale](docs/gpt2-scale.svg)
+
 The 8-layer/width-256 model has lower native latency at 7 of 7
 batch-one sequence lengths. At context 2,048, update times are 16.21 ms
 versus compiled PyTorch's 23.46 ms.

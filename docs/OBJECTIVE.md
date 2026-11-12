@@ -18,8 +18,9 @@ geometries within the bounds documented in the [workflow](workflow.md).
 Configurable device batches process independent sequences simultaneously;
 accumulation averages several device batches before each update. Model size,
 context length, device batch and accumulation are
-build-time choices. Performance and numerical sweeps cover additional models
-through 51.64M parameters and sequence lengths through 2,048 byte tokens.
+build-time choices. The [larger-model training checks](gpt2-scale.md) extend coverage through 121.95M
+parameters at contexts 128 and 1,024. Sequence sweeps cover lengths through 2,048
+byte tokens.
 
 Training keeps parameters and optimizer state across all steps in one process.
 Each new invocation starts fresh optimizer moments and a fresh schedule. The

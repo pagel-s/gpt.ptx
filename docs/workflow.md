@@ -47,6 +47,8 @@ a held-out evaluation command remains future work.
 | `small` | 4 | 128 | 2 × 64 | 32 | 917,586 |
 | `medium` | 6 | 192 | 3 × 64 | 64 | 2,900,114 |
 | `custom` example | 8 | 256 | 4 × 64 | 128 | 6,684,906 |
+| 12-layer custom example | 12 | 768 | 12 × 64 | 128 / 1024 | 86,508,434 |
+| Near-124M custom example | 30 | 576 | 9 × 64 | 128 / 1024 | 121,947,818 |
 
 Context counts bytes: UTF-8 characters can occupy several bytes. Training uses
 one GPU. `DEVICE_BATCH_SIZE=1..64` selects simultaneous independent sequences,
@@ -62,8 +64,11 @@ Head width is 64, vocabulary 256 and the derived
 schedule horizon must be within `41..2,000,000` updates. Compiler checks cover these bounds. GPU workflow
 coverage includes the two presets and the custom example above: 8 layers, width
 256, context 128 and 6,684,906 parameters. The [training benchmark](benchmark.md) also checks 12-layer/width-384 and
-16-layer/width-512 configurations at context 128. Other configurations need GPU
-verification and sufficient memory.
+16-layer/width-512 configurations at context 128. [Larger-model training checks](gpt2-scale.md) cover the two additional custom
+examples at batch one and both listed contexts, including three independent
+updates. The 12/768 example shares GPT-2 Small's depth and width; the byte
+vocabulary and model components determine its parameter count. Other
+configurations need GPU verification and sufficient memory.
 
 Available GPU memory affects large-batch throughput: eligible runs retain more forward activations, and the runtime recomputes them when caching is unavailable.
 

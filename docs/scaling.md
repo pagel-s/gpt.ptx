@@ -32,6 +32,14 @@ retain every sample. Small models have documented timing variability: identical
 source/binary A/A runs once differed by 6%, and longer warmup did not reliably
 remove it. Small differences between historical sweeps have limited attribution.
 
+## Larger models
+
+[GPT-2-scale measurements](gpt2-scale.md) add 12/768 (86.51M parameters) and
+30/576 (121.95M) at contexts 128 and 1,024 with batch one. Assembly/PTX measures
+1.12–1.18× compiled PyTorch's throughput across these four settings. All eight
+independent one- and three-update checks pass. The separate figure and raw
+samples retain these additional settings alongside the existing core history.
+
 ## Sequence length
 
 The 8-layer/width-256 model uses one context per update; a fixed-seed 131,071-token
