@@ -466,7 +466,7 @@ def run_plot(args):
     require(len(contexts) == len(counts) == 1, "plot requires matched context and measurement counts")
     require(all(row["precision"] == "float32" and row["batch_size"] == 1 and not row["tf32"] for row in records),
             "plot requires matched F32 batch-1 measurements")
-    labels = {"assembly": "Baremetalchat (assembly/PTX)", "torch_eager": "PyTorch eager", "torch_compile": "PyTorch compiled"}
+    labels = {"assembly": "gpt.ptx (assembly/PTX)", "torch_eager": "PyTorch eager", "torch_compile": "PyTorch compiled"}
     colors = {"assembly": "#176b87", "torch_eager": "#d07820", "torch_compile": "#7552a3"}
     plt.rcParams.update({"font.size": 9})
     fig, axes = plt.subplots(1, 2, figsize=(8.6, 3.05), layout="constrained")

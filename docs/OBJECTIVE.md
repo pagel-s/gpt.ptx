@@ -1,6 +1,6 @@
 # Objective
 
-baremetalchat provides a reproducible language-model training and inference
+gpt.ptx provides a reproducible language-model training and inference
 loop in hand-written **x86-64 assembly and PTX**: prepare a model, train from
 token shards, recover complete training state, evaluate held-out text and
 generate bytes.

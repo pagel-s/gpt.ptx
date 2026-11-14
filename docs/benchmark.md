@@ -88,9 +88,9 @@ Use a clean checkout of the source recorded by the result being reproduced.
 Prepare a separate Python 3.12 validation environment:
 
 ```bash
-python3.12 -m venv /tmp/baremetalchat-bench
-/tmp/baremetalchat-bench/bin/python -m pip install numpy==2.5.4 matplotlib==3.11.2
-/tmp/baremetalchat-bench/bin/python -m pip install torch==2.11.0 \
+python3.12 -m venv /tmp/gpt.ptx-bench
+/tmp/gpt.ptx-bench/bin/python -m pip install numpy==2.5.4 matplotlib==3.11.2
+/tmp/gpt.ptx-bench/bin/python -m pip install torch==2.11.0 \
   --index-url https://download.pytorch.org/whl/cu128
 ```
 
@@ -98,7 +98,7 @@ Run the normal batch-one model-size sweep:
 
 ```bash
 flock -x /tmp/bmc-opt-gpu.lock taskset -c 0-15 env \
-  BENCHMARK_PYTHON=/tmp/baremetalchat-bench/bin/python \
+  BENCHMARK_PYTHON=/tmp/gpt.ptx-bench/bin/python \
   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   TORCHINDUCTOR_COMPILE_THREADS=1 \
   DEVICE_BATCH_SIZE=1 D24_GRAD_ACCUM_STEPS=1 \
