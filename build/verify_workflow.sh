@@ -9,7 +9,7 @@ if [[ ${1:-} == --help ]]; then
   echo 'The default post-run independent oracle needs .venv/bin/python with NumPy.'
   echo 'Set VERIFY_REFERENCE=0 to run the assembly workflow checks alone.'
   echo 'DEVICE_BATCH_SIZE and D24_GRAD_ACCUM_STEPS also exercise batched training.'
-  echo 'Artifacts are retained in a unique /tmp/baremetalchat-verify.* workspace.'
+  echo 'Artifacts are retained in a unique /tmp/gpt.ptx-verify.* workspace.'
   exit 0
 fi
 (( $# == 0 )) || { echo 'see --help' >&2; exit 2; }
@@ -29,7 +29,7 @@ unset D24_RUNTIME_PLAN_REUSE_BUILD D24_SKIP_SCHEDULE_REGEN
 export D24_FORWARD_BF16=0 D24_FRONTIER_BF16=0 D24_BF16_ACT=0 D24_BLOCK_DIAG=0
 export INIT_SEED=42
 for tool in git tar strace awk od sha256sum; do command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 2; }; done
-workspace=$(mktemp -d "${TMPDIR:-/tmp}/baremetalchat-verify.XXXXXX")
+workspace=$(mktemp -d "${TMPDIR:-/tmp}/gpt.ptx-verify.XXXXXX")
 echo "Workflow artifacts: $workspace"
 # Copy tracked files from the working tree, including uncommitted tracked fixes.
 # Generated models/checkpoints and existing inference snapshots are never copied.

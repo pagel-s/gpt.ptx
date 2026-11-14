@@ -12,8 +12,8 @@ needs `libcuda.so` in the linker's search path; execution needs `libcuda.so.1`
 in the runtime library path. Workflow verification also uses `strace`.
 
 ```bash
-git clone https://github.com/pagel-s/baremetalchat.git
-cd baremetalchat
+git clone https://github.com/pagel-s/gpt.ptx.git
+cd gpt.ptx
 bash build/build_tokens.sh
 bash build/build_test_cuda_bridge.sh
 ```

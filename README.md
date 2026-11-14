@@ -1,6 +1,6 @@
-# baremetalchat
+# gpt.ptx
 
-baremetalchat trains and runs byte-level transformer models in **x86-64 assembly
+gpt.ptx trains and runs byte-level transformer models in **x86-64 assembly
 and PTX**. Assembly handles model preparation, data loading, optimization,
 checkpoints and generation. Hand-written GPU kernels run through the NVIDIA
 driver. The [objective](docs/OBJECTIVE.md) describes the scope and verification;
@@ -163,8 +163,8 @@ A UTF-8 character can occupy several bytes.
 Clone the repository and prepare separate training, validation and test text:
 
 ```bash
-git clone https://github.com/pagel-s/baremetalchat.git
-cd baremetalchat
+git clone https://github.com/pagel-s/gpt.ptx.git
+cd gpt.ptx
 mkdir -p data
 bash build/build_tokens.sh
 ./build/byte_tokens encode /absolute/path/train.txt data/train_i32.bin

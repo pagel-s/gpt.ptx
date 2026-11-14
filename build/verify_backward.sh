@@ -7,7 +7,7 @@ if [[ ${1:-} == --help ]]; then
   echo 'Custom profiles require MODEL_DEPTH, MODEL_DIM and CONTEXT_ROWS together.'
   echo 'Requires NASM, ld, strace and a working CUDA GPU.'
   echo 'The post-run independent CE/gradient oracle needs .venv/bin/python with NumPy.'
-  echo 'Artifacts are retained in /tmp/baremetalchat-backward.*.'
+  echo 'Artifacts are retained in /tmp/gpt.ptx-backward.*.'
   exit 0
 fi
 (( $# <= 1 )) || { echo 'see --help' >&2; exit 2; }
@@ -29,7 +29,7 @@ export D24_FORWARD_BF16=0 D24_FRONTIER_BF16=0 D24_BF16_ACT=0 D24_BLOCK_DIAG=0
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 for tool in git tar strace awk; do command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 2; }; done
 [[ -x $origin/.venv/bin/python ]] || { echo 'the post-run independent oracle needs .venv/bin/python with NumPy' >&2; exit 2; }
-workspace=$(mktemp -d "${TMPDIR:-/tmp}/baremetalchat-backward.XXXXXX")
+workspace=$(mktemp -d "${TMPDIR:-/tmp}/gpt.ptx-backward.XXXXXX")
 echo "Backward artifacts: $workspace"
 git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$workspace"
 cd "$workspace"
