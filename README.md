@@ -30,22 +30,24 @@ use and improve parallelism in Muon, matrix gradients, and normalization while
 preserving the FP32 arithmetic. The runtime falls back to replay when it cannot
 reserve memory for the optional cache.
 
-## Earlier training measurements
+## Scaling measurements
 
-The figures below retain the earlier PyTorch comparisons and the sequence,
-batch, and model size sweeps on [`418b71f`](https://github.com/pagel-s/gpt.ptx/commit/418b71f39d5ba8de99912aab8725080d4a6acd48).
+The scaling figures include gpt.ptx measurements from [`f24ff06`](https://github.com/pagel-s/gpt.ptx/commit/f24ff069de12fd5f951603e1628db1f160e24cd8)
+and retain the earlier series. The PyTorch points come from the recorded
+comparison runs. Each refresh uses the inputs from its corresponding sweep.
+
+[Current timing samples](docs/training-current.json) · [Current CSV](docs/training-current.csv)
 
 ### Training scale on NVIDIA
 
 ![Baseline and optimized training scale on NVIDIA](docs/training-baseline.svg)
 
-*Original Assembly/PTX and PyTorch baselines, plus optimized Assembly/PTX across
-five matched model sizes. RTX 4080, F32, S128/B1/A1. Tokens/s ↑ higher is better;
-update time ↓ lower is better.*
+*Original baselines and current gpt.ptx across five model sizes. RTX 4080, F32,
+S128/B1/A1. Throughput ↑; update time ↓.*
 
 [Original figure](docs/training-performance.svg) ·
 [Baseline JSON](docs/training-performance.json) · [CSV](docs/training-performance.csv) ·
-[Optimized data](docs/training-comparison.json) · [Benchmark protocol](docs/benchmark.md)
+[Earlier matched data](docs/training-comparison.json) · [Benchmark protocol](docs/benchmark.md)
 
 These comparisons use the RTX 4080, F32 with TF32 disabled, and 90 measured
 updates per point: three repeats of 30 after 10 warmups. Timings include forward,
@@ -57,59 +59,59 @@ and timings share one exclusive lock and CPUs 0–15.
 
 ![Training performance across parameter counts](docs/training-comparison.svg)
 
-*Five matched model sizes at S128/B1/A1. Assembly/PTX has a lower median update time than compiled PyTorch in 5 of 5 matched settings; throughput ratios range from 1.10× to 2.36×.*
+*Five model sizes at S128/B1/A1, with earlier native and PyTorch measurements.*
 
-[JSON](docs/training-comparison.json) · [CSV](docs/training-comparison.csv)
+[Current samples](docs/training-current.json) · [Earlier JSON](docs/training-comparison.json) · [Earlier CSV](docs/training-comparison.csv)
 
 ### Sequence length
 
 ![Training performance across sequence lengths](docs/training-sequence.svg)
 
-*8 layers, width 256, B1/A1. Assembly/PTX has a lower median update time than compiled PyTorch in 7 of 7 matched settings; throughput ratios range from 1.29× to 1.67×.*
+*8 layers, width 256, B1/A1, at sequence lengths 32 through 2,048.*
 
 ### Physical batch
 
 ![Training performance across physical batch sizes](docs/training-batch.svg)
 
-*8 layers, width 256; simultaneous sequences with Bdev=B/A1.
-Assembly/PTX has a lower median update time than compiled PyTorch in 12 of 12 matched settings; throughput ratios range from 1.09× to 1.47×.*
+*8 layers, width 256. Physical batches of one, two, four, and eight independent
+sequences, with accumulation one.*
 
 ### Sequence and batch together
 
 ![Matched sequence and physical-batch comparisons](docs/training-sequence-batch.svg)
 
-*S128/512/1024 × B1/2/4/8, A1. Each cell shows native throughput divided by
-compiled PyTorch throughput at the same geometry. ↑ Higher is better.
-Assembly/PTX has a lower median update time than compiled PyTorch in 12 of 12 matched settings; throughput ratios range from 1.09× to 1.47×.*
+*S128/512/1024 × B1/2/4/8, A1. Two earlier native-to-PyTorch panels and the
+current-to-previous gpt.ptx panel. Throughput ratio ↑; 1× is parity.*
 
 ![Width-512 models across physical batch sizes](docs/training-width512-batch.svg)
 
 *4 layers at S1024 and 16 layers at S512, B1/2/4/8, A1. Initial B8 measurements
-appear as separate points. Assembly/PTX has a lower median update time than compiled PyTorch in 8 of 8 matched settings; throughput ratios range from 1.02× to 1.23×.*
+appear as separate points.*
 
-[Scaling JSON](docs/training-scaling.json) · [CSV](docs/training-scaling.csv) ·
+[Earlier scaling JSON](docs/training-scaling.json) · [CSV](docs/training-scaling.csv) ·
 [Scaling protocol](docs/scaling.md)
 
 ### GPT-2-scale models
 
 ![Training at GPT-2 scale](docs/gpt2-scale.svg)
 
-*86.51M and 121.95M parameters in this byte architecture; S128/S1024, B1/A1.
-Assembly/PTX has a lower median update time than compiled PyTorch in 4 of 4 matched settings; throughput ratios range from 1.12× to 1.22×.*
+*86.51M and 121.95M parameters in this byte architecture; S128/S1024, B1/A1.*
 
-[JSON](docs/gpt2-scale.json) · [CSV](docs/gpt2-scale.csv) ·
+[Earlier JSON](docs/gpt2-scale.json) · [CSV](docs/gpt2-scale.csv) ·
 [Model and measurement details](docs/gpt2-scale.md)
 
 Initial overlays contain matched model, sequence, physical-batch and
 accumulation settings. [Comparison data](docs/training-initial-comparison.json)
-records their coverage and provenance. The final S513/B16 compiled reference fails its unchanged numerical gate; that mode is excluded from timing. Native and eager results remain in the linked scaling report.
+records their coverage and provenance. The earlier S513/B16 compiled reference
+failed its numerical gate. Its native and eager measurements are available in
+the scaling report, and current native samples are in the refresh data.
 
 ### Performance history
 
 ![Model-size and largest-model performance history](docs/training-progress.svg)
 
-*Left: model-size scaling. Right: the largest core model across measurements.
-Update time ↓ lower is better. Training throughput is 5.2–8.9× the original five-model sweep.*
+*The five model sizes through the current revision, plus the largest core model
+across recorded milestones. Update time ↓.*
 
 [Core history JSON](docs/training-progress.json) ·
 [Core history CSV](docs/training-progress.csv) ·
@@ -123,10 +125,13 @@ Update time ↓ lower is better. Training throughput is 5.2–8.9× the original
 predeclared checkpoints. Native and PyTorch eager compute their own gradients
 and updates. CE ↓ lower is better.*
 
-Both implementations complete 24,832 updates of the 6.68M-parameter byte model
+Current gpt.ptx and the recorded PyTorch eager reference each complete 24,832
+updates of the 6.68M-parameter byte model
 on Tiny Shakespeare, processing 12,713,984 training tokens at S128/B4/A1.
 Training, validation and test text use disjoint contiguous splits. The model,
 initialization, corpus order, schedule and evaluation points are matched.
+The `f24ff06` replay reproduces the earlier gpt.ptx curve, held-out results, and
+checkpoint-state hashes exactly.
 
 | Implementation | Initial validation CE ↓ | Best sampled validation CE ↓ | Final validation CE ↓ | Final test CE ↓ |
 | --- | ---: | ---: | ---: | ---: |
@@ -144,7 +149,7 @@ Tensor invariant error. Its [partial losses and exact error](docs/language-compi
 are retained. The learning comparison uses the complete eager run; speed
 figures measure eager and compiled PyTorch separately.
 
-[Full learning evidence](docs/language-convergence.json) ·
+[Current learning results](docs/language-current.json) · [Earlier learning evidence](docs/language-convergence.json) ·
 [Validation CSV](docs/language-convergence.csv)
 
 ### Numerical validation

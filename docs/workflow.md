@@ -306,24 +306,26 @@ invariant error. [Partial losses and the exact error](language-compiled-failure.
 remain available. Eager and compiled performance benchmarks use their separately
 validated timing protocols.
 
-[Learning JSON](language-convergence.json) contains full loss traces, evaluation
-outcomes, state hashes and provenance; [CSV](language-convergence.csv) contains
+[Current learning JSON](language-current.json) and [earlier evidence](language-convergence.json)
+contain full loss traces, evaluation outcomes, state hashes and provenance;
+[CSV](language-convergence.csv) contains
 the validation comparison. The figure displays non-overlapping 100-update means
 of training CE and the measured validation points. Final test values remain in
 the report and table.
 
 ## Verification
 
-All 34 CPU tests pass; [verification evidence](final-source-preflight.json)
-records the checks. [Recovery/evaluation validation](recovery-evaluation-validation.json)
+All 34 CPU tests pass; [current verification](training-optimization.json)
+records the checks. [Earlier recovery and evaluation validation](recovery-evaluation-validation.json)
 includes three exact uninterrupted/resumed comparisons, corruption and interrupted
 publication checks, thirteen independent float64 evaluator comparisons and
 twenty-four rejected invalid requests.
 
-The current independent F32 audit covers 46 cases:
-40 of 46 final-source independent F32 trajectory checks pass under the original tolerances. 6 retain strict numerical discrepancies. The [numerical report](final-four-validation.json)
+The [current independent F32 audit](training-optimization.json) covers 59
+cases: 49 strict passes and 10 exact reproductions of baseline discrepancies
+under unchanged tolerances. The [earlier numerical report](final-four-validation.json)
 retains full gradients, parameters, optimizer-state comparisons and failed
-coordinates under unchanged thresholds. F32 rounding differences can accumulate
+coordinates for its 46 cases. F32 rounding differences can accumulate
 through adaptive updates. Float64 checks from identical prior state test local
 arithmetic, and held-out experiments measure learning under their stated protocol.
 

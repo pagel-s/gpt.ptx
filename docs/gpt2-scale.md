@@ -16,10 +16,15 @@ an untied head and Muon/AdamW. Each measurement starts from seed-42 initializati
 ![Initial and optimized training at GPT2 scale](gpt2-scale.svg)
 
 The panels show update time **↓ Lower is better** and throughput **↑ Higher is
-better** at both contexts. Gray initial-native overlays use matching GPT2-scale
+better** at both contexts. The latest gpt.ptx measurements use `f24ff06`, with
+the same inputs as the earlier sweeps. Initial overlays use matching GPT2-scale
 measurements from their recorded source. The original five-size parameter
 baseline remains a separate comparison. [Initial-comparison data](training-initial-comparison.json)
 records the selected rows and coverage.
+
+The table below preserves the matched comparison from `418b71f`. The
+[current JSON](training-current.json) and [CSV](training-current.csv) contain the
+four new gpt.ptx timings and samples.
 
 | Layers × width | Context | Assembly/PTX ms ↓ | PyTorch eager ms ↓ | PyTorch compiled ms ↓ | Throughput vs compiled ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: |
