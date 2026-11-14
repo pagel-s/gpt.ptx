@@ -27,9 +27,12 @@ section .data
     normalize_name db "muon_normalize_f32", 0
     gram_name db "muon_gram_symmetric32_f32", 0
     gram_reduce32_name db "muon_tall_gram_reduce32_f32", 0
+    gram_reduce32_k16_name db "muon_tall_gram_reduce32_k16_f32", 0
+    gram_square_poly_name db "muon_gram_square_polynomial32_f32", 0
     gram_reduce16_name db "muon_tall_gram_reduce16_f32", 0
     gram_split4_tail_name db "muon_gram_split4_symmetric32_async_f32", 0
     gram_split4_name db "muon_gram_split4_symmetric64_async_f32", 0
+    gram_split4_k16_name db "muon_gram_split4_symmetric64_k16_async_f32", 0
     gram_split4_small_name db "muon_gram_split4_symmetric32_f32", 0
     polynomial_reduce4_name db "muon_polynomial_reduce4_f32", 0
     gram_reduce4_name db "muon_gram_reduce4_f32", 0
@@ -88,9 +91,12 @@ section .bss
     f_normalize resq 1
     f_gram resq 1
     f_gram_reduce32 resq 1
+    f_gram_reduce32_k16 resq 1
+    f_gram_square_poly resq 1
     f_gram_reduce16 resq 1
     f_gram_split4_tail resq 1
     f_gram_split4 resq 1
+    f_gram_split4_k16 resq 1
     f_gram_split4_small resq 1
     f_polynomial_reduce4 resq 1
     f_gram_reduce4 resq 1
@@ -254,9 +260,12 @@ _start:
     GET_FUNC f_normalize, normalize_name
     GET_FUNC f_gram, gram_name
     GET_FUNC f_gram_reduce32, gram_reduce32_name
+    GET_FUNC f_gram_reduce32_k16, gram_reduce32_k16_name
+    GET_FUNC f_gram_square_poly, gram_square_poly_name
     GET_FUNC f_gram_reduce16, gram_reduce16_name
     GET_FUNC f_gram_split4_tail, gram_split4_tail_name
     GET_FUNC f_gram_split4, gram_split4_name
+    GET_FUNC f_gram_split4_k16, gram_split4_k16_name
     GET_FUNC f_gram_split4_small, gram_split4_small_name
     GET_FUNC f_polynomial_reduce4, polynomial_reduce4_name
     GET_FUNC f_gram_reduce4, gram_reduce4_name

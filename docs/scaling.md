@@ -108,7 +108,9 @@ Each retained benchmark mode passes its fresh independent loss/full-gradient
 check. Its optimizer isolation check then uses recovered native gradients.
 Separate strict trajectories compute their own forward pass, gradients,
 parameters and optimizer state at every update from identical initialization.
-Their outcomes are: 40 of 46 final-source independent F32 trajectory checks pass under the original tolerances. 6 retain strict numerical discrepancies.
+On source `418b71f`, 40 of 46 independent F32 trajectories pass under the
+original tolerances and six retain strict numerical discrepancies. The
+[current comparison](training-optimization.md) reports the expanded audit.
 
 The tolerances are `rtol=0.005, atol=4e-7` for gradients,
 `rtol=0.005, atol=3e-6` for parameters and moments, and `atol=2e-5` for mean loss.

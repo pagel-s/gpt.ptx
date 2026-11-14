@@ -6,7 +6,36 @@ checkpoints and generation. Hand-written GPU kernels run through the NVIDIA
 driver. The [objective](docs/OBJECTIVE.md) describes the scope and verification;
 the [workflow](docs/workflow.md) covers configuration and data.
 
-## Training scale on NVIDIA
+## Training performance
+
+![Training update times for earlier main and optimized gpt.ptx on an RTX 4080](docs/training-optimization.svg)
+
+At 121.95M parameters, sequence length 1,024 and physical batch four, median
+update time fell from **750.18 to 365.10 ms (2.05× throughput)**. At 86.51M
+parameters with the same batch and sequence length, it fell from **325.48 to
+242.72 ms (1.34×)**. The two versions ended with bit-identical training states
+in all ten measured settings.
+
+The baseline is [`72189f5`](https://github.com/pagel-s/gpt.ptx/commit/72189f5b314dcee3fdafbc830ec902ad4423ef2d),
+`main` at 05:24 UTC on 14 November 2026. Both versions were timed on that day on
+the same RTX 4080, with FP32 and 90 measured updates per version and setting.
+
+[Timings CSV](docs/training-optimization.csv) · [Samples and validation](docs/training-optimization.json) · [Measurement details](docs/training-optimization.md)
+
+## Optimization strategy
+
+The backward pass reuses saved layer inputs in eligible physical batches to
+avoid replaying earlier forward blocks. Tiled GPU kernels reduce shared memory
+use and improve parallelism in Muon, matrix gradients, and normalization while
+preserving the FP32 arithmetic. The runtime falls back to replay when it cannot
+reserve memory for the optional cache.
+
+## Earlier training measurements
+
+The figures below retain the earlier PyTorch comparisons and the sequence,
+batch, and model size sweeps on [`418b71f`](https://github.com/pagel-s/gpt.ptx/commit/418b71f39d5ba8de99912aab8725080d4a6acd48).
+
+### Training scale on NVIDIA
 
 ![Baseline and optimized training scale on NVIDIA](docs/training-baseline.svg)
 
@@ -18,13 +47,7 @@ update time ↓ lower is better.*
 [Baseline JSON](docs/training-performance.json) · [CSV](docs/training-performance.csv) ·
 [Optimized data](docs/training-comparison.json) · [Benchmark protocol](docs/benchmark.md)
 
-## Optimization strategy
-
-We profile complete training updates and reduce repeated arithmetic, memory traffic, launch overhead and recomputation in the assembly/PTX runtime. We retain measured improvements with their numerical evidence, publish remaining limits, and compare matched configurations against PyTorch.
-
-## Results
-
-Training comparisons use the RTX 4080, F32 with TF32 disabled, and 90 measured
+These comparisons use the RTX 4080, F32 with TF32 disabled, and 90 measured
 updates per point: three repeats of 30 after 10 warmups. Timings include forward,
 backward and both optimizers; reports specify input-transfer boundaries and
 exclude preparation, compilation and final checkpoint writes. Builds, checks
@@ -126,13 +149,17 @@ figures measure eager and compiled PyTorch separately.
 
 ### Numerical validation
 
-The independent F32 audit records 40 of 46 final-source independent F32 trajectory checks pass under the original tolerances. 6 retain strict numerical discrepancies.
-Strict trajectory comparisons use unchanged thresholds and retain full-tensor failure counts and coordinate probes. Small rounding differences can accumulate through adaptive updates.
+The current independent F32 audit records **49 strict passes and 10 exact
+reproductions of baseline discrepancies** across 59 cases at unchanged
+tolerances. [Current results](docs/training-optimization.json) list each case;
+the [earlier audit](docs/final-four-validation.json) retains full tensor reports
+for the original 46 cases. Small rounding differences can accumulate through
+adaptive updates.
 Float64 checks from the same prior state isolate local arithmetic, while matched
 held-out runs measure learning under the same data, initialization and budget.
 The quality evidence is scoped to this byte-language experiment.
 
-[Complete numerical results](docs/final-four-validation.json) ·
+[Earlier numerical results](docs/final-four-validation.json) ·
 [Learning evidence](docs/language-convergence.json)
 
 ## Requirements and models
@@ -248,8 +275,10 @@ inference companion automatically.
 
 ## Verification
 
-All 34 CPU tests pass. [Verification evidence](docs/final-source-preflight.json)
-records the checks. [Recovery and evaluation evidence](docs/recovery-evaluation-validation.json)
+All 34 CPU tests pass. The current [verification results](docs/training-optimization.json)
+also cover exact resume at two model sizes and batched training, checkpoint
+promotion, and generation across three settings.
+[Earlier recovery and evaluation evidence](docs/recovery-evaluation-validation.json)
 includes exact uninterrupted/resumed equality across three configurations,
 corruption and interruption checks, thirteen independent float64 loss checks
 and twenty-four evaluation rejection cases.
@@ -277,7 +306,8 @@ F32 backward verification gives each used tensor two directional probes and
 one sampled coordinate, with 0.2% relative tolerance. The
 [workflow](docs/workflow.md#verification) explains its scope. Complete independent
 training comparisons and their limits appear in the
-[numerical report](docs/final-four-validation.json).
+[current results](docs/training-optimization.json) and the
+[earlier numerical report](docs/final-four-validation.json).
 
 Component checks:
 

@@ -71,8 +71,10 @@ parameters, first moments and second moments. This isolates optimizer arithmetic
 from independent gradient rounding.
 
 Separate full trajectories use the reference's own gradients and optimizer
-state on every update from identical initialization. Final strict outcomes:
-40 of 46 final-source independent F32 trajectory checks pass under the original tolerances. 6 retain strict numerical discrepancies. Their complete tensor reports remain
+state on every update from identical initialization. On source `418b71f`, 40 of
+46 independent F32 trajectories pass under the original tolerances and six
+retain strict numerical discrepancies. The [current comparison](training-optimization.md)
+reports the expanded audit. Earlier complete tensor reports remain
 separate from benchmark optimizer-isolation checks, exact-prior local checks
 and F64 diagnostics in [final validation](final-four-validation.json).
 

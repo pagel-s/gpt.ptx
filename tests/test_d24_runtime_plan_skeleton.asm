@@ -1326,17 +1326,21 @@ extern print_uint
 %endif
 %endif
 ; Resident F32 training shapes can retain each layer's input hidden state.
-; Bound the optional cache at 128 MiB; newly admitted sizes reserve headroom.
+; Existing shapes retain their 128 MiB bound. Physical F32 batches of up to
+; 1024 positions and width 768 with 2..8 sequences may retain at most
+; 320 MiB, with headroom.
 %ifdef FUSE_KLOOP
 %ifdef FUSE_RACE
 %ifndef D24_BF16_ACT
-%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (128 * 1024 * 1024))
+%if (D24_FORWARD_BF16 = 0) && (D24_FRONTIER_BF16 = 0) && (((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (128 * 1024 * 1024)) || ((D24_BATCH_SIZE >= 2) && (D24_BATCH_SIZE <= 8) && (D24_BOUNDED_TOKEN_ROWS = (D24_BATCH_SIZE * D24_SEQ_LEN)) && (D24_SEQ_LEN <= 1024) && (D24_HIDDEN_DIM <= 768) && ((RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (320 * 1024 * 1024))))
 %define FUSE_RACE_HIDDEN_CACHE 1
 %endif
 %endif
 %endif
 %endif
 %ifdef FUSE_RACE_HIDDEN_CACHE
+; Keep activation/QKV admission unchanged when only the hidden cache grows.
+%if (RMS_PROBE_BYTES * FORWARD_RESIDENCY_ROWS) <= (128 * 1024 * 1024)
 ; Snapshot the backward inputs that would otherwise require a full block replay.
 ; Physical batches can retain at most 3 GiB. Larger optional allocations
 ; require a separate free-memory reserve before any backward workspaces grow.
@@ -1369,6 +1373,7 @@ extern print_uint
 %endif
 %if (ACTIVATION_CACHE_LAYER_BYTES * FORWARD_RESIDENCY_ROWS) <= ACTIVATION_CACHE_LIMIT_BYTES
 %define FUSE_RACE_ACTIVATION_CACHE 1
+%endif
 %endif
 %endif
 ; weight-gradient samples are the first probe-sized slice of the gradient
@@ -1758,6 +1763,7 @@ section .data
     residual_rmsnorm_kernel_name db "residual_rmsnorm_f32", 0
     residual_rmsnorm_warp_rows_kernel_name db "residual_rmsnorm_warp_rows_f32", 0
     rmsnorm_backward_residual_kernel_name db "rmsnorm_backward_residual_f32", 0
+    rmsnorm_backward_residual_warp_rows_kernel_name db "rmsnorm_backward_residual_warp_rows_f32", 0
     softmax_backward_mask_kernel_name db "softmax_backward_mask_f32", 0
     rmsnorm_backward_kernel_name db "rmsnorm_backward_f32", 0
     residual_add_kernel_name db "residual_add", 0
@@ -2438,6 +2444,7 @@ section .bss
     cu_func_relu_squared_backward resq 1
     cu_func_rmsnorm_backward resq 1
     cu_func_rmsnorm_backward_residual resq 1
+    cu_func_rmsnorm_backward_residual_warp_rows resq 1
     cu_func_residual_rmsnorm resq 1
     cu_func_residual_rmsnorm_warp_rows resq 1
     cu_func_softmax_backward_mask resq 1
@@ -4477,6 +4484,43 @@ extern adamw_packed_parameter_offset
 %%ready:
 %endmacro
 
+; Four independent backward rows per CTA retain both original reduction trees.
+; Moderate widths and sufficient rows amortize the register-resident work.
+%macro SELECT_RMS_BACKWARD_WARP_ROWS 0
+%ifdef FUSE_RACE
+    cmp rdi, [cu_func_rmsnorm_backward_residual]
+    jne %%ready
+    cmp r8, 256
+    jne %%ready
+    cmp r9, 1
+    jne %%ready
+    cmp rdx, 1
+    jne %%ready
+    cmp rcx, 1
+    jne %%ready
+    mov rax, [kernel_args + 3 * 8]
+    mov eax, [rax]
+    cmp eax, 1024
+    jb %%ready
+    cmp rsi, rax
+    jne %%ready
+    mov rax, [kernel_args + 4 * 8]
+    cmp dword [rax], 1
+    jb %%ready
+    cmp dword [rax], 384
+    ja %%ready
+    mov eax, [rax]
+    imul rax, rsi
+    cmp rax, 2097152
+    ja %%ready
+    mov rdi, [cu_func_rmsnorm_backward_residual_warp_rows]
+    add rsi, 3
+    shr rsi, 2
+    mov r8, 128
+%%ready:
+%endif
+%endmacro
+
 ; Select enough independent backward tiles for short-context matrix products.
 ; Inputs are canonical M/K/N; an optional frontier stage enables fused reduction.
 ; Both gradient directions return the selected block height in r9 (16 or 8).
@@ -4570,8 +4614,9 @@ extern adamw_packed_parameter_offset
     mov r9, 8
 %%long_ready:
 ; Reuse each staged operand across 32 register outputs on complete 64x64 tiles.
-; At least 256 output CTAs fill the shared-memory residency limit; long
-; contractions amortize the additional register setup and output work.
+; At least 512 output CTAs let ordinary F32 contractions of 4096 terms
+; amortize register setup. Preserve the original 8192-term/256-CTA selection
+; for longer contractions and compensated wide models.
 ; Short or partial contractions retain their original 256-thread kernel.
     cmp rdi, [cu_func_matmul_transb_backward_b_tile64]
     je %%reg64_guard
@@ -4580,10 +4625,21 @@ extern adamw_packed_parameter_offset
 %%reg64_guard:
     mov rax, [kernel_args + 3 * 8]
     mov eax, [rax]
-    cmp eax, 8192
-    jb %%reg64_ready
     test eax, 31
     jnz %%reg64_ready
+    cmp eax, 8192
+    jae %%reg64_shape
+%ifdef FUSE_RACE_WIDE_STABLE_DENSE
+    jmp %%reg64_ready
+%else
+    cmp eax, 4096
+    jb %%reg64_ready
+    mov rax, rsi
+    imul rax, rdx
+    cmp rax, 512
+    jb %%reg64_ready
+%endif
+%%reg64_shape:
     mov rax, [kernel_args + 4 * 8]
     test dword [rax], 63
     jnz %%reg64_ready
@@ -8440,6 +8496,10 @@ _start:
     lea rdi, [cu_func_rmsnorm_backward_residual]
     mov rsi, [cu_module]
     lea rdx, [rmsnorm_backward_residual_kernel_name]
+    call cuda_module_get_function
+    lea rdi, [cu_func_rmsnorm_backward_residual_warp_rows]
+    mov rsi, [cu_module]
+    lea rdx, [rmsnorm_backward_residual_warp_rows_kernel_name]
     call cuda_module_get_function
     lea rdi, [cu_func_softmax_window_register]
     mov rsi, [cu_module]
@@ -16694,6 +16754,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_MLP_NORM_THREAD_COUNT * 8]
     mov r9, 1
+    SELECT_RMS_BACKWARD_WARP_ROWS
     push 0
     lea rax, [kernel_args]
     push rax
@@ -18552,6 +18613,7 @@ run_backward_block:
     mov rcx, 1
     mov r8, [layer_forward_plan_in + r13 + FORWARD_PLAN_NORM_THREAD_COUNT * 8]
     mov r9, 1
+    SELECT_RMS_BACKWARD_WARP_ROWS
     push 0
     lea rax, [kernel_args]
     push rax

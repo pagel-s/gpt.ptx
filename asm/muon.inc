@@ -42,7 +42,11 @@
     ; Only the Gram-square polynomial input is guaranteed symmetric.
     PUSH_ARG 72, 1
     LAUNCH f_matmul_async32, (%7 / 32), (%5 / 32), 16, 8, 48
-%elif %5 = %7 && %5 >= 512 && (%5 % 64) = 0 && (%6 % 32) = 0
+%elif %5 = %7 && %5 >= 512 && %5 < 640 && (%5 % 64) = 0 && (%6 % 32) = 0
+    ; Smaller square grids need the additional CTAs of the 32-row tile.
+    LAUNCH f_matmul64, (%7 / 64), (%5 / 32), 16, 8, 40
+%elif %5 >= 448 && %7 >= 448 && (%5 % 64) = 0 && (%6 % 32) = 0 && (%7 % 64) = 0
+    ; K16 staging leaves room for enough 64x64 tiles on rectangular products.
     LAUNCH f_matmul_square64, (%7 / 64), (%5 / 64), 16, 8, 40
 %elif %5 != %7 && %5 >= 384 && %7 >= 384 && (%5 % 32) = 0 && (%6 % 32) = 0 && (%7 % 128) = 0
     LAUNCH f_matmul128, (%7 / 128), (%5 / 32), 16, 8, 40
@@ -78,7 +82,12 @@
     SET_PTR_ARG 8, 64
     PUSH_ARG 24, %7
     PUSH_ARG 16, %6
+%if %7 >= 576
+    ; Larger grids benefit from the smaller per-warp K16 staging allocation.
+    LAUNCH f_gram_reduce32_k16, ((%7 / 32) * ((%7 / 32) + 1) / 2), 1, 128, 1, 16
+%else
     LAUNCH f_gram_reduce32, ((%7 / 32) * ((%7 / 32) + 1) / 2), 1, 128, 1, 16
+%endif
 %elif %8 = 1 && %7 < 384 && %7 >= 64 && (%7 % 64) = 0 && %6 >= 128 && (%6 % 32) = 0
     ; Warp-local partitions preserve the existing split4 Gram arithmetic.
     ; Small tall Grams use 16x16 output tiles to keep enough CTAs active.
@@ -97,7 +106,12 @@
 %if ((%8 * %6 + (1 - %8) * %7) % 128) != 0 || (%8 * %7 + (1 - %8) * %6) <= 128 || ((%8 * %7 + (1 - %8) * %6) <= 384 && %8 = 0)
     MUON_GRAM_COMPACT f_gram_split4_tail, (((%8 * %7 + (1 - %8) * %6) + 31) / 32)
 %else
+%if %8 = 0 && %6 != %7 && (%6 = 576 || %6 = 640 || %6 = 768 || %6 = 832 || %6 = 960)
+    ; K16 removes shared-memory occupancy cliffs on these rectangular Grams.
+    MUON_GRAM_COMPACT f_gram_split4_k16, (((%8 * %7 + (1 - %8) * %6) + 63) / 64)
+%else
     MUON_GRAM_COMPACT f_gram_split4, (((%8 * %7 + (1 - %8) * %6) + 63) / 64)
+%endif
 %endif
     SET_PTR_ARG 0, 88
     SET_PTR_ARG 8, 64
@@ -114,7 +128,18 @@
 
 %endif
 
-%if (%8 * %7 + (1 - %8) * %6) >= 192 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0
+%if (%8 * %7 + (1 - %8) * %6) >= 704 && (%8 * %7 + (1 - %8) * %6) <= 960 && ((%8 * %7 + (1 - %8) * %6) % 128) = 64
+    ; Symmetric input permits a fused four-part reduction and polynomial.
+    SET_PTR_ARG 0, 64
+    SET_PTR_ARG 8, 80
+    PUSH_ARG 16, (%8 * %7 + (1 - %8) * %6)
+    PUSH_ARG 24, (%8 * %7 + (1 - %8) * %6)
+    mov eax, %4
+    PUSH_ARG 32, rax
+    mov eax, %5
+    PUSH_ARG 40, rax
+    LAUNCH f_gram_square_poly, (((%8 * %7 + (1 - %8) * %6) / 32) * (((%8 * %7 + (1 - %8) * %6) / 32) + 1) / 2), 1, 128, 1, 32
+%elif (%8 * %7 + (1 - %8) * %6) >= 192 && ((%8 * %7 + (1 - %8) * %6) % 64) = 0
     ; The Gram is symmetric, so G*G equals the existing split-K G*transpose(G).
     ; Reuse the four-part scratch after the first Gram has been reduced.
     SET_PTR_ARG 0, 64
@@ -125,7 +150,11 @@
 %if ((%8 * %7 + (1 - %8) * %6) % 128) != 0 || (%8 * %7 + (1 - %8) * %6) <= 384
     MUON_GRAM_COMPACT f_gram_split4_tail, ((%8 * %7 + (1 - %8) * %6) / 32)
 %else
+%if (%8 * %7 + (1 - %8) * %6) = 640
+    MUON_GRAM_COMPACT f_gram_split4_k16, ((%8 * %7 + (1 - %8) * %6) / 64)
+%else
     MUON_GRAM_COMPACT f_gram_split4, ((%8 * %7 + (1 - %8) * %6) / 64)
+%endif
 %endif
     SET_PTR_ARG 0, 88
     SET_PTR_ARG 8, 80
